@@ -424,7 +424,24 @@ impl Column {
                     })
                     .collect();
                 let level = self.ordinal_or(MeasurementLevel::Continuous);
-                (Self { formula: self.formula.clone(), level, ..Self::numeric(self.name.clone(), values) }, lost)
+                (
+                    Self {
+                        formula: self.formula.clone(),
+                        level,
+                        // Labels are keyed by cell text: "01" becomes "1".
+                        value_labels: self
+                            .value_labels
+                            .iter()
+                            .map(|(code, label)| {
+                                let key = code.trim().parse::<f64>().ok().filter(|x| x.is_finite());
+                                (key.map_or_else(|| code.clone(), format_number), label.clone())
+                            })
+                            .collect(),
+                        hover: self.hover,
+                        ..Self::numeric(self.name.clone(), values)
+                    },
+                    lost,
+                )
             }
         }
     }
@@ -625,11 +642,12 @@ impl DataTable {
                 });
             }
         }
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(columns.len());
         for (i, c) in columns.iter().enumerate() {
             if c.name.trim().is_empty() {
                 return Err(StatError::InvalidArgument { message: format!("column {} has a blank name", i + 1) });
             }
-            if columns[..i].iter().any(|d| d.name == c.name) {
+            if !seen.insert(c.name.as_str()) {
                 return Err(StatError::InvalidArgument { message: format!("duplicate column name {:?}", c.name) });
             }
         }
@@ -1184,6 +1202,14 @@ mod tests {
         assert!(when.as_numeric().unwrap()[1].is_nan());
         let number = Column::numeric("x", vec![1.0]);
         assert!(matches!(number.parse_value(" NA "), Ok(CellValue::Number(v)) if v.is_nan()));
+        // Value labels and hover survive the change to numbers, keyed by the
+        // new cell text.
+        let mut arm = Column::text("arm", vec!["01".into(), "2".into()]);
+        arm.value_labels = [("01".to_owned(), "Treatment".to_owned()), ("2".to_owned(), "Control".to_owned())].into();
+        arm.hover = true;
+        let (num, _) = arm.converted(ColumnKind::Numeric);
+        assert!(num.hover);
+        assert_eq!((num.level_text(0), num.level_text(1)), ("Treatment".to_owned(), "Control".to_owned()));
         assert!(number.parse_value("na").is_err(), "only the listed spellings");
         assert!(matches!(rating.parse_value("NA"), Ok(CellValue::Text(t)) if t == "NA"));
     }

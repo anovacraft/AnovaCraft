@@ -28,7 +28,7 @@
 //!
 //! These follow the conventions of SciPy's `scipy.signal.periodogram`,
 //! `welch` and `spectrogram` (with `boundary=None, padded=False`), against
-//! which `tests/spectrum_reference.rs` checks them.
+//! which `tests/reference.rs` checks them.
 
 use crate::complex::Complex;
 use crate::fft::{FftPlan, fft_frequencies, rfft_frequencies};
@@ -307,9 +307,25 @@ struct Segmented {
     length: usize,
     overlap: usize,
     nfft: usize,
+    /// Number of segments.
+    count: usize,
 }
 
 fn segment_powers(x: &[f64], opts: &SegmentOptions, default_overlap_divisor: usize) -> Result<Segmented> {
+    let mut power = Vec::new();
+    let mut s = each_segment_power(x, opts, default_overlap_divisor, |p| power.push(p))?;
+    s.power = power;
+    Ok(s)
+}
+
+/// The periodogram of each segment, handed to `each` in order (Welch only
+/// sums them, so it need not keep them all); the returned `power` is empty.
+fn each_segment_power(
+    x: &[f64],
+    opts: &SegmentOptions,
+    default_overlap_divisor: usize,
+    mut each: impl FnMut(Vec<f64>),
+) -> Result<Segmented> {
     check_signal(x, 2)?;
     check_rate(opts.sampling_rate)?;
     let n = x.len();
@@ -334,7 +350,6 @@ fn segment_powers(x: &[f64], opts: &SegmentOptions, default_overlap_divisor: usi
     let step = length - overlap;
     let count = (n - overlap) / step;
     let fs = opts.sampling_rate;
-    let mut power = Vec::with_capacity(count);
     for j in 0..count {
         let seg = &x[j * step..j * step + length];
         let (raw, sum_w, sum_w2) = windowed_transform(seg, &w, opts.detrend, &plan);
@@ -343,7 +358,7 @@ fn segment_powers(x: &[f64], opts: &SegmentOptions, default_overlap_divisor: usi
             Scaling::Spectrum => 1.0 / (sum_w * sum_w),
         };
         let p: Vec<f64> = raw.iter().map(|z| z.norm_sqr() * scale).collect();
-        power.push(match opts.sides {
+        each(match opts.sides {
             Sides::Two => p,
             Sides::One => one_sided(&p, nfft),
         });
@@ -352,19 +367,22 @@ fn segment_powers(x: &[f64], opts: &SegmentOptions, default_overlap_divisor: usi
         Sides::Two => fft_frequencies(nfft, 1.0 / fs),
         Sides::One => rfft_frequencies(nfft, 1.0 / fs),
     };
-    Ok(Segmented { frequency, power, length, overlap, nfft })
+    Ok(Segmented { frequency, power: Vec::new(), length, overlap, nfft, count })
 }
 
 /// Welch's averaged, modified periodogram (mean of the segment periodograms).
 pub fn welch(x: &[f64], opts: &SegmentOptions) -> Result<WelchSpectrum> {
-    let s = segment_powers(x, opts, 2)?;
-    let count = s.power.len();
-    let mut power = vec![0.0; s.frequency.len()];
-    for p in &s.power {
-        for (a, b) in power.iter_mut().zip(p) {
+    let mut power: Vec<f64> = Vec::new();
+    let s = each_segment_power(x, opts, 2, |p| {
+        if power.is_empty() {
+            power = vec![0.0; p.len()];
+        }
+        for (a, b) in power.iter_mut().zip(&p) {
             *a += b;
         }
-    }
+    })?;
+    let count = s.count;
+    power.resize(s.frequency.len(), 0.0);
     power.iter_mut().for_each(|v| *v /= count as f64);
     Ok(WelchSpectrum {
         frequency: s.frequency,
@@ -411,6 +429,25 @@ pub fn unwrap_phase(phase: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Welch sums the segments as they come and equals the mean of the
+    /// stored segment periodograms exactly.
+    #[test]
+    fn welch_without_storing_segments_equals_the_stored_mean() {
+        let x: Vec<f64> = (0..5_000).map(|i| (i as f64 * 0.21).sin() + ((i * 31) % 17) as f64 * 0.01).collect();
+        let opts = SegmentOptions { segment_length: 128, overlap: Some(100), ..SegmentOptions::welch() };
+        let w = welch(&x, &opts).unwrap();
+        let s = segment_powers(&x, &opts, 2).unwrap();
+        let mut mean = vec![0.0; s.frequency.len()];
+        for p in &s.power {
+            for (a, b) in mean.iter_mut().zip(p) {
+                *a += b;
+            }
+        }
+        mean.iter_mut().for_each(|v| *v /= s.power.len() as f64);
+        assert_eq!(w.power, mean);
+        assert_eq!(w.segments, s.power.len());
+    }
     use std::f64::consts::PI;
 
     #[test]

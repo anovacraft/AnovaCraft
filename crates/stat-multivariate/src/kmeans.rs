@@ -23,6 +23,7 @@
 //! Clusters are numbered in order of first appearance in the data, so labels do
 //! not depend on the random start.
 
+use stat_core::rng::Rng;
 use stat_core::{Result, StatError};
 
 /// Options for [`k_means`].
@@ -80,19 +81,6 @@ impl KMeans {
 
 fn dist2(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
-}
-
-/// SplitMix64, for reproducible starts.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
 }
 
 /// Cluster `points` (each of the same dimension) into `options.k` groups.
@@ -165,7 +153,7 @@ fn k_means_with(
         consider(c.to_vec(), true);
     }
     if seeded {
-        let mut rng = Rng(options.seed);
+        let mut rng = Rng::new(options.seed);
         for _ in 0..options.starts {
             consider(seed_centers(points, k, &mut rng), false);
         }
@@ -273,12 +261,12 @@ fn means(points: &[Vec<f64>], assign: &[usize], k: usize, d: usize) -> Vec<Vec<f
 
 fn seed_centers(points: &[Vec<f64>], k: usize, rng: &mut Rng) -> Vec<Vec<f64>> {
     let n = points.len();
-    let mut centers = vec![points[((rng.next() * n as f64) as usize).min(n - 1)].clone()];
+    let mut centers = vec![points[((rng.next_f64() * n as f64) as usize).min(n - 1)].clone()];
     let mut d2: Vec<f64> = points.iter().map(|p| dist2(p, &centers[0])).collect();
     while centers.len() < k {
         let total: f64 = d2.iter().sum();
         let idx = if total > 0.0 {
-            let mut target = rng.next() * total;
+            let mut target = rng.next_f64() * total;
             let mut chosen = n - 1;
             for (i, &w) in d2.iter().enumerate() {
                 if target < w {
@@ -289,7 +277,7 @@ fn seed_centers(points: &[Vec<f64>], k: usize, rng: &mut Rng) -> Vec<Vec<f64>> {
             }
             chosen
         } else {
-            ((rng.next() * n as f64) as usize).min(n - 1)
+            ((rng.next_f64() * n as f64) as usize).min(n - 1)
         };
         centers.push(points[idx].clone());
         for (i, p) in points.iter().enumerate() {

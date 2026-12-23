@@ -76,7 +76,11 @@ impl FilterCondition {
             return vec![false; n];
         };
         match self {
-            Self::Levels { levels, .. } => (0..n).map(|r| levels.contains(&col.level_text(r))).collect(),
+            Self::Levels { levels, .. } => {
+                // A set: a filter starts with every level of a column chosen.
+                let chosen: std::collections::HashSet<&str> = levels.iter().map(String::as_str).collect();
+                (0..n).map(|r| chosen.contains(col.level_text(r).as_str())).collect()
+            }
             Self::Range { min, max, .. } => {
                 let values = col.as_numeric().unwrap_or(&[]);
                 (0..n).map(|r| values.get(r).is_some_and(|v| v.is_finite() && *v >= *min && *v <= *max)).collect()
@@ -172,10 +176,22 @@ impl FilterCondition {
     /// A short description, e.g. `Region ∈ {East, West}` or `2 ≤ Age ≤ 9`.
     #[must_use]
     pub fn describe(&self) -> String {
+        self.describe_with(None)
+    }
+
+    /// [`FilterCondition::describe`] with the limits of a date-time column
+    /// of `table` written as dates.
+    #[must_use]
+    pub fn describe_in(&self, table: &DataTable) -> String {
+        self.describe_with(crate::view::column_time(table, self.column()))
+    }
+
+    fn describe_with(&self, time: Option<stat_data::TemporalDisplay>) -> String {
         match self {
             Self::Levels { column, levels } => format!("{column} ∈ {{{}}}", levels.join(", ")),
             Self::Range { column, min, max } => {
-                format!("{} ≤ {column} ≤ {}", crate::view::format_value(*min), crate::view::format_value(*max))
+                let text = |v: f64| crate::view::value_text(v, time);
+                format!("{} ≤ {column} ≤ {}", text(*min), text(*max))
             }
         }
     }
@@ -263,6 +279,12 @@ impl LocalFilter {
     #[must_use]
     pub fn describe(&self) -> String {
         self.conditions.iter().map(FilterCondition::describe).collect::<Vec<_>>().join(" and ")
+    }
+
+    /// [`LocalFilter::describe`] with dates written as dates.
+    #[must_use]
+    pub fn describe_in(&self, table: &DataTable) -> String {
+        self.conditions.iter().map(|c| c.describe_in(table)).collect::<Vec<_>>().join(" and ")
     }
 }
 

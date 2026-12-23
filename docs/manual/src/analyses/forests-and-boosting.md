@@ -7,7 +7,7 @@ Rows missing the response, and excluded rows, are left out.
 
 ## Random forest
 
-Model ▸ Random forest… grows many trees, each on a bootstrap sample of the
+Model ▸ Predictive models ▸ Random forest… grows many trees, each on a bootstrap sample of the
 training rows. At every split a tree tries only a random subset of the
 predictors. Predictions are averaged over the trees: class probabilities for
 a categorical response, values for a continuous one (Breiman, 2001).
@@ -51,7 +51,7 @@ tree. Credit history comes out as the most important predictor.
 
 ## Boosted trees
 
-Model ▸ Boosted trees… adds small trees one at a time. Each tree is fitted to
+Model ▸ Predictive models ▸ Boosted trees… adds small trees one at a time. Each tree is fitted to
 what the model so far gets wrong (the gradient of the loss), then shrunk by
 the learning rate before it is added (Friedman, 2001).
 

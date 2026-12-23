@@ -13,7 +13,6 @@ use crate::axis_settings::{
 };
 use crate::category_labels::{CategoryLayout, LabelTurn};
 use crate::export::{Canvas, ChartPanel, HAlign};
-use crate::layer::Rgba;
 use crate::math_text::MathText;
 
 /// Page points per screen point (a plot drawn at 96 pixels per inch).
@@ -24,12 +23,8 @@ pub const PT: f64 = 0.75;
 const X_GAPS: (f64, f64) = (90.0, 70.0);
 const Y_GAPS: (f64, f64) = (45.0, 26.0);
 
-const GRID: Rgba = Rgba([220, 222, 228, 255]);
-const GRID_MINOR: Rgba = Rgba([236, 237, 241, 255]);
-const FRAME: Rgba = Rgba([140, 144, 156, 255]);
-const INK: Rgba = Rgba([30, 32, 40, 255]);
-const MUTED: Rgba = Rgba([90, 94, 106, 255]);
-const TICK_FONT: f64 = 7.0;
+// The figure colours and tick-label size, shared with [`crate::export`].
+use crate::export::{FRAME, GRID, GRID_MINOR, INK, MUTED, TICK_FONT};
 
 /// One tick of an exported axis.
 #[derive(Debug, Clone, PartialEq)]

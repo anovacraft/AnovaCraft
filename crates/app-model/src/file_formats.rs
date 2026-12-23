@@ -9,6 +9,9 @@
 //! | Delimited text | `.txt`, `.dat` | ✓ | — |
 //! | JSON array of row objects | `.json` | ✓ | ✓ |
 //! | Spreadsheet workbook | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods` | ✓ | `.xlsx` |
+//! | Apache Parquet | `.parquet`, `.parq` | ✓ | — |
+//! | Stata data (formats 113–119) | `.dta` | ✓ | — |
+//! | SAS transport (XPORT v5, v8) | `.xpt` | ✓ | — |
 //!
 //! The delimiter of every text format except tab-separated values is
 //! detected ([`stat_data::detect_delimiter`]), so a `.csv` written with
@@ -16,7 +19,8 @@
 //! correctly. Spreadsheets are binary formats read by [`crate::files`]; each
 //! cell is rendered as text (date cells as ISO 8601 text, through
 //! [`spreadsheet_date_text`]), so type inference is the same as for text
-//! files. Text and sheets are read as a [`RawSheet`] first, and the table's
+//! files. Parquet, Stata and SAS transport files keep their own column types
+//! and are read by [`crate::foreign_data`]. Text and sheets are read as a [`RawSheet`] first, and the table's
 //! block (header row, first data row, columns) is detected or given
 //! ([`crate::open_data`]).
 //!
@@ -27,7 +31,7 @@ use crate::open_data::{OpenSettings, RawSheet, detect_settings, split_text, tabl
 use crate::project::{PROJECT_EXTENSION, PROJECT_FORMAT, Project, load_project};
 use stat_core::Result;
 use stat_data::temporal::{TemporalDisplay, TemporalFormat, from_spreadsheet_serial};
-use stat_data::{DataTable, parse_json, read_json_table, write_delimited, write_json_table};
+use stat_data::{DataTable, parse_json, write_delimited, write_json_table};
 
 pub use stat_data::unique_names;
 use std::path::Path;
@@ -47,6 +51,9 @@ pub enum FileKind {
     Json,
     /// A spreadsheet workbook, read by the front end.
     Spreadsheet,
+    /// A data file of another statistics package (Parquet, Stata, SAS
+    /// transport), read by [`crate::foreign_data`].
+    Foreign(crate::foreign_data::ForeignFormat),
 }
 
 impl FileKind {
@@ -68,14 +75,33 @@ impl FileKind {
             "txt" | "dat" => Self::DelimitedText,
             "json" => Self::Json,
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => Self::Spreadsheet,
-            _ => return None,
+            e => Self::Foreign(crate::foreign_data::ForeignFormat::from_extension(e)?),
         })
     }
 }
 
 /// Every extension [`FileKind::from_path`] recognises, for file-picker filters.
-pub const OPEN_EXTENSIONS: [&str; 12] =
-    [PROJECT_EXTENSION, "csv", "tsv", "tab", "txt", "dat", "json", "xlsx", "xlsm", "xlsb", "xls", "ods"];
+pub const OPEN_EXTENSIONS: [&str; 16] = [
+    PROJECT_EXTENSION,
+    "csv",
+    "tsv",
+    "tab",
+    "txt",
+    "dat",
+    "json",
+    "xlsx",
+    "xlsm",
+    "xlsb",
+    "xls",
+    "ods",
+    "parquet",
+    "parq",
+    "dta",
+    "xpt",
+];
+
+/// The extensions of [`FileKind::Foreign`] files, for file-picker filters.
+pub const STATISTICS_FILE_EXTENSIONS: [&str; 4] = ["parquet", "parq", "dta", "xpt"];
 
 /// A data export format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,14 +179,19 @@ pub fn read_text_file(kind: FileKind, name: &str, text: &str) -> Result<Opened> 
     Ok(match kind {
         FileKind::Project => Opened::Project(Box::new(load_project(text)?)),
         FileKind::Json => {
-            let is_project = parse_json(text)?.get("format").and_then(|f| f.as_str()) == Some(PROJECT_FORMAT);
-            if is_project {
+            let value = parse_json(text)?;
+            if value.get("format").and_then(|f| f.as_str()) == Some(PROJECT_FORMAT) {
+                drop(value);
                 Opened::Project(Box::new(load_project(text)?))
             } else {
-                Opened::Table(read_json_table(name, text)?, Vec::new())
+                // A table of row objects, from the document already parsed.
+                let rows = value.as_array().ok_or_else(|| stat_core::StatError::InvalidArgument {
+                    message: "expected a JSON array of row objects".into(),
+                })?;
+                Opened::Table(stat_data::table_from_json_rows(name, rows)?, Vec::new())
             }
         }
-        FileKind::Csv | FileKind::Tsv | FileKind::DelimitedText | FileKind::Spreadsheet => {
+        FileKind::Csv | FileKind::Tsv | FileKind::DelimitedText | FileKind::Spreadsheet | FileKind::Foreign(_) => {
             return Err(stat_core::StatError::InvalidArgument { message: "spreadsheets are not text files".into() });
         }
     })
@@ -278,6 +309,25 @@ mod tests {
             assert!(k(&format!("x.{e}")).is_some(), "{e}");
         }
         assert_eq!(name_from_path(Path::new("/x/y/data.v2.csv")), "data.v2");
+    }
+
+    /// A one-column table's missing values survive export and reopening
+    /// (they were written as blank lines and then skipped).
+    #[test]
+    fn one_column_missing_values_read_back() {
+        let x = vec![1.0, f64::NAN, 3.0, f64::NAN, f64::NAN];
+        let table = DataTable::new("t", vec![Column::numeric("x", x.clone())]).unwrap();
+        for (format, kind) in [(ExportFormat::Csv, FileKind::Csv), (ExportFormat::Tsv, FileKind::Tsv)] {
+            let text = format.write_text(&table).unwrap();
+            let Opened::Table(back, _) = read_text_file(kind, "t", &text).unwrap() else { panic!("a table") };
+            let got = back.column(0).unwrap().as_numeric().unwrap();
+            assert_eq!(got.len(), x.len(), "{kind:?}: {text:?}");
+            assert!(got.iter().zip(&x).all(|(a, b)| a == b || (a.is_nan() && b.is_nan())));
+            assert_eq!(stat_data::read_delimited("t", &text, None).unwrap().n_rows(), x.len());
+        }
+        // A genuinely blank line is still skipped.
+        let Opened::Table(t, _) = read_text_file(FileKind::Csv, "t", "x\n1\n\n2\n").unwrap() else { panic!() };
+        assert_eq!(t.n_rows(), 2);
     }
 
     #[test]

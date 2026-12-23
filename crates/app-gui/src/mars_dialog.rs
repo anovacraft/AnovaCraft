@@ -117,7 +117,7 @@ impl MarsDialog {
         kit::more_options(ui, |ui| {
             heading(ui, "Forward pass");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.auto_terms, "Automatic maximum number of terms")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_terms, "Automatic maximum number of terms"))
                     .on_hover_text("min(200, max(20, 2 × number of variables)) + 1, the intercept included");
                 ui.add_enabled(!self.auto_terms, egui::DragValue::new(&mut self.max_terms).range(3..=401));
             });
@@ -126,7 +126,7 @@ impl MarsDialog {
                 ui.add(egui::DragValue::new(&mut self.threshold).speed(0.0001).range(0.0..=0.5));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.auto_spans, "Friedman's minimum and end spans").on_hover_text(
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_spans, "Friedman's minimum and end spans")).on_hover_text(
                     "Knots at least L cases apart and L_e cases from the ends, from Friedman's rules with α = 0.05",
                 );
             });
@@ -140,7 +140,7 @@ impl MarsDialog {
             }
             heading(ui, "Pruning");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.auto_penalty, "Default GCV penalty per knot")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_penalty, "Default GCV penalty per knot"))
                     .on_hover_text("2 for an additive model, 3 with interactions");
                 ui.add_enabled(
                     !self.auto_penalty,

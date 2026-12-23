@@ -632,6 +632,7 @@ pub(crate) fn needle_plot(
         y_label: labels.1.to_owned(),
         line: Some(vec![[lo, 0.0], [hi, 0.0]]),
         band: Some((lower, upper)),
+        x_whole_numbers: true,
         band_name: Some(names.1.to_owned()),
         annotations: Some(Annotations {
             groups: vec![names.0.to_owned()],

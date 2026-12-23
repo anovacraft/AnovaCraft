@@ -119,6 +119,15 @@ fn settings_are_checked() {
         ..FunctionalRequest::new(0, 1, 2)
     };
     assert!(run(&t, &crossed).unwrap_err().to_string().contains("increasing order"));
+    // An order above 40 from a script or project file is refused, not a
+    // panic in the basis size (fix-plan D28, 569); so is order 0.
+    for order in [0, 41] {
+        let odd = FunctionalRequest {
+            basis: FunctionalBasis::BSpline { functions: None, order },
+            ..FunctionalRequest::new(0, 1, 2)
+        };
+        assert!(run(&t, &odd).unwrap_err().to_string().contains("order must be between"));
+    }
 }
 
 #[test]
@@ -153,7 +162,7 @@ fn json_round_trip_keeps_every_setting() {
         confidence: 0.9,
         ..FunctionalRequest::new(0, 1, 2)
     };
-    let profilers = crate::ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true };
+    let profilers = crate::ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true, ..Default::default() };
     let json = request.to_json(&t, &profilers);
     let (back, p) = FunctionalRequest::from_json(&json, &t).unwrap();
     assert_eq!(back, request);

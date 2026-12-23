@@ -182,7 +182,7 @@ All of §21 has shipped (see Multiple imputation under Data in FEATURES.md).
 
 The 37 templates (immunoassay standard curves, receptor binding, enzyme
 kinetics, pharmacological dose–response, growth/decay/survival) have
-shipped (see FEATURES.md, Model ▸ Curve templates). What is left:
+shipped (see FEATURES.md, Model ▸ Generalized, nonlinear and mixed ▸ Curve templates). What is left:
 
 | ID | Item | Size | Depends | Reference |
 |---|---|---|---|---|
@@ -220,7 +220,7 @@ All of §24 has shipped (see Model and Compare in FEATURES.md).
 ## 26. Sequential optimization of experiments
 
 Both §26 items have shipped (see `FEATURES.md`): Gaussian-process
-regression (Model ▸ Gaussian process, 26.1) and next-run proposals by
+regression (Model ▸ Predictive models ▸ Gaussian process, 26.1) and next-run proposals by
 expected improvement or an upper confidence bound (Design ▸ This table ▸
 Propose next runs, 26.2), with the Reaction yield (simulated) sample.
 

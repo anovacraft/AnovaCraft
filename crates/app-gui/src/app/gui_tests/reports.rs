@@ -61,13 +61,14 @@ fn tree_node_text_fits_its_box() {
 #[test]
 fn status_message_stops_before_the_row_counts() {
     let gui = Gui::with_sample("Clinic wait times");
+    // The status line is the last line of the window (the sidebar and the
+    // toolbar count rows too).
     let find = |prefix: &str| {
-        let n = gui
-            .harness
+        gui.harness
             .query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| l.starts_with(prefix)))
-            .last()
-            .unwrap_or_else(|| panic!("no {prefix}"));
-        n.raw_bounds().expect("a position")
+            .filter_map(|n| n.raw_bounds())
+            .max_by(|a, b| a.y0.total_cmp(&b.y0))
+            .unwrap_or_else(|| panic!("no {prefix}"))
     };
     let message = find("✔ Right-skewed");
     let hint = find("Selecting rows");

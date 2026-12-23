@@ -4,6 +4,7 @@
 //! the report's options menu (see [`report_settings`]).
 
 use crate::dialog_kit::ComboExt as _;
+use crate::dialog_kit::is_count;
 use app_model::{
     AcceptanceRequest, AttributeCapabilityKind, AttributeCapabilityRequest, BetweenEstimate, BetweenWithinRequest,
     OcModel, PlanDesign, SamplingPlan, SavedReport, SigmaKnowledge, SpecLimits, SubgroupBy, SubgroupSize,
@@ -38,15 +39,6 @@ pub struct QualityToolDialog {
     subgroup_size: usize,
     between: BetweenWithinRequest,
     acceptance: AcceptanceRequest,
-}
-
-/// Whether column `c` holds only whole, non-negative numbers (counts of
-/// nonconforming units or defects).
-fn is_count(table: &DataTable, c: usize) -> bool {
-    table
-        .column(c)
-        .and_then(|c| c.as_numeric())
-        .is_some_and(|v| v.iter().filter(|x| x.is_finite()).all(|&x| x >= 0.0 && x.fract() == 0.0))
 }
 
 impl QualityToolDialog {
@@ -301,7 +293,7 @@ impl Remember for QualityToolDialog {
 /// An optional limit: a checkbox and its value.
 fn optional(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, fallback: f64) {
     let mut used = value.is_some();
-    ui.checkbox(&mut used, label);
+    ui.add(crate::dialog_kit::CheckBox::new(&mut used, label));
     match (used, value.as_mut()) {
         (true, Some(v)) => {
             ui.add(egui::DragValue::new(v).speed(0.01));

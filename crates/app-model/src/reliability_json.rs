@@ -480,6 +480,7 @@ mod tests {
                     show_profiler: false,
                     show_surface_profiler: true,
                     show_observed: true,
+                    ..Default::default()
                 },
             },
             SavedReport::SurvivalRegression {

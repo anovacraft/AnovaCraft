@@ -253,8 +253,8 @@ impl PcaAnalysis {
             eig.push([
                 format!("PC{}", k + 1),
                 format_number(*l, DIGITS),
-                format!("{:.2}", 100.0 * prop),
-                format!("{:.2}", 100.0 * cum),
+                crate::format::format_fixed(100.0 * prop, 2),
+                crate::format::format_fixed(100.0 * cum, 2),
             ]);
         }
         let mut out = vec![section(
@@ -686,7 +686,9 @@ impl ClusterAnalysis {
             summary.push(row);
         }
         let mut title = format!("Cluster Summary ({} rows)", self.rows.len());
-        if let Some((w, total)) = &self.within_ss {
+        if let Some((w, total)) = &self.within_ss
+            && *total > 0.0
+        {
             let within: f64 = w.iter().sum();
             title = format!(
                 "{title}: between-cluster SS is {:.1}% of the total{}",
@@ -878,8 +880,8 @@ impl CorrespondenceReport {
             t.push([
                 format!("{}", k + 1),
                 format_number(*l, DIGITS),
-                format!("{:.2}", 100.0 * p),
-                format!("{:.2}", 100.0 * cum),
+                crate::format::format_fixed(100.0 * p, 2),
+                crate::format::format_fixed(100.0 * cum, 2),
             ]);
         }
         let mut out = vec![section(
@@ -1080,6 +1082,27 @@ mod tests {
             // Average silhouette per cluster in the summary.
             let SectionContent::Table(sum) = &s[0].content else { panic!() };
             assert_eq!(sum.columns.last().map(String::as_str), Some("Average silhouette"));
+        }
+    }
+
+    /// Identical rows have no spread; the summary title leaves out the share
+    /// of the total sum of squares instead of reading "NaN%".
+    #[test]
+    fn k_means_on_identical_rows_has_no_share_in_its_title() {
+        let t = DataTable::new("same", vec![Column::numeric("a", vec![2.0; 6]), Column::numeric("b", vec![5.0; 6])])
+            .unwrap();
+        let req = ClusterRequest {
+            columns: vec![0, 1],
+            method: ClusterMethod::KMeans { k: 2, seed: 1 },
+            standardize: false,
+            choose: None,
+            centers: None,
+            distance: Default::default(),
+        };
+        if let Ok(a) = ClusterAnalysis::run(&t, &RowStateManager::new(6), &req) {
+            for s in a.sections() {
+                assert!(!s.title.contains("NaN"), "{}", s.title);
+            }
         }
     }
 

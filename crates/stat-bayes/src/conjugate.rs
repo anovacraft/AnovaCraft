@@ -28,7 +28,9 @@
 //! the prior is the Savage–Dickey density ratio
 //! `BF₀₁ = p(θ₀ │ y) / p(θ₀)` (Dickey 1971, *Ann. Math. Stat.* 42).
 
-use crate::univariate::{BetaDist, Combined, Contrast, GammaDist, ScaledT, SigmaDist, Summary, Univariate, summarize};
+use crate::univariate::{
+    BetaDist, Combined, Contrast, GammaDist, GammaRatio, ScaledT, SigmaDist, Summary, Univariate, summarize,
+};
 use stat_core::{Result, StatError};
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -361,11 +363,20 @@ fn two_groups<D: Univariate + Clone>(
     rope: Option<(f64, f64)>,
 ) -> TwoGroups<D> {
     let c = Combined::new(&first.posterior, &second.posterior, contrast);
-    let reference = if contrast == Contrast::Difference { 0.0 } else { 1.0 };
-    let summary = summarize(&c, level);
-    let probabilities = probabilities(&c, reference, rope);
-    let density = contrast_density(&c, c.quantile(0.001), c.quantile(0.999));
+    let (summary, probabilities, density) = contrast_summaries(&c, contrast, level, rope);
     TwoGroups { first, second, contrast, summary, probabilities, density }
+}
+
+/// Summary, probability statements and density grid of a contrast's
+/// posterior `c`.
+fn contrast_summaries(
+    c: &dyn Univariate,
+    contrast: Contrast,
+    level: f64,
+    rope: Option<(f64, f64)>,
+) -> (Summary, Probabilities, Vec<[f64; 2]>) {
+    let reference = if contrast == Contrast::Difference { 0.0 } else { 1.0 };
+    (summarize(c, level), probabilities(c, reference, rope), contrast_density(c, c.quantile(0.001), c.quantile(0.999)))
 }
 
 /// Two independent proportions compared by `contrast`.
@@ -398,7 +409,12 @@ pub fn two_rates(
 ) -> Result<TwoGroups<GammaDist>> {
     let a = rate(first.0, first.1, prior, level, 0.0, None)?;
     let b = rate(second.0, second.1, prior, level, 0.0, None)?;
-    Ok(two_groups(a, b, Contrast::Ratio, level, rope))
+    // The ratio of two gamma posteriors is a scaled F distribution: closed
+    // form, where the general contrast integrates numerically at every
+    // evaluation (seconds to half a minute for thousands of events).
+    let c = GammaRatio::new(&a.posterior, &b.posterior)?;
+    let (summary, probabilities, density) = contrast_summaries(&c, Contrast::Ratio, level, rope);
+    Ok(TwoGroups { first: a, second: b, contrast: Contrast::Ratio, summary, probabilities, density })
 }
 
 /// The difference of two normal means under Jeffreys priors: with
@@ -473,6 +489,26 @@ mod tests {
         let q = k * f.quantile(0.975).unwrap();
         assert!((two.summary.equal_tailed.1 / q - 1.0).abs() < 1e-8);
         assert!((two.probabilities.above - f.sf(1.0 / k).unwrap()).abs() < 1e-9);
+        // The closed form agrees with the general numerical contrast: mean,
+        // sd, median, both intervals and the density.
+        let general = two_groups(two.first.clone(), two.second.clone(), Contrast::Ratio, 0.95, None);
+        let close = |a: f64, b: f64, tol: f64| assert!((a / b - 1.0).abs() < tol, "{a} vs {b}");
+        close(two.summary.mean, general.summary.mean, 1e-7);
+        close(two.summary.sd, general.summary.sd, 1e-6);
+        close(two.summary.median, general.summary.median, 1e-7);
+        close(two.summary.equal_tailed.0, general.summary.equal_tailed.0, 1e-7);
+        close(two.summary.hpd.0, general.summary.hpd.0, 1e-5);
+        close(two.summary.hpd.1, general.summary.hpd.1, 1e-5);
+        close(two.density[80][1], general.density[80][1], 1e-6);
+        // Mean (a₁/r₁)·r₂/(a₂ − 1) and the F(27, 11) variance.
+        close(two.summary.mean, (13.5 / 4.5) * 3.0 / 4.5, 1e-12);
+        close(two.summary.sd, k * (2.0 * 121.0 * 36.0 / (27.0 * 81.0 * 7.0_f64)).sqrt(), 1e-12);
+        // A million events in each arm took half a minute; now it is immediate.
+        let started = std::time::Instant::now();
+        let big = two_rates((1.0e6, 50.0), (1.002e6, 50.0), GammaPrior::JEFFREYS, 0.95, Some((0.99, 1.01))).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(big.summary.equal_tailed.0 < 1.0e6 / 1.002e6 && big.summary.equal_tailed.1 > 1.0e6 / 1.002e6);
+        assert!(big.probabilities.below > 0.9 && big.probabilities.rope.unwrap().2 > 0.99);
     }
 
     #[test]

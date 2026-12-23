@@ -2,7 +2,7 @@
 
 ## Decision tree
 
-Model ▸ Decision tree… grows a classification tree for a categorical
+Model ▸ Predictive models ▸ Decision tree… grows a classification tree for a categorical
 response, or a regression tree for a continuous one, following Breiman,
 Friedman, Olshen & Stone (1984).
 

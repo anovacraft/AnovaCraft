@@ -1,6 +1,6 @@
 # Model: curve templates
 
-Model ▸ Curve templates… fits a ready-made curve for a common laboratory
+Model ▸ Generalized, nonlinear and mixed ▸ Curve templates… fits a ready-made curve for a common laboratory
 assay. Pick the kind of experiment and a template; the dialog shows the
 model, asks only for the columns and constants the template needs, and
 works out starting values from the data. The fit is an ordinary
@@ -121,8 +121,10 @@ Curves by** that column. The rest depends on the template:
 - **Gaddum–Schild:** the **Schild Plot** of log(dose ratio − 1) against log
   antagonist concentration, the dose ratios coming from separate EC50s
   per antagonist concentration (Bottom, Top and Hill shared), with the
-  global fit's line; the test of a Schild slope of 1 is in the title and,
-  as an F test, under Model Comparison.
+  global fit's line (one per data set when pA2 or the slope is fitted per
+  data set); the test of a Schild slope of 1 is in the title and, as an F
+  test, under Model Comparison. The dose ratios need a control curve
+  (antagonist concentration 0); without one a note says so.
 
   ![Antagonist shift: Schild plot of the dose ratios with the global fit's line](../images/curve-template-schild.png)
 - **Relative potency:** each preparation's EC50 against the standard's,
@@ -134,7 +136,7 @@ Curves by** that column. The rest depends on the template:
 standards and twelve diluted samples; Receptor saturation (simulated);
 Competition binding (simulated), IC50 and Ki; Enzyme inhibition (simulated),
 a mixed inhibitor with the mechanisms compared; Antagonist shift (simulated),
-a Schild analysis; Bacterial growth (simulated), Gompertz curves of three
+a Schild analysis; Bacterial growth (simulated), Gompertz curves of two
 strains; Clonogenic survival (simulated); Potency assay (simulated), a test
 lot against a reference.
 

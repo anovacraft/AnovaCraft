@@ -74,6 +74,7 @@ links to the **Reference Manual**.
 - **Quality** (control charts with run rules, measurement systems analysis)
 - **Reliability** (survival curves with censoring, life-distribution fits)
 - **Visualize** (graph canvas: drag columns onto shelves, combine layers, linked small multiples; graphs saved as JSON pipeline files reopen on any dataset with the same column names)
+- Menus are written once against `menu_ui::MenuUi` (drawn by egui, or read into a tree of items): on every system they are drawn in a row under the title bar, the analysis menus folded under Analyze (`MenuUi::grouped`), as on the iPad; macOS draws the window's title in a transparent title bar and Windows draws its own title bar with the window buttons (`app::window_frame`), Linux keeps the system's; the macOS setting that moves them to the system menu bar (`app::menu_bar`, `system_menu`, via `muda`) keeps each analysis menu separate, and the window's content then runs under the transparent title bar. Add menu items with `menu_ui::Item`, give an item whose text changes a fixed `.id(…)`, and keep egui-only widgets (number fields) inside `MenuUi::egui_only`.
 
 ## Glossary
 
@@ -112,7 +113,8 @@ easily be due to chance alone.
 
 **p-value.** How surprising the data would be if there were really no
 effect. Small p-values (by convention, below 0.05) suggest a real effect.
-The app marks them with ★. A p-value is not the size or importance of an
+The app marks them with stars: \* below 0.05, \*\* below 0.01 and
+\*\*\* below 0.001. A p-value is not the size or importance of an
 effect.
 
 **Confidence interval.** A range of plausible values for something

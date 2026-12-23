@@ -30,6 +30,11 @@ pub enum TableChoice<'a> {
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
 const MAX_SPAN: usize = 1000;
 
+/// Most grid positions spanned cells may fill in one table; past it, spans
+/// count as 1, so a page of many huge spans cannot exhaust memory.
+#[cfg_attr(not(feature = "web"), allow(dead_code))]
+const MAX_SPANNED_CELLS: usize = 4_000_000;
+
 /// Whether a response looks like an HTML page rather than data.
 #[must_use]
 pub fn looks_like_html(text: &str, content_type: &str) -> bool {
@@ -62,14 +67,13 @@ pub fn page_tables(html: &str, choice: &TableChoice<'_>) -> (Vec<PageTable>, Opt
     };
     for node in doc.root_element().descendants() {
         let Node::Element(el) = node.value() else { continue };
-        if el.name() == "table" {
-            if let Some(e) = ElementRef::wrap(node) {
+        if el.name() == "table"
+            && let Some(e) = ElementRef::wrap(node) {
                 table_nodes.push(node.id());
                 tables.push(read_table(e));
             }
-        }
-        if let Some(a) = anchor {
-            if anchor_at.is_none() && (el.id() == Some(a) || el.attr("name") == Some(a)) {
+        if let Some(a) = anchor
+            && anchor_at.is_none() && (el.id() == Some(a) || el.attr("name") == Some(a)) {
                 anchor_at = Some(tables.len());
                 // An anchor inside a table names that table.
                 anchor_table = node
@@ -77,7 +81,6 @@ pub fn page_tables(html: &str, choice: &TableChoice<'_>) -> (Vec<PageTable>, Opt
                     .find(|n| matches!(n.value(), Node::Element(e) if e.name() == "table"))
                     .and_then(|t| table_nodes.iter().position(|&id| id == t.id()));
             }
-        }
     }
     let largest = || {
         (0..tables.len())
@@ -106,16 +109,20 @@ fn read_table(table: scraper::ElementRef<'_>) -> PageTable {
     let mut grid: Vec<Vec<Option<String>>> = Vec::new();
     // Whether each grid row is a heading row (in <thead>, or all <th>).
     let mut heading: Vec<bool> = Vec::new();
+    let own_row = |node| {
+        ElementRef::wrap(node).is_some_and(|tr| tr.value().name() == "tr")
+            && node.ancestors().find(|n| matches!(n.value(), Node::Element(e) if e.name() == "table")).map(|o| o.id())
+                == Some(table.id())
+    };
+    // A rowspan stops at the table's last row, as browsers clip it.
+    let n_rows = table.descendants().filter(|&n| own_row(n)).count();
+    let mut spanned = 0usize;
     let mut r = 0;
     for node in table.descendants() {
+        if !own_row(node) {
+            continue;
+        }
         let Some(tr) = ElementRef::wrap(node) else { continue };
-        if tr.value().name() != "tr" {
-            continue;
-        }
-        let owner = node.ancestors().find(|n| matches!(n.value(), Node::Element(e) if e.name() == "table"));
-        if owner.map(|o| o.id()) != Some(table.id()) {
-            continue;
-        }
         let in_head = node.ancestors().any(|n| matches!(n.value(), Node::Element(e) if e.name() == "thead"));
         if grid.len() <= r {
             grid.resize_with(r + 1, Vec::new);
@@ -133,7 +140,11 @@ fn read_table(table: scraper::ElementRef<'_>) -> PageTable {
             let span = |attr: &str| {
                 cell.value().attr(attr).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_SPAN)
             };
-            let (cols, rows) = (span("colspan"), span("rowspan"));
+            let (mut cols, mut rows) = (span("colspan"), span("rowspan").min(n_rows.saturating_sub(r).max(1)));
+            if spanned + cols * rows > MAX_SPANNED_CELLS {
+                (cols, rows) = (1, 1);
+            }
+            spanned += cols * rows;
             let text = cell_text(cell);
             while grid[r].get(col).is_some_and(Option::is_some) {
                 col += 1;
@@ -199,28 +210,6 @@ fn cell_text(cell: scraper::ElementRef<'_>) -> String {
     cell.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Unique, non-empty column names (`Column 3` for a blank one, `Price 2`
-/// for a second `Price`).
-#[must_use]
-pub fn column_names(header: &[String], width: usize) -> Vec<String> {
-    let mut names: Vec<String> = Vec::with_capacity(width);
-    for c in 0..width {
-        let base = header
-            .get(c)
-            .map(|h| h.trim())
-            .filter(|h| !h.is_empty())
-            .map_or_else(|| format!("Column {}", c + 1), str::to_owned);
-        let mut name = base.clone();
-        let mut k = 2;
-        while names.contains(&name) {
-            name = format!("{base} {k}");
-            k += 1;
-        }
-        names.push(name);
-    }
-    names
-}
-
 #[cfg(all(test, feature = "web"))]
 mod tests {
     use super::*;
@@ -255,6 +244,20 @@ mod tests {
         );
     }
 
+    /// A rowspan past the last row adds no rows, and huge spans count as 1
+    /// once they would fill millions of positions.
+    #[test]
+    fn spans_are_clipped_and_bounded() {
+        let page = r#"<table><tr><th>a</th><th>b</th></tr><tr><td rowspan="9">x</td><td>1</td></tr></table>"#;
+        let (tables, _) = page_tables(page, &TableChoice::Largest);
+        assert_eq!(tables[0].rows, [["x", "1"]].map(|r| r.map(String::from)));
+        let cell = r#"<td rowspan="1000" colspan="1000">x</td>"#;
+        let page = format!("<table>{}</table>", format!("<tr>{}</tr>", cell.repeat(50)).repeat(1000));
+        let (tables, _) = page_tables(&page, &TableChoice::Largest);
+        let cells: usize = tables[0].rows.iter().map(Vec::len).sum();
+        assert!(cells <= 2 * MAX_SPANNED_CELLS, "{cells}");
+    }
+
     #[test]
     fn tables_are_chosen_by_id_number_or_size() {
         assert_eq!(page_tables(PAGE, &TableChoice::Anchor("big")).1, Some(2));
@@ -269,11 +272,6 @@ mod tests {
         assert_eq!(tables[2].rows.len(), 4);
         assert_eq!(tables[2].rows[3], ["7", "8nested", "9"]);
         assert!(page_tables("<p>no tables</p>", &TableChoice::Largest).1.is_none());
-    }
-
-    #[test]
-    fn names_are_unique_and_never_blank() {
-        assert_eq!(column_names(&["A".into(), "A".into(), String::new()], 4), ["A", "A 2", "Column 3", "Column 4"]);
     }
 
     #[test]

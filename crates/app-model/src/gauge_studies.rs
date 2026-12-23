@@ -342,7 +342,7 @@ impl LinearityAnalysis {
         let xs: Vec<f64> = (0..=40).map(|i| lo + (hi - lo) * f64::from(i) / 40.0).collect();
         let band: Vec<(f64, f64, f64)> = xs.iter().map(|&x| (x, st.band(x).0, st.band(x).1)).collect();
         let means: Vec<(f64, f64, String, usize)> =
-            st.references.iter().map(|r| (r.reference, r.test.bias, "Mean bias".to_owned(), 0)).collect();
+            st.references.iter().map(|r| (r.reference, r.test.bias, String::new(), 0)).collect();
         let plot = PlotSpec {
             x_label: self.reference_name.clone(),
             y_label: format!("Bias ({} − {})", self.measurement_name, self.reference_name),

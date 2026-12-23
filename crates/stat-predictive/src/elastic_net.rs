@@ -36,6 +36,7 @@
 //! within a fold's training rows carries no information there and keeps a
 //! zero coefficient on that fold's path.
 
+use rayon::prelude::*;
 use stat_core::{Matrix, Result, StatError};
 
 /// Options for [`fit_elastic_net`].
@@ -88,6 +89,9 @@ pub struct ElasticNetPath {
     pub index_1se: usize,
     /// Training mean squared error at each `λ`.
     pub train_mse: Vec<f64>,
+    /// Whether coordinate descent settled within its 100 000 sweeps at every
+    /// `λ`, in the full fit and in every fold.
+    pub converged: bool,
 }
 
 impl ElasticNetPath {
@@ -172,14 +176,21 @@ fn soft_threshold(x: f64, t: f64) -> f64 {
     }
 }
 
-/// Coordinate descent at one λ from the warm start `beta`.
-fn descend(s: &Standardized, alpha: f64, lambda: f64, beta: &mut [f64], resid: &mut [f64]) {
+/// Coordinate descent at one λ from the warm start `beta`: sweeps over the
+/// predictors with non-zero coefficients until they settle, then one sweep
+/// over all of them, repeated until a full sweep changes nothing (Friedman,
+/// Hastie & Tibshirani 2010, §2.6). Returns whether it converged within the
+/// sweep limit.
+fn descend(s: &Standardized, alpha: f64, lambda: f64, beta: &mut [f64], resid: &mut [f64]) -> bool {
     let n = s.y.len() as f64;
     let scale = (s.y.iter().map(|v| v * v).sum::<f64>() / n).sqrt().max(1e-300);
     let (l1, l2) = (lambda * alpha, lambda * (1.0 - alpha));
-    for _ in 0..100_000 {
+    let sweep = |only_active: bool, beta: &mut [f64], resid: &mut [f64]| -> f64 {
         let mut max_change = 0.0f64;
         for (j, zj) in s.z.iter().enumerate() {
+            if only_active && beta[j] == 0.0 {
+                continue;
+            }
             let rho = zj.iter().zip(resid.iter()).map(|(a, b)| a * b).sum::<f64>() / n + beta[j];
             let new = soft_threshold(rho, l1) / (1.0 + l2);
             let delta = new - beta[j];
@@ -191,10 +202,23 @@ fn descend(s: &Standardized, alpha: f64, lambda: f64, beta: &mut [f64], resid: &
                 max_change = max_change.max(delta.abs());
             }
         }
-        if max_change < 1e-10 * scale {
-            break;
+        max_change
+    };
+    let tolerance = 1e-10 * scale;
+    let mut sweeps = 0;
+    while sweeps < 100_000 {
+        sweeps += 1;
+        if sweep(false, beta, resid) < tolerance {
+            return true;
+        }
+        while sweeps < 100_000 {
+            sweeps += 1;
+            if sweep(true, beta, resid) < tolerance {
+                break;
+            }
         }
     }
+    false
 }
 
 fn path_lambdas(s: &Standardized, alpha: f64, n_lambda: usize, ratio: f64) -> Vec<f64> {
@@ -214,16 +238,36 @@ fn fit_path(
     alpha: f64,
     lambdas: &[f64],
     constant: ConstantPredictors,
-) -> Result<(Standardized, Vec<Vec<f64>>)> {
+) -> Result<(Standardized, Vec<Vec<f64>>, bool)> {
     let s = standardize(x, y, rows, constant)?;
     let mut beta = vec![0.0; x.ncols()];
     let mut resid = s.y.clone();
     let mut out = Vec::with_capacity(lambdas.len());
+    let mut converged = true;
     for &lambda in lambdas {
-        descend(&s, alpha, lambda, &mut beta, &mut resid);
+        stat_core::interrupt::check()?;
+        converged &= descend(&s, alpha, lambda, &mut beta, &mut resid);
         out.push(beta.clone());
     }
-    Ok((s, out))
+    Ok((s, out, converged))
+}
+
+/// One cross-validation fold's path on the rows `train`, run under
+/// `interrupt` (the caller's, read before the folds spread over rayon's
+/// threads, which have none of their own) so Cancel stops it.
+fn fold_path(
+    x: &Matrix,
+    y: &[f64],
+    train: &[usize],
+    alpha: f64,
+    lambdas: &[f64],
+    interrupt: Option<&std::sync::Arc<stat_core::interrupt::Interrupt>>,
+) -> Result<(Standardized, Vec<Vec<f64>>, bool)> {
+    let fit = || fit_path(x, y, train, alpha, lambdas, ConstantPredictors::Zero);
+    match interrupt {
+        Some(i) => stat_core::interrupt::with(std::sync::Arc::clone(i), fit),
+        None => fit(),
+    }
 }
 
 /// Fit the elastic net path of `y` on the columns of `x`, with cross-validation.
@@ -268,7 +312,7 @@ pub fn fit_elastic_net(x: &Matrix, y: &[f64], options: &ElasticNetOptions) -> Re
     let ratio = options.lambda_min_ratio.unwrap_or(if n > p { 1e-4 } else { 1e-2 });
     let s = standardize(x, y, &all, ConstantPredictors::Reject)?;
     let lambdas = path_lambdas(&s, options.alpha, options.n_lambda, ratio);
-    let (s, standardized) = fit_path(x, y, &all, options.alpha, &lambdas, ConstantPredictors::Reject)?;
+    let (s, standardized, mut converged) = fit_path(x, y, &all, options.alpha, &lambdas, ConstantPredictors::Reject)?;
     let to_original = |s: &Standardized, b: &[f64]| -> (f64, Vec<f64>) {
         let coefs: Vec<f64> = b.iter().zip(&s.sds).map(|(bj, sd)| bj / sd).collect();
         let intercept = s.y_mean - coefs.iter().zip(&s.means).map(|(c, m)| c * m).sum::<f64>();
@@ -292,14 +336,32 @@ pub fn fit_elastic_net(x: &Matrix, y: &[f64], options: &ElasticNetOptions) -> Re
         let mut order = all.clone();
         shuffle(&mut order, options.seed);
         let k = options.folds;
+        // Folds run in parallel, each with the caller's interrupt (it is
+        // kept per thread, and rayon's threads have none), so Cancel stops
+        // them too; their errors are gathered in fold order.
+        let interrupt = stat_core::interrupt::current();
+        let per_fold: Vec<(Vec<f64>, bool)> = (0..k)
+            .into_par_iter()
+            .map(|f| {
+                let test: Vec<usize> = order.iter().enumerate().filter(|(i, _)| i % k == f).map(|(_, &r)| r).collect();
+                let train: Vec<usize> =
+                    order.iter().enumerate().filter(|(i, _)| i % k != f).map(|(_, &r)| r).collect();
+                let (st, path, ok) = fold_path(x, y, &train, options.alpha, &lambdas, interrupt.as_ref())?;
+                let errors = path
+                    .iter()
+                    .map(|b| {
+                        let (b0, coefs) = to_original(&st, b);
+                        mse_at(&test, b0, &coefs)
+                    })
+                    .collect();
+                Ok((errors, ok))
+            })
+            .collect::<Result<_>>()?;
         let mut fold_errors = vec![Vec::with_capacity(k); lambdas.len()];
-        for f in 0..k {
-            let test: Vec<usize> = order.iter().enumerate().filter(|(i, _)| i % k == f).map(|(_, &r)| r).collect();
-            let train: Vec<usize> = order.iter().enumerate().filter(|(i, _)| i % k != f).map(|(_, &r)| r).collect();
-            let (st, path) = fit_path(x, y, &train, options.alpha, &lambdas, ConstantPredictors::Zero)?;
-            for (l, b) in path.iter().enumerate() {
-                let (b0, coefs) = to_original(&st, b);
-                fold_errors[l].push(mse_at(&test, b0, &coefs));
+        for (errors, ok) in per_fold {
+            converged &= ok;
+            for (l, e) in errors.into_iter().enumerate() {
+                fold_errors[l].push(e);
             }
         }
         for errs in &fold_errors {
@@ -326,6 +388,7 @@ pub fn fit_elastic_net(x: &Matrix, y: &[f64], options: &ElasticNetOptions) -> Re
         index_min,
         index_1se,
         train_mse,
+        converged,
     })
 }
 
@@ -356,7 +419,7 @@ pub fn fit_elastic_net_at(x: &Matrix, y: &[f64], alpha: f64, lambda: f64) -> Res
         return Err(StatError::NonFiniteInput { context: "elastic net data" });
     }
     let all: Vec<usize> = (0..n).collect();
-    let (s, path) = fit_path(x, y, &all, alpha, &[lambda], ConstantPredictors::Reject)?;
+    let (s, path, _) = fit_path(x, y, &all, alpha, &[lambda], ConstantPredictors::Reject)?;
     let std = path.into_iter().next().unwrap_or_default();
     let coefs: Vec<f64> = std.iter().zip(&s.sds).map(|(b, sd)| b / sd).collect();
     let intercept = s.y_mean - coefs.iter().zip(&s.means).map(|(c, m)| c * m).sum::<f64>();
@@ -393,6 +456,22 @@ mod tests {
             9.6,
         ];
         (Matrix::from_rows(&rows).unwrap(), y)
+    }
+
+    /// Cancel reaches the cross-validation folds, which run on rayon's
+    /// threads (no interrupt of their own): a fold given the caller's
+    /// cancelled interrupt stops with `Cancelled`.
+    #[test]
+    fn cancel_reaches_the_folds() {
+        let (x, y) = data();
+        let rows: Vec<usize> = (0..y.len()).collect();
+        let interrupt = stat_core::interrupt::Interrupt::new();
+        interrupt.cancel();
+        // This thread has no interrupt installed, as rayon's threads have none.
+        assert!(stat_core::interrupt::current().is_none());
+        let fold = fold_path(&x, &y, &rows, 1.0, &[1.0, 0.5], Some(&interrupt)).map(|_| ());
+        assert!(matches!(fold, Err(StatError::Cancelled)), "{fold:?}");
+        assert!(fold_path(&x, &y, &rows, 1.0, &[1.0, 0.5], None).is_ok());
     }
 
     /// Standardized coefficients match scikit-learn 1.9 `ElasticNet` (same
@@ -446,6 +525,57 @@ mod tests {
         }
         for (u, v) in std.iter().zip(&b) {
             assert!((u - v).abs() < 1e-9, "{u} vs {v}");
+        }
+    }
+
+    /// Sweeps over the active set reach the same coefficients as full
+    /// sweeps alone (to the stopping tolerance), with many more predictors
+    /// than non-zero coefficients.
+    #[test]
+    fn active_set_sweeps_reach_the_full_sweep_solution() {
+        let (n, p) = (80, 150);
+        let mut rng = stat_core::rng::Rng::new(4);
+        let cols: Vec<Vec<f64>> = (0..p).map(|_| (0..n).map(|_| rng.normal()).collect()).collect();
+        let y: Vec<f64> = (0..n).map(|i| 2.0 * cols[0][i] - 1.5 * cols[7][i] + 0.5 * cols[30][i] + 0.3 * rng.normal()).collect();
+        let x = Matrix::from_rows(&(0..n).map(|i| cols.iter().map(|c| c[i]).collect()).collect::<Vec<Vec<f64>>>()).unwrap();
+        let rows: Vec<usize> = (0..n).collect();
+        let s = standardize(&x, &y, &rows, ConstantPredictors::Reject).unwrap();
+        let lambdas = path_lambdas(&s, 1.0, 30, 1e-3);
+        let (_, path, converged) = fit_path(&x, &y, &rows, 1.0, &lambdas, ConstantPredictors::Reject).unwrap();
+        assert!(converged);
+        // Full sweeps only, as first written.
+        let scale = (s.y.iter().map(|v| v * v).sum::<f64>() / n as f64).sqrt();
+        let (mut beta, mut resid) = (vec![0.0; p], s.y.clone());
+        for (&lambda, active) in lambdas.iter().zip(&path) {
+            for _ in 0..100_000 {
+                let mut max_change = 0.0f64;
+                for (j, zj) in s.z.iter().enumerate() {
+                    let rho = zj.iter().zip(&resid).map(|(a, b)| a * b).sum::<f64>() / n as f64 + beta[j];
+                    let new = soft_threshold(rho, lambda);
+                    let delta = new - beta[j];
+                    if delta != 0.0 {
+                        resid.iter_mut().zip(zj).for_each(|(r, z)| *r -= delta * z);
+                        beta[j] = new;
+                        max_change = max_change.max(delta.abs());
+                    }
+                }
+                if max_change < 1e-10 * scale {
+                    break;
+                }
+            }
+            // Both stop on the size of a sweep's changes, so they agree on
+            // the penalized objective far more closely than on coefficients
+            // that the data barely determine (more predictors than rows).
+            let objective = |b: &[f64]| {
+                let r: Vec<f64> =
+                    (0..n).map(|i| s.y[i] - s.z.iter().zip(b).map(|(z, bj)| z[i] * bj).sum::<f64>()).collect();
+                r.iter().map(|v| v * v).sum::<f64>() / (2.0 * n as f64) + lambda * b.iter().map(|v| v.abs()).sum::<f64>()
+            };
+            let (fa, fb) = (objective(active), objective(&beta));
+            assert!((fa - fb).abs() <= 1e-9 * fb, "λ {lambda}: {fa} vs {fb}");
+            for (a, b) in active.iter().zip(&beta) {
+                assert!((a - b).abs() < 1e-5, "λ {lambda}: {a} vs {b}");
+            }
         }
     }
 
@@ -509,8 +639,8 @@ mod tests {
         assert!(path.cv_mse.iter().all(|m| m.is_finite()));
         // In the fold where it is constant, the extra predictor stays at zero
         // and the others match the fit without it.
-        let (_, with) = fit_path(&x5, &y, &train, options.alpha, &path.lambdas, ConstantPredictors::Zero).unwrap();
-        let (_, without) = fit_path(&x, &y, &train, options.alpha, &path.lambdas, ConstantPredictors::Zero).unwrap();
+        let (_, with, _) = fit_path(&x5, &y, &train, options.alpha, &path.lambdas, ConstantPredictors::Zero).unwrap();
+        let (_, without, _) = fit_path(&x, &y, &train, options.alpha, &path.lambdas, ConstantPredictors::Zero).unwrap();
         for (a, b) in with.iter().zip(&without) {
             assert_eq!(a[4], 0.0);
             assert_eq!(&a[..4], &b[..]);

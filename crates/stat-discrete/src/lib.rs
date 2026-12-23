@@ -28,21 +28,35 @@
 //! reports the smallest expected count and the share of cells below 5 so callers
 //! can warn (Cochran's guideline: no more than 20% of cells below 5, none below 1).
 
+pub mod beta_regression;
 pub mod dose_response;
+pub mod firth;
 pub mod exact_rxc;
 pub mod glm;
+pub(crate) mod ml_support;
 pub mod negative_binomial;
 pub mod multiple_response;
 pub mod polytomous;
 pub mod stratified;
 pub mod tabulation;
 pub mod treatment_effects;
+pub mod tweedie;
+pub mod zero_inflated;
+pub use beta_regression::{
+    BETA_LINKS, BetaRegressionFit, BetaRegressionOptions, compress_unit_interval, fit_beta_regression,
+};
 pub use dose_response::{DoseGroup, DoseResponseFit, DoseResponseOptions, DoseScale, EffectiveDose, fit_dose_response};
 pub use exact_rxc::{ExactMethod, ExactOptions, ExactTest, fisher_exact_rxc};
+pub use firth::{FirthFit, FirthOptions, firth_lr_test, fit_firth_logistic};
 pub use glm::{Family, GlmCoefficient, GlmFit, GlmOptions, LikelihoodRatioTest, Link, fit_glm, likelihood_ratio_test};
 pub use negative_binomial::{
     NegativeBinomialCoefficient, NegativeBinomialFit, NegativeBinomialOptions, fit_negative_binomial,
     negative_binomial_lr_test,
+};
+pub use ml_support::ModelCoefficient;
+pub use tweedie::{TweedieFit, TweedieOptions, fit_tweedie, tweedie_ln_density};
+pub use zero_inflated::{
+    CountDistribution, ZeroCountFit, ZeroCountOptions, ZeroModel, fit_zero_count_model,
 };
 pub use polytomous::{
     NominalEquation, NominalLogitFit, OrdinalLogitFit, PolytomousOptions, PolytomousStatistics, ScoreTest,

@@ -194,3 +194,153 @@ fn annotations_key_changes_and_layer_order_export() {
     spec.box_plot = Some(BoxPlotElement::default());
     assert_eq!(spec.layer_kinds(), [ElementKind::Points, ElementKind::FitLine, ElementKind::BoxPlot]);
 }
+
+/// Adding a reference line keeps the ids of the layers' key entries, which
+/// the user's key edits are stored against.
+#[test]
+fn key_ids_stay_when_a_reference_line_is_added() {
+    use stat_viz::{FitLineElement, ReferenceLine};
+    let t = table();
+    let state = RowStateManager::new(t.n_rows());
+    let mut spec = GraphSpec {
+        encoding: EncodingPlan { x: vec!["other".into()], y: vec!["score".into()], ..Default::default() },
+        points: Some(PointsElement::default()),
+        fit: Some(FitLineElement::default()),
+        ..GraphSpec::default()
+    };
+    let ids = |spec: &GraphSpec| -> Vec<String> {
+        let frame = spec.frame(&t, &state).unwrap();
+        let layers = spec.layers(&frame, &state);
+        spec.key_items(&frame, &layers, None).into_iter().map(|e| e.0).collect()
+    };
+    let before = ids(&spec);
+    assert!(!before.is_empty());
+    spec.edit_style(|s| s.reference.lines.push(ReferenceLine { label: "Limit".into(), ..ReferenceLine::default() }));
+    let after = ids(&spec);
+    for id in &before {
+        assert!(after.contains(id), "{id} kept: {after:?}");
+    }
+    assert!(after.iter().any(|id| id.starts_with("reference/")), "{after:?}");
+}
+
+/// A saved bubble plot says what marker size shows, as the key on screen
+/// does.
+#[test]
+fn saved_graphs_key_the_marker_size() {
+    let t = table();
+    let state = RowStateManager::new(t.n_rows());
+    let spec = GraphSpec {
+        encoding: EncodingPlan {
+            x: vec!["other".into()],
+            y: vec!["score".into()],
+            size: Some("parcels".into()),
+            ..Default::default()
+        },
+        points: Some(PointsElement::default()),
+        ..GraphSpec::default()
+    };
+    let frame = spec.frame(&t, &state).unwrap();
+    let layers = spec.layers(&frame, &state);
+    let ranges = SharedRanges::of(&frame, &layers);
+    let views = panel_views(&frame, &ranges, &|_| None, &|_| None);
+    let figure = Figure { title: "T", format: VectorFormat::Svg, width: 540.0, height: 400.0 };
+    let svg = String::from_utf8(export_graph(&spec, &frame, &layers, &views, figure)).unwrap();
+    assert!(svg.contains("Marker size: parcels"), "the size key");
+}
+
+/// Forty category names across a saved graph are thinned so they never
+/// overlap.
+#[test]
+fn crowded_category_names_are_thinned() {
+    let n = 40;
+    let t = DataTable::new(
+        "c",
+        vec![
+            Column::text("site", (0..n).map(|i| format!("Site number {i:02}")).collect()),
+            Column::numeric("y", (0..n).map(|i| i as f64).collect()),
+        ],
+    )
+    .unwrap();
+    let state = RowStateManager::new(t.n_rows());
+    let spec = GraphSpec {
+        encoding: EncodingPlan { x: vec!["site".into()], y: vec!["y".into()], ..Default::default() },
+        points: Some(PointsElement::default()),
+        ..GraphSpec::default()
+    };
+    let frame = spec.frame(&t, &state).unwrap();
+    let layers = spec.layers(&frame, &state);
+    let ranges = SharedRanges::of(&frame, &layers);
+    let views = panel_views(&frame, &ranges, &|_| None, &|_| None);
+    let figure = Figure { title: "T", format: VectorFormat::Svg, width: 540.0, height: 400.0 };
+    let svg = String::from_utf8(export_graph(&spec, &frame, &layers, &views, figure)).unwrap();
+    let written = (0..n).filter(|i| svg.contains(&format!(">Site number {i:02}</text>"))).count();
+    assert!(written > 0 && written < n, "{written} of {n}");
+    assert!(svg.contains(">Site number 00</text>"));
+}
+
+/// Whole-panel forms write the values of a date column as dates: the
+/// parallel axes' end labels, a ridgeline's axis and a range filter's note.
+#[test]
+fn date_columns_read_as_dates_in_forms() {
+    use stat_data::{TemporalDisplay, TemporalFormat};
+    let day = |d: i64| stat_data::temporal::seconds_from_civil(2026, 3, d as u32, 0, 0, 0.0);
+    let date = TemporalDisplay::new(TemporalFormat::Date);
+    let t = DataTable::new(
+        "d",
+        vec![
+            Column::date_time("when", (1..=8).map(day).collect(), date),
+            Column::numeric("y", (1..=8).map(|i| i as f64).collect()),
+            Column::text("g", (1..=8).map(|i| ["a", "b"][i % 2].to_owned()).collect()),
+        ],
+    )
+    .unwrap();
+    let state = RowStateManager::new(t.n_rows());
+    let parallel = GraphSpec {
+        form: GraphForm::Parallel,
+        encoding: EncodingPlan { x: vec!["when".into(), "y".into()], ..Default::default() },
+        ..GraphSpec::default()
+    };
+    let frame = parallel.frame(&t, &state).unwrap();
+    let layers = parallel.layers(&frame, &state);
+    let texts: Vec<&String> = layers
+        .iter()
+        .flatten()
+        .flat_map(|l| &l.marks)
+        .filter_map(|m| if let stat_viz::Mark::Text { text, .. } = m { Some(text) } else { None })
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("2026")), "{texts:?}");
+    let ridges = GraphSpec {
+        form: GraphForm::Ridgeline(stat_viz::RidgelineSettings::default()),
+        encoding: EncodingPlan { x: vec!["when".into()], y: vec!["g".into()], ..Default::default() },
+        ..GraphSpec::default()
+    };
+    let mut ridges = ridges;
+    ridges.options.filter.conditions.push(stat_viz::FilterCondition::Range { column: "when".into(), min: day(2), max: day(5) });
+    let frame = ridges.frame(&t, &state).unwrap();
+    assert!(frame.panels[0].x.time.is_some());
+    assert!(frame.notes.iter().any(|n| n.contains("2026-03-02") || n.contains("2026")), "{:?}", frame.notes);
+}
+
+/// A row with a blank subgroup is left out of a parallel-coordinates graph
+/// (as ordinary graphs leave it out) instead of joining the first subgroup.
+#[test]
+fn blank_subgroups_are_left_out_of_forms() {
+    let t = DataTable::new(
+        "b",
+        vec![
+            Column::numeric("u", vec![1.0, 2.0, 3.0, 4.0]),
+            Column::numeric("v", vec![4.0, 3.0, 2.0, 1.0]),
+            Column::text("g", vec!["a".into(), "b".into(), String::new(), "a".into()]),
+        ],
+    )
+    .unwrap();
+    let state = RowStateManager::new(t.n_rows());
+    let spec = GraphSpec {
+        form: GraphForm::Parallel,
+        encoding: EncodingPlan { x: vec!["u".into(), "v".into()], overlay: Some("g".into()), ..Default::default() },
+        ..GraphSpec::default()
+    };
+    let frame = spec.frame(&t, &state).unwrap();
+    assert!(frame.panels[0].points.iter().all(|p| p.row != 2));
+    assert!(frame.notes.iter().any(|n| n.contains("without a subgroup")), "{:?}", frame.notes);
+}

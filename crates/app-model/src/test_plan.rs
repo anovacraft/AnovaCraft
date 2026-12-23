@@ -336,6 +336,9 @@ fn inputs(rows: Vec<(&str, String)>) -> ReportSection {
     section(SectionKind::TestPlanInputs, "Inputs", SectionContent::Table(t))
 }
 
+/// Most failures allowed in a demonstration plan (the dialog offers 50).
+const MAX_FAILURES: usize = 1000;
+
 fn demonstration(d: &DemonstrationRequest) -> Result<(Vec<ReportSection>, f64)> {
     if !(d.time > 0.0 && d.time.is_finite()) {
         return Err(invalid("the time the reliability refers to must be positive"));
@@ -347,8 +350,12 @@ fn demonstration(d: &DemonstrationRequest) -> Result<(Vec<ReportSection>, f64)> 
         ("Assumed Weibull shape β", num(d.shape)),
         ("Failures allowed", d.failures.to_string()),
     ];
-    // Plans for 0 … max(failures, 3) failures allowed: (c, units, time).
-    let counts: Vec<usize> = (0..=d.failures.max(3)).collect();
+    if d.failures > MAX_FAILURES {
+        return Err(invalid(format!("at most {MAX_FAILURES} failures allowed can be planned for")));
+    }
+    // Plans for the chosen number of failures allowed and the three below
+    // it (0 … 3 when it is smaller): (c, units, time).
+    let counts: Vec<usize> = (d.failures.saturating_sub(3)..=d.failures.max(3)).collect();
     let plan = |c: usize| -> Result<(usize, f64)> {
         match d.solve {
             DemonstrationSolve::Units { test_time } => {
@@ -660,6 +667,17 @@ mod tests {
         assert_eq!(s.len(), 4);
         let SectionContent::Table(alt) = &s[2].content else { panic!() };
         assert_eq!(alt.rows.len(), 4);
+        // Many failures allowed: the chosen plan and the three below it;
+        // an absurd number is refused before any work (fix-plan D33, 644).
+        let many = TestPlanAnalysis::run(&TestPlanRequest::Demonstration(DemonstrationRequest { failures: 20, ..d }))
+            .unwrap();
+        let s20 = many.sections();
+        let SectionContent::Table(alt) = &s20[2].content else { panic!() };
+        assert_eq!(alt.rows.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["17", "18", "19", "20"]);
+        assert!(
+            TestPlanAnalysis::run(&TestPlanRequest::Demonstration(DemonstrationRequest { failures: usize::MAX, ..d }))
+                .is_err()
+        );
         let b = TestPlanAnalysis::run(&TestPlanRequest::Demonstration(DemonstrationRequest {
             solve: DemonstrationSolve::TestTime { units: 45 },
             ..d

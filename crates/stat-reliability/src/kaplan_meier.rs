@@ -245,7 +245,8 @@ impl KaplanMeier {
 
     /// Brookmeyer–Crowley `level` confidence limits for the `p`-quantile.
     /// Either limit is `None` when the band never reaches `1 − p` (the upper
-    /// limit is then unbounded within the follow-up).
+    /// limit is then unbounded within the follow-up); the step to `Ŝ = 0` at
+    /// the last failure does not count as reaching it for the upper limit.
     ///
     /// # Errors
     /// [`StatError::InvalidArgument`] unless `0 < p < 1` and `0 < level < 1`.
@@ -266,7 +267,9 @@ impl KaplanMeier {
             if lower.is_none() && lo <= target {
                 lower = Some(s.time);
             }
-            if upper.is_none() && hi <= target {
+            // The band at Ŝ = 0 is a single point, not evidence that the
+            // quantile has been passed: no upper limit is reached there.
+            if upper.is_none() && s.survival > 0.0 && hi <= target {
                 upper = Some(s.time);
                 break;
             }
@@ -649,6 +652,17 @@ pub(crate) mod tests {
         assert_eq!(band[0][..2], [6.0, 7.0]);
         assert_eq!(band[6][..2], [23.0, 35.0]);
         assert!(km.confidence_limits_at(6.0, 1.0, BandTransform::Plain).is_err());
+    }
+
+    /// Three complete times: the median's upper limit is not the largest
+    /// time (where Ŝ = 0), which would cover only 87.5% of the time.
+    #[test]
+    fn no_upper_limit_from_the_last_failure() {
+        let km = kaplan_meier(&[1.0, 2.0, 3.0], &[true; 3]).unwrap();
+        for t in [BandTransform::Plain, BandTransform::Log, BandTransform::LogLog] {
+            let (_, upper) = km.quantile_confidence_interval(0.5, 0.95, t).unwrap();
+            assert_eq!(upper, None, "{t:?}");
+        }
     }
 
     #[test]

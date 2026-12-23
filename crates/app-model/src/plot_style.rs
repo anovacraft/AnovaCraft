@@ -529,11 +529,10 @@ pub fn plot_style_from_json(v: &JsonValue, style: &mut PlotStyle, titles: StyleT
             ),
         };
     }
-    if titles == StyleTitles::With {
-        if let Some(t) = v.get("title") {
+    if titles == StyleTitles::With
+        && let Some(t) = v.get("title") {
             a.title = t.as_str().map(str::to_owned);
         }
-    }
     if let Some(m) = present(v, "export") {
         export_from_json(m, &mut style.export)?;
     }

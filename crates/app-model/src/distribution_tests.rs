@@ -144,8 +144,15 @@ pub(crate) fn tolerance_limits(values: &[f64], s: &ToleranceSettings) -> Result<
     Ok((ti.lower, ti.upper))
 }
 
-/// The "Tolerance Interval" section. `text` formats a value of the column.
-pub(crate) fn tolerance_section(values: &[f64], s: &ToleranceSettings, text: &dyn Fn(f64) -> String) -> ReportSection {
+/// The "Tolerance Interval" section. `text` formats a value of the column
+/// and `spread` a difference of two values (a date column's SD is a span of
+/// time, not a date).
+pub(crate) fn tolerance_section(
+    values: &[f64],
+    s: &ToleranceSettings,
+    text: &dyn Fn(f64) -> String,
+    spread: &dyn Fn(f64) -> String,
+) -> ReportSection {
     let result = if s.distribution_free {
         nonparametric_tolerance_interval(values, s.proportion, s.confidence, s.sides)
     } else {
@@ -175,7 +182,7 @@ pub(crate) fn tolerance_section(values: &[f64], s: &ToleranceSettings, text: &dy
         t.push(["Confidence achieved".to_owned(), pct(ti.achieved_confidence)]);
     } else {
         t.push(["Mean".to_owned(), text(ti.mean)]);
-        t.push(["Standard deviation".to_owned(), format_number(ti.std_dev, DIGITS)]);
+        t.push(["Standard deviation".to_owned(), spread(ti.std_dev)]);
         t.push(["Factor k (limits: mean ± k × SD)".to_owned(), format_number(ti.factor, DIGITS)]);
     }
     t.push(["Lower limit".to_owned(), limit_text(ti.lower, text)]);
@@ -367,14 +374,14 @@ mod tests {
     fn tolerance_section_matches_engine() {
         let x: Vec<f64> = (1..=20).map(|i| f64::from(i) * 0.5 + (f64::from(i) * 1.7).sin()).collect();
         let s = ToleranceSettings::default();
-        let SectionContent::Table(t) = tolerance_section(&x, &s, &plain).content else { panic!() };
+        let SectionContent::Table(t) = tolerance_section(&x, &s, &plain, &plain).content else { panic!() };
         let ti = normal_tolerance_interval(&x, 0.9, 0.95, ToleranceSides::TwoSided).unwrap();
         assert_eq!(t.cell(t.rows.len() - 2, "Value").unwrap(), plain(ti.lower));
         let (lo, hi) = tolerance_limits(&x, &s).unwrap();
         assert!((lo - ti.lower).abs() < 1e-12 && (hi - ti.upper).abs() < 1e-12);
         // Distribution-free on a small sample notes the shortfall.
         let small = ToleranceSettings { distribution_free: true, proportion: 0.99, ..s };
-        let SectionContent::Table(t) = tolerance_section(&x[..5], &small, &plain).content else { panic!() };
+        let SectionContent::Table(t) = tolerance_section(&x[..5], &small, &plain, &plain).content else { panic!() };
         assert!(t.rows.iter().any(|r| r[0] == "Note"));
     }
 

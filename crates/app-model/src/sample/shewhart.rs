@@ -2,6 +2,7 @@
 //! charts, the Laney p′/u′ and rare-event g/t charts, and the capability
 //! summary page. Each is drawn from a stated model with a fixed seed.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, round_to, table, text};
 use crate::project::SavedReport;
 use crate::{
@@ -109,15 +110,15 @@ pub fn ward_safety() -> DataTable {
     let mut cols: [Vec<f64>; 7] = Default::default();
     for w in 1..=30 {
         let n = (2000.0 + 1000.0 * rng.next_f64()).round();
-        let p = 0.08 * (0.15 * rng.normal()).exp();
+        let p = 0.08 * (0.15 * rng.normal()).p_exp();
         let readmitted = (n * p + (n * p * (1.0 - p)).sqrt() * rng.normal()).round().max(0.0);
         let days = (900.0 + 200.0 * rng.next_f64()).round();
-        let rate = 0.05 * (0.25 * rng.normal()).exp() * days;
+        let rate = 0.05 * (0.25 * rng.normal()).p_exp() * days;
         let errors = (rate + rate.sqrt() * rng.normal()).round().max(0.0);
         let u = 1.0 - rng.next_f64();
-        let gap = if w == 26 { 900.0 } else { (u.ln() / (1.0 - 1.0 / 150.0_f64).ln()).floor() };
+        let gap = if w == 26 { 900.0 } else { (u.p_ln() / (1.0 - 1.0 / 150.0_f64).p_ln()).floor() };
         let mean_days = if w >= 21 { 2.0 } else { 12.0 };
-        let days_between = round_to(-mean_days * (1.0 - rng.next_f64()).ln(), 2).max(0.01);
+        let days_between = round_to(-mean_days * (1.0 - rng.next_f64()).p_ln(), 2).max(0.01);
         for (c, v) in cols.iter_mut().zip([f64::from(w), n, readmitted, days, errors, gap, days_between]) {
             c.push(v);
         }
@@ -174,7 +175,7 @@ pub fn tablet_hardness() -> DataTable {
     for s in 1..=25 {
         for _ in 0..4 {
             sample.push(f64::from(s));
-            hardness.push(round_to(8.0 * (0.12 * rng.normal()).exp(), 2));
+            hardness.push(round_to(8.0 * (0.12 * rng.normal()).p_exp(), 2));
         }
     }
     let mut sample = Column::numeric("Press sample", sample);

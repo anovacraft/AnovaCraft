@@ -92,6 +92,22 @@ pub struct ModelDialog {
 
 /// Distinct non-empty values of column `c`, in natural order.
 fn categories_of(table: &DataTable, c: usize) -> Vec<String> {
+    // Remembered per table state: the dialog asks every frame.
+    type Memo = std::collections::HashMap<usize, Vec<String>>;
+    thread_local! {
+        static MEMO: std::cell::RefCell<(u64, Memo)> = std::cell::RefCell::new((u64::MAX, Memo::new()));
+    }
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != table.revision() {
+            *m = (table.revision(), Memo::new());
+        }
+        m.1.entry(c).or_insert_with(|| read_categories(table, c)).clone()
+    })
+}
+
+/// [`categories_of`], read from the column.
+fn read_categories(table: &DataTable, c: usize) -> Vec<String> {
     let Some(col) = table.column(c) else { return Vec::new() };
     let mut out: Vec<String> = (0..table.n_rows()).map(|r| col.level_text(r)).filter(|v| !v.trim().is_empty()).collect();
     out.sort_by(|a, b| stat_data::natural_order(a, b));
@@ -115,8 +131,67 @@ pub(crate) fn candidate_effects(chosen: &[usize], continuous: &dyn Fn(usize) -> 
     out
 }
 
+/// Most candidate effects drawn side by side in wrapped rows; longer lists
+/// (two-factor interactions of many predictors) are drawn one per line, and
+/// only the lines in view.
+const WRAPPED_EFFECTS: usize = 200;
+
+/// Names an effect given as (column, power) pairs.
+pub(crate) type EffectLabel<'a> = dyn Fn(&[(usize, u8)]) -> String + 'a;
+
+/// The candidate effects as check boxes in a scrolling box `max_height`
+/// tall, ticked where `effects` holds them: side by side (`wrapped`, for up
+/// to [`WRAPPED_EFFECTS`]) or one per line, drawing only the lines in view.
+/// Returns the effects the user ticked (`true`) or cleared.
+pub(crate) fn effect_checkboxes(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash,
+    candidates: &[Vec<(usize, u8)>],
+    effects: &[Vec<(usize, u8)>],
+    label: &EffectLabel<'_>,
+    max_height: f32,
+    wrapped: bool,
+) -> Vec<(Vec<(usize, u8)>, bool)> {
+    let ticked: std::collections::HashSet<&[(usize, u8)]> = effects.iter().map(Vec::as_slice).collect();
+    let mut changes = Vec::new();
+    let mut item = |ui: &mut egui::Ui, e: &Vec<(usize, u8)>| {
+        let mut on = ticked.contains(e.as_slice());
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut on, label(e))).changed() {
+            changes.push((e.clone(), on));
+        }
+    };
+    let area = egui::ScrollArea::vertical().id_salt(salt).max_height(max_height);
+    if wrapped && candidates.len() <= WRAPPED_EFFECTS {
+        area.show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for e in candidates {
+                    item(ui, e);
+                }
+            });
+        });
+    } else {
+        let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body));
+        let step = row + ui.spacing().item_spacing.y;
+        area.show_viewport(ui, |ui, viewport| {
+            ui.set_min_width(ui.available_width());
+            ui.set_height((step * candidates.len() as f32 - ui.spacing().item_spacing.y).max(0.0));
+            let first = ((viewport.min.y / step).floor().max(0.0) as usize).min(candidates.len());
+            let last = ((viewport.max.y / step).ceil().max(0.0) as usize + 1).min(candidates.len());
+            let top = ui.max_rect().top() + first as f32 * step;
+            let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + (last - first) as f32 * step);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                for e in &candidates[first..last] {
+                    item(ui, e);
+                }
+            });
+            kit::overflow_cues(ui);
+        });
+    }
+    changes
+}
+
 /// An effect's name: "A", "A × B", "A²".
-fn effect_label(table: &DataTable, e: &[(usize, u8)]) -> String {
+pub(crate) fn effect_label(table: &DataTable, e: &[(usize, u8)]) -> String {
     e.iter()
         .map(|&(c, p)| {
             let name = kit::name(table, c);
@@ -357,7 +432,17 @@ impl ModelDialog {
     /// Model choice, category order (ordinal) and reference category
     /// (nominal) for a categorical response.
     fn categorical_options(&mut self, ui: &mut egui::Ui, table: &DataTable) {
-        let Some(response) = self.response else { return };
+        let Some(response) = self.response else {
+            ui.label(
+                egui::RichText::new(
+                    "The model follows the response's measurement level (ordinal or nominal); you can change it \
+                     once a response is chosen.",
+                )
+                .weak()
+                .small(),
+            );
+            return;
+        };
         if self.order_of != Some(response) {
             self.order_of = Some(response);
             self.order = categories_of(table, response);
@@ -468,6 +553,19 @@ impl ModelDialog {
         let categorical = self.categorical;
         let (surface, stepwise, best_subsets) = (self.surface, self.stepwise, self.best_subsets);
         let is_categorical = |i: usize| !kit::is_continuous(table, i);
+        if stepwise && !best_subsets {
+            let was = self.several;
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.several, "Several responses, each with its own search")).on_hover_text(
+                "Runs the search separately for each response and opens the selected models together, with \
+                 linked slice plots, desirability goals and a search for the best settings",
+            );
+            if self.several && !was {
+                // The single response becomes the first of the list.
+                if let Some(r) = self.response.filter(|&r| r < self.responses.len()) {
+                    self.responses[r] = true;
+                }
+            }
+        }
         if self.manova {
             ui.label("Responses (numeric, two or more):");
             let predictors = self.predictors.clone();
@@ -490,19 +588,6 @@ impl ModelDialog {
                 |i| categorical || kit::is_continuous(table, i),
                 None,
             );
-        }
-        if stepwise && !best_subsets {
-            let was = self.several;
-            ui.checkbox(&mut self.several, "Several responses, each with its own search").on_hover_text(
-                "Runs the search separately for each response and opens the selected models together, with \
-                 linked slice plots, desirability goals and a search for the best settings",
-            );
-            if self.several && !was {
-                // The single response becomes the first of the list.
-                if let Some(r) = self.response.filter(|&r| r < self.responses.len()) {
-                    self.responses[r] = true;
-                }
-            }
         }
         if categorical {
             self.categorical_options(ui, table);
@@ -552,14 +637,17 @@ impl ModelDialog {
                     }
                 }
             });
-            egui::ScrollArea::vertical().id_salt("model_effects").max_height(kit::em(ui) * 10.0).show(ui, |ui| {
-                for e in &candidates {
-                    let mut on = self.effects.contains(e);
-                    if ui.checkbox(&mut on, effect_label(table, e)).changed() {
-                        set_effect(&mut self.effects, e, on, keep);
-                    }
+            // A bordered scrolling box like the column lists, with a count.
+            egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+                let label = |e: &[(usize, u8)]| effect_label(table, e);
+                let height = kit::em(ui) * 10.0;
+                for (e, on) in effect_checkboxes(ui, "model_effects", &candidates, &self.effects, &label, height, false) {
+                    set_effect(&mut self.effects, &e, on, keep);
                 }
             });
+            let chosen_set: std::collections::HashSet<&Vec<(usize, u8)>> = self.effects.iter().collect();
+            let ticked = candidates.iter().filter(|e| chosen_set.contains(e)).count();
+            ui.label(egui::RichText::new(format!("{ticked} of {} chosen", candidates.len())).weak().small());
         }
         self.forced.retain(|f| self.effects.contains(f));
         if stepwise && !best_subsets {
@@ -624,7 +712,7 @@ impl ModelDialog {
                 }
             });
         } else if ui
-            .checkbox(&mut self.hierarchical, "Keep the model hierarchical")
+            .add(crate::dialog_kit::CheckBox::new(&mut self.hierarchical, "Keep the model hierarchical"))
             .on_hover_text(
                 "Adding an interaction or power adds the effects it is built from; removing an effect removes the \
                  interactions and powers built on it",
@@ -649,7 +737,7 @@ impl ModelDialog {
             egui::ScrollArea::vertical().id_salt("forced_effects").max_height(kit::em(ui) * 6.0).show(ui, |ui| {
                 for e in self.effects.clone() {
                     let mut on = self.forced.contains(&e);
-                    if ui.checkbox(&mut on, effect_label(table, &e)).changed() {
+                    if ui.add(crate::dialog_kit::CheckBox::new(&mut on, effect_label(table, &e))).changed() {
                         if on {
                             self.forced.push(e);
                         } else {
@@ -662,7 +750,7 @@ impl ModelDialog {
                 ui.label("Models kept per size:");
                 ui.add(egui::DragValue::new(&mut self.models_per_size).range(1..=20));
                 let mut limit = self.max_size.is_some();
-                if ui.checkbox(&mut limit, "Largest model size:").changed() {
+                if ui.add(crate::dialog_kit::CheckBox::new(&mut limit, "Largest model size:")).changed() {
                     self.max_size = limit.then_some(self.effects.len().max(1));
                 }
                 if let Some(m) = &mut self.max_size {
@@ -889,10 +977,21 @@ impl ModelDialog {
                     criterion,
                     heredity: self.heredity,
                 }),
-                format!("{} stepwise selection for {y} among {described}", self.direction.label()),
+                format!(
+                    "{} stepwise selection for {y} among {described}, {}",
+                    self.direction.label(),
+                    self.criterion_summary()
+                ),
             );
         }
         let splines = crate::model_terms_ui::by_position(&self.splines, chosen);
+        if let Some((c, _)) = self
+            .splines
+            .iter()
+            .find(|(c, s)| chosen.contains(c) && matches!(&s.knots, app_model::SplineKnots::At(v) if v.is_empty()))
+        {
+            return Err(format!("Type the knot values for {}'s spline", kit::name(table, *c)));
+        }
         if let Some((c, _)) = self.splines.iter().find(|(c, _)| {
             chosen.contains(c) && self.effects.iter().any(|e| e.iter().any(|(x, _)| x == c) && *e != [(*c, 1)])
         }) {
@@ -915,6 +1014,16 @@ impl ModelDialog {
     /// The predictors of `chosen` that some selected effect uses.
     fn in_effects(&self, chosen: &[usize]) -> Vec<usize> {
         chosen.iter().copied().filter(|&c| self.effects.iter().any(|e| e.iter().any(|&(x, _)| x == c))).collect()
+    }
+
+    /// The stepwise criterion for the dialog's summary line, such as "by
+    /// p-values (enter 0.25, remove 0.1)" or "by BIC".
+    fn criterion_summary(&self) -> String {
+        match self.step_criterion() {
+            StepCriterion::PValue { enter, remove } => format!("by p-values (enter {enter}, remove {remove})"),
+            StepCriterion::Aic => "by AIC".to_owned(),
+            StepCriterion::Bic => "by BIC".to_owned(),
+        }
     }
 
     /// The criterion chosen for a stepwise search.
@@ -953,10 +1062,11 @@ impl ModelDialog {
         let same_responses = kept.is_some_and(|k| k.responses == responses);
         let same_factors = kept.is_some_and(|k| k.predictors == chosen);
         let summary = format!(
-            "{} stepwise selection for each of {} among {}",
+            "{} stepwise selection for each of {} among {}, {}",
             self.direction.label(),
             kit::count(responses.len(), "response", "responses"),
-            effects_summary(&self.effects)
+            effects_summary(&self.effects),
+            self.criterion_summary()
         );
         let request = MultipleResponsesRequest {
             goals: kept.filter(|_| same_responses).map(|k| k.goals.clone()).unwrap_or_default(),
@@ -1001,8 +1111,15 @@ impl ModelDialog {
         let request = ManovaRequest {
             effects: if mains { Vec::new() } else { effects },
             statistic: self.statistic,
-            contrasts: self.contrasts.clone(),
-            plot_factor: self.plot_factor,
+            // Only factors still in the model: the options section that
+            // tidies these may be closed.
+            contrasts: self
+                .contrasts
+                .iter()
+                .filter(|c| chosen.contains(&c.factor) && !kit::is_continuous(table, c.factor))
+                .cloned()
+                .collect(),
+            plot_factor: self.plot_factor.filter(|f| chosen.contains(f) && !kit::is_continuous(table, *f)),
             ..ManovaRequest::new(responses.clone(), chosen.to_vec())
         };
         let mut summary = format!(
@@ -1028,5 +1145,38 @@ impl Remember for ModelDialog {
 
     fn prefill(&mut self, columns: &[usize], table: &DataTable) {
         self.predictors = kit::mask(table.n_cols(), columns);
+    }
+}
+
+#[cfg(test)]
+mod effect_list_tests {
+    use super::*;
+
+    /// A long candidate list (two-factor interactions of 40 predictors)
+    /// draws only the lines in view, and ticking one still reports it.
+    #[test]
+    fn long_effect_lists_draw_only_what_is_in_view() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let chosen: Vec<usize> = (0..40).collect();
+        let candidates = candidate_effects(&chosen, &|_| false);
+        assert!(candidates.len() > WRAPPED_EFFECTS);
+        let label = |e: &[(usize, u8)]| e.iter().map(|(c, _)| format!("x{c}")).collect::<Vec<_>>().join(" × ");
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, (effects, wrapped): &mut (Vec<Vec<(usize, u8)>>, bool)| {
+                for (e, on) in effect_checkboxes(ui, "effects", &candidates, effects, &label, 200.0, *wrapped) {
+                    if on {
+                        effects.push(e);
+                    }
+                }
+            },
+            (vec![vec![(0, 1)]], true),
+        );
+        harness.run();
+        let drawn = harness.query_all_by(|n| n.role() == Role::CheckBox).count();
+        assert!(drawn > 3 && drawn < 40, "{drawn} of {} check boxes drawn", candidates.len());
+        harness.get_by_label("x1").click();
+        harness.run();
+        assert!(harness.state().0.contains(&vec![(1, 1)]));
     }
 }

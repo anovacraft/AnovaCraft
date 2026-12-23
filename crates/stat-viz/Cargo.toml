@@ -14,6 +14,8 @@ png = "0.18"
 # Compressed bitmaps (image plots) inside PDF figures.
 miniz_oxide = "0.8"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# Accented letters written without their accents in PDF and EPS text.
+unicode-normalization = "0.1"
 stat-core.workspace = true
 stat-data.workspace = true
 stat-inference.workspace = true

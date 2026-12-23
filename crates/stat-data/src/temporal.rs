@@ -180,7 +180,8 @@ impl TemporalDisplay {
     /// the calendar date as typed: a time of day (and its offset) is dropped,
     /// giving midnight at this display's offset. Time-of-day columns accept
     /// times of day; duration columns accept ISO 8601 durations and clock
-    /// lengths `[-][d ]h:mm[:ss[.f]]`. Blank text is a missing value.
+    /// lengths `[-][d ]h:mm[:ss[.f]]`. A typed time of day is the clock time
+    /// shown at this display's offset. Blank text is a missing value.
     ///
     /// # Errors
     /// A message naming what was expected when the text is not a value of
@@ -203,8 +204,11 @@ impl TemporalDisplay {
                 Parsed::Duration { seconds, .. } => Some(seconds),
                 _ => None,
             }),
+            // The typed clock time is the one shown, at the column's offset.
             TemporalFormat::TimeOfDay => match parse_value(t) {
-                Some(Parsed::Time(time)) => Some(time.seconds()),
+                Some(Parsed::Time(time)) => {
+                    Some((time.seconds() - f64::from(self.offset_minutes) * 60.0).rem_euclid(SECONDS_PER_DAY as f64))
+                }
                 _ => None,
             },
             TemporalFormat::Date | TemporalFormat::DateTime => match parse_value(t) {
@@ -858,7 +862,9 @@ fn parse_clock_duration(text: &str) -> Option<f64> {
     if m >= 60 || s >= 60.0 || (days > 0 && h >= 24) {
         return None;
     }
-    let total = (days * 86_400 + h * 3600 + m * 60) as f64 + s;
+    // Checked: a huge day or hour count is not a length of time we can hold.
+    let whole = days.checked_mul(86_400)?.checked_add(h.checked_mul(3600)?)?.checked_add(m * 60)?;
+    let total = whole as f64 + s;
     Some(if negative { -total } else { total })
 }
 
@@ -1225,6 +1231,17 @@ mod tests {
         assert_eq!(dur.parse("-00:01:30").unwrap(), -90.0);
         assert_eq!(dur.parse("PT90M").unwrap(), 5400.0);
         assert!(dur.parse("1:75").is_err());
+        // Huge counts are refused, not wrapped round.
+        assert!(dur.parse("999999999999999999 1:00").is_err());
+        assert!(dur.parse("99999999999999999999:00").is_err());
+        // A typed time of day shows as typed at the column's offset.
+        let mut shifted = TemporalDisplay::new(TemporalFormat::TimeOfDay);
+        shifted.offset_minutes = 60;
+        let v = shifted.parse("10:00").unwrap();
+        assert_eq!(shifted.text(v), "10:00:00");
+        assert_eq!(shifted.iso_text(v), "10:00:00");
+        shifted.offset_minutes = -330;
+        assert_eq!(shifted.text(shifted.parse("00:15").unwrap()), "00:15:00");
     }
 
     #[test]

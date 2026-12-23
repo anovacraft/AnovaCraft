@@ -6,6 +6,8 @@ use super::*;
 /// against GNP, changed by `change` before it is drawn.
 fn graph_with(change: impl FnOnce(&mut stat_viz::GraphSpec)) -> Gui {
     let mut gui = Gui::with_sample("Longley");
+    // Tall enough for the whole canvas under its shelves.
+    gui.harness.set_size(egui::vec2(1360.0, 1300.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     let mut spec = stat_viz::GraphSpec {
@@ -65,17 +67,15 @@ fn graph_without_right_axis_is_unchanged() {
 #[test]
 fn right_axis_shelf_adds_a_second_axis() {
     let mut gui = graph_with(|_| {});
-    let shelf = gui
-        .painted_text_rects()
-        .into_iter()
-        .find(|(t, ..)| t == "Right axis")
-        .map(|(_, r, _)| r)
-        .expect("the Right axis shelf");
+    // The second row of shelves is folded once a graph is drawn.
+    gui.click("More encodings");
+    // The shelf's drop box, and the + inside it.
+    let shelf = rect(&gui.harness.get_by(|n| n.role() != Role::Label && n.label().as_deref() == Some("Right axis")));
     let plus = gui
         .harness
         .get_all_by(|n| n.label().as_deref() == Some("+") && n.role() != Role::Label)
         .map(|n| (n.id(), rect(&n)))
-        .filter(|(_, r)| (r.center().y - shelf.center().y).abs() < 8.0 && r.left() > shelf.right())
+        .filter(|(_, r)| shelf.contains(r.center()))
         .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
         .expect("the shelf's + button")
         .0;
@@ -209,6 +209,8 @@ fn several_breaks_with_segment_scales() {
     assert_eq!(breaks.segment(0).scale, Some(stat_viz::AxisScale::Log10), "{breaks:?}");
     gui.harness.press_key(egui::Key::Escape);
     gui.run();
+    // Shelves folded away, so the broken axis shows in the side-by-side pane.
+    gui.click("Hide shelves");
     gui.shot("graph-axis-breaks");
     let note = gui.harness.query_all_by(|n| {
         [n.label(), n.value()].into_iter().flatten().any(|t| t.contains("broken into segments on different scales"))

@@ -1,0 +1,15 @@
+\begin{table}[htbp]
+\centering\small
+\caption{Validation runs by platform.}\label{tab:platforms}
+\begin{tabular}{llp{3.2cm}rrr}
+\toprule
+Platform & Compiler & Scope & Checks & Fail & Median LRE \\
+\midrule
+linux-x86\_64 & rustc 1.97.0 & full & 196{,}806 & 0 & 13.96 \\
+darwin-arm64 & rustc 1.100.1 & full & 196{,}806 & 0 & 13.96 \\
+darwin-x86\_64 & rustc 1.100.1 & full & 196{,}806 & 0 & 13.96 \\
+windows-x86\_64 & rustc 1.97.0 & full & 196{,}806 & 0 & 13.96 \\
+\bottomrule
+\end{tabular}
+\par\smallskip{\footnotesize Checks: AnovaCraft's own comparisons, without the comparisons between references. darwin-arm64: 151{,}214 values bitwise identical to linux-x86\_64, 44{,}538 different (median agreement 15.0 digits; 476 agree to fewer than 10; 2{,}063 not paired); darwin-x86\_64: 142{,}282 values bitwise identical to linux-x86\_64, 52{,}978 different (median agreement 15.0 digits; 485 agree to fewer than 10; 2{,}555 not paired); windows-x86\_64: 174{,}439 values bitwise identical to linux-x86\_64, 21{,}955 different (median agreement 15.0 digits; 411 agree to fewer than 10; 1{,}421 not paired). Values are paired by test, quantity and reference value; a value whose reference is computed in the run itself (repeat runs from a seed, sampler simulations, references derived from computed data) differs in its reference too and is not paired.\par}
+\end{table}

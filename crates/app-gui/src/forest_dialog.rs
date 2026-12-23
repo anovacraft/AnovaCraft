@@ -108,7 +108,7 @@ impl ForestDialog {
                 let default = if classification { ((p as f64).sqrt().floor() as usize).max(1) } else { (p / 3).max(1) };
                 let mut custom = self.features_per_split.is_some();
                 ui.label("Predictors tried per split:");
-                ui.checkbox(&mut custom, "Set").on_hover_text(
+                ui.add(crate::dialog_kit::CheckBox::new(&mut custom, "Set")).on_hover_text(
                     "Off: the square root of the predictor count for a categorical response, a third of it for a \
                      continuous one",
                 );

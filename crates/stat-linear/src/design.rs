@@ -126,6 +126,8 @@ pub struct ModelDesign {
     terms: Vec<ModelTerm>,
     effects: Vec<ModelEffect>,
     column_names: Vec<String>,
+    /// Display form of each column name (`x²`, `x × z`).
+    column_labels: Vec<String>,
     coding: CategoricalCoding,
     /// Mean of each continuous predictor over the rows used (0 for categorical).
     centers: Vec<f64>,
@@ -220,9 +222,12 @@ impl ModelDesign {
                     kinds.push(TermKind::Continuous);
                 }
                 PredictorValues::Categorical(labels) => {
-                    let mut levels: Vec<String> = rows.iter().map(|&r| labels[r].clone()).collect();
+                    // Distinct labels first (in order of first appearance), then
+                    // the natural sort, which parses numbers in each comparison.
+                    let mut seen = std::collections::HashSet::new();
+                    let mut levels: Vec<String> =
+                        rows.iter().map(|&r| labels[r].as_str()).filter(|l| seen.insert(*l)).map(str::to_owned).collect();
                     levels.sort_by(|a, b| natural_order(a, b));
-                    levels.dedup();
                     if levels.len() < 2 {
                         return Err(invalid(format!(
                             "{:?} has only one level among the rows used, so it cannot explain any variation",
@@ -289,10 +294,12 @@ impl ModelDesign {
         let coding = if higher_categorical { CategoricalCoding::SumToZero } else { CategoricalCoding::Reference };
         // Columns.
         let mut column_names = Vec::new();
+        let mut column_labels = Vec::new();
         let mut model_effects = Vec::with_capacity(specs.len());
         for f in specs {
             let start = column_names.len();
             let mut labels = vec![String::new()];
+            let mut shown = vec![String::new()];
             for &(i, p) in &f {
                 let parts: Vec<String> = match &kinds[i] {
                     TermKind::Continuous if bases[i].is_some() => {
@@ -306,14 +313,27 @@ impl ModelDesign {
                         levels[1..].iter().map(|l| format!("{}: {l}", names[i])).collect()
                     }
                 };
+                let shown_parts: Vec<String> = match &kinds[i] {
+                    TermKind::Continuous if bases[i].is_none() && p > 1 => {
+                        vec![format!("{}{}", names[i], stat_core::text::superscript(&p.to_string()))]
+                    }
+                    _ => parts.clone(),
+                };
                 labels = labels
                     .iter()
                     .flat_map(|a| {
                         parts.iter().map(move |b| if a.is_empty() { b.clone() } else { format!("{a} * {b}") })
                     })
                     .collect();
+                shown = shown
+                    .iter()
+                    .flat_map(|a| {
+                        shown_parts.iter().map(move |b| if a.is_empty() { b.clone() } else { format!("{a} × {b}") })
+                    })
+                    .collect();
             }
             column_names.extend(labels);
+            column_labels.extend(shown);
             let name = match f.as_slice() {
                 [(i, 1)] if bases[*i].is_some() => spline_effect_name(names[*i]),
                 _ => effect_name(&names, &f),
@@ -330,7 +350,7 @@ impl ModelDesign {
                 ModelTerm { name: p.name.to_owned(), kind, columns }
             })
             .collect();
-        Ok(Self { terms, effects: model_effects, column_names, coding, centers, splines: bases })
+        Ok(Self { terms, effects: model_effects, column_names, column_labels, coding, centers, splines: bases })
     }
 
     /// The spline basis of predictor `i`, when it enters as a spline.
@@ -363,6 +383,26 @@ impl ModelDesign {
         self.effects.iter().all(ModelEffect::is_main)
     }
 
+    /// `true` if some continuous predictor is centred in the design matrix:
+    /// it enters an interaction or a power, where it is coded as
+    /// `(x − mean)^p`. Its main-effect estimate is then the slope at the
+    /// means of the predictors it interacts with, not at zero, so reports
+    /// state it (see [`Design::centering_note`]).
+    #[must_use]
+    pub fn centers_continuous(&self) -> bool {
+        self.effects.iter().any(|e| {
+            !e.is_main()
+                && e.factors.iter().any(|&(i, _)| matches!(self.terms.get(i).map(|t| &t.kind), Some(TermKind::Continuous)))
+        })
+    }
+
+    /// The phrase reports add to a parameter table's title when
+    /// [`Design::centers_continuous`] holds; `None` otherwise.
+    #[must_use]
+    pub fn centering_note(&self) -> Option<&'static str> {
+        self.centers_continuous().then_some("continuous predictors centered at their means in higher-order terms")
+    }
+
     /// Coding of the categorical predictors.
     #[must_use]
     pub fn coding(&self) -> CategoricalCoding {
@@ -381,6 +421,23 @@ impl ModelDesign {
     #[must_use]
     pub fn column_names(&self) -> &[String] {
         &self.column_names
+    }
+
+    /// Display form of each column name, in the same order as
+    /// [`ModelDesign::column_names`]: powers as superscripts (`x²`) and
+    /// products joined by ` × `, as effect names are written. Reports show
+    /// these; scripts and saved columns keep the plain names.
+    #[must_use]
+    pub fn column_labels(&self) -> &[String] {
+        &self.column_labels
+    }
+
+    /// The display form of the column or parameter called `name` (see
+    /// [`ModelDesign::column_labels`]); any other name, such as `Intercept`,
+    /// is returned unchanged.
+    #[must_use]
+    pub fn column_label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.column_names.iter().position(|n| n == name).map_or(name, |j| self.column_labels[j].as_str())
     }
 
     /// `true` if any predictor is categorical.
@@ -446,15 +503,28 @@ impl ModelDesign {
     /// not one of the design's levels (e.g. a level seen only in excluded rows).
     #[must_use]
     pub fn row(&self, predictors: &[Predictor<'_>], r: usize) -> Option<Vec<f64>> {
+        self.row_with(predictors, r, &[])
+    }
+
+    /// [`ModelDesign::row`], finding levels through `index` (one map per
+    /// term, empty for continuous terms) when it is given.
+    fn row_with(
+        &self,
+        predictors: &[Predictor<'_>],
+        r: usize,
+        index: &[std::collections::HashMap<&str, usize>],
+    ) -> Option<Vec<f64>> {
         let values: Option<Vec<TermValue>> = self
             .terms
             .iter()
             .zip(predictors)
-            .map(|(term, p)| match (&term.kind, p.values) {
+            .enumerate()
+            .map(|(t, (term, p))| match (&term.kind, p.values) {
                 (TermKind::Continuous, PredictorValues::Continuous(v)) => Some(TermValue::Number(v[r])),
-                (TermKind::Categorical { levels }, PredictorValues::Categorical(labels)) => {
-                    levels.iter().position(|l| *l == labels[r]).map(TermValue::Level)
-                }
+                (TermKind::Categorical { levels }, PredictorValues::Categorical(labels)) => match index.get(t) {
+                    Some(map) => map.get(labels[r].as_str()).copied().map(TermValue::Level),
+                    None => levels.iter().position(|l| *l == labels[r]).map(TermValue::Level),
+                },
                 _ => None,
             })
             .collect();
@@ -466,9 +536,19 @@ impl ModelDesign {
     /// # Errors
     /// [`StatError::InvalidArgument`] if a row has a level the design does not know.
     pub fn matrix(&self, predictors: &[Predictor<'_>], rows: &[usize]) -> Result<Matrix> {
+        let index: Vec<std::collections::HashMap<&str, usize>> = self
+            .terms
+            .iter()
+            .map(|term| match &term.kind {
+                TermKind::Categorical { levels } => levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect(),
+                TermKind::Continuous => std::collections::HashMap::new(),
+            })
+            .collect();
         let encoded: Vec<Vec<f64>> = rows
             .iter()
-            .map(|&r| self.row(predictors, r).ok_or_else(|| invalid(format!("row {r} has an unknown level"))))
+            .map(|&r| {
+                self.row_with(predictors, r, &index).ok_or_else(|| invalid(format!("row {r} has an unknown level")))
+            })
             .collect::<Result<_>>()?;
         if encoded.is_empty() {
             return Ok(Matrix::zeros(0, self.column_names.len()));
@@ -689,6 +769,9 @@ mod tests {
         let d = ModelDesign::with_effects(&preds, &rows, &effects).unwrap();
         assert_eq!(d.coding(), CategoricalCoding::Reference, "g only as a main effect (here not at all)");
         assert_eq!(d.column_names(), ["x", "z", "x^2", "x * z"]);
+        assert_eq!(d.column_labels(), ["x", "z", "x²", "x × z"]);
+        assert_eq!(d.column_label("x^2"), "x²");
+        assert_eq!(d.column_label("Intercept"), "Intercept");
         assert_eq!(d.effects()[3].name, "x × z", "factors in predictor order");
         // x̄ = 3, z̄ = 2: row 0 → x = 1, z = 2, (1 − 3)² = 4, (1 − 3)(2 − 2) = 0.
         assert_eq!(d.row(&preds, 0).unwrap(), [1.0, 2.0, 4.0, -0.0]);

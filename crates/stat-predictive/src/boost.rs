@@ -164,7 +164,7 @@ impl BoostTree {
     }
 }
 
-fn goes_left(split: &BoostSplit, v: Value) -> bool {
+pub(crate) fn goes_left(split: &BoostSplit, v: Value) -> bool {
     match (&split.rule, v) {
         (BoostRule::Threshold(t), Value::Number(x)) => x <= *t,
         (BoostRule::Levels(side), Value::Level(l)) => match side.get(l) {
@@ -691,7 +691,8 @@ pub fn fit_boosted(
         }
         let v = mean_loss(valid, &scores);
         validation_curve.push(v);
-        if v < best_loss - 1e-12 {
+        // Relative: a loss of 10⁻¹³ (a response in small units) still improves.
+        if v < best_loss * (1.0 - 1e-12) {
             best_loss = v;
             best_rounds = trees.len();
             stale = 0;
@@ -833,6 +834,21 @@ mod tests {
         for (a, b) in curve.iter().zip(&m.validation_curve) {
             assert!((a - b).abs() < 1e-9);
         }
+    }
+
+    /// A response 10⁶ times smaller stops at the same round: the early-stop
+    /// test was an absolute 10⁻¹², above the whole validation loss.
+    #[test]
+    fn early_stopping_does_not_depend_on_the_response_unit() {
+        let (features, y) = data(600, 2);
+        let train: Vec<usize> = (0..400).collect();
+        let valid: Vec<usize> = (400..600).collect();
+        let opts = BoostOptions { rounds: 2000, learning_rate: 0.3, ..BoostOptions::default() };
+        let plain = fit_boosted(&features, &Target::Regression(y.clone()), &train, &valid, &opts).unwrap();
+        let small: Vec<f64> = y.iter().map(|v| v * 1e-6).collect();
+        let m = fit_boosted(&features, &Target::Regression(small), &train, &valid, &opts).unwrap();
+        assert!(plain.best_rounds > 10);
+        assert_eq!(m.best_rounds, plain.best_rounds);
     }
 
     #[test]

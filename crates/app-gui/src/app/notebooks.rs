@@ -47,7 +47,14 @@ impl StatsApp {
         for i in 0..self.notebook_windows.len() {
             let (project, name) = (self.notebook_windows[i].project, self.notebook_windows[i].name.clone());
             let mut windows = std::mem::take(&mut self.notebook_windows);
-            let finished = self.window_notebook(project, &name).and_then(|n| windows[i].poll(n));
+            let finished = match self.window_notebook(project, &name) {
+                Some(n) => windows[i].poll(n),
+                None => {
+                    // Its project was closed while a cell ran: stop the run.
+                    windows[i].poll_detached();
+                    None
+                }
+            };
             self.notebook_windows = windows;
             let Some((cell, run)) = finished else { continue };
             let before = self.script_reports.clone();
@@ -165,20 +172,22 @@ impl StatsApp {
                 if let Some(n) = p.notebooks.iter_mut().find(|n| n.name == name) {
                     n.name.clone_from(&new);
                 }
+                // The notebook stays in its folder.
+                super::folders::rename_notebook(&mut p.folders, &name, &new);
                 self.notebook_windows[i].name = new;
             }
         }
     }
 
     /// The Notebooks submenu items: the active project's notebooks.
-    pub(super) fn notebook_menu_items(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn notebook_menu_items(&mut self, ui: &mut crate::menu_ui::MenuUi<'_>) {
         let Some(project) = self.documents.get(self.active).map(|d| d.project) else { return };
         let names: Vec<String> =
             self.project(project).map(|p| p.notebooks.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
         if names.is_empty() {
             return;
         }
-        crate::menus::menu_button(ui, "Notebooks", |ui| {
+        ui.menu_button("Notebooks", |ui| {
             for name in names {
                 if ui.button(&name).on_hover_text("Open this notebook of the current table's project").clicked() {
                     self.open_notebook(project, &name);

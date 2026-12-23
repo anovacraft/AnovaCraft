@@ -79,6 +79,9 @@ pub struct Phase2Dialog {
     starts: Starts,
     /// K-means: the given centers (k rows, one value per chosen column).
     centers: Vec<Vec<f64>>,
+    /// The columns the centers' values belong to, in order: ticking or
+    /// unticking a column moves each value with its column.
+    center_columns: Vec<usize>,
     /// Hierarchical clustering: how rows are compared.
     distance: ClusterDistance,
     family: Family,
@@ -94,6 +97,9 @@ pub struct Phase2Dialog {
     folds: usize,
     /// GLM: two-factor interactions, as column pairs.
     interactions: Vec<(usize, usize)>,
+    /// GLM: other effects of a saved request (squares, three-factor terms),
+    /// by column; the dialog lists them and keeps them.
+    other_effects: Vec<Vec<(usize, u8)>>,
     /// GLM: continuous predictors entered as splines.
     splines: crate::model_terms_ui::ColumnSplines,
     /// GLM: comparisons within slices and slopes by group.
@@ -188,6 +194,7 @@ impl Phase2Dialog {
             choose: None,
             starts: Starts::Seeded,
             centers: Vec::new(),
+            center_columns: Vec::new(),
             distance: ClusterDistance::Euclidean,
             family: Family::Binomial,
             link: Family::Binomial.default_link(),
@@ -197,6 +204,7 @@ impl Phase2Dialog {
             alpha: 0.5,
             folds: 10,
             interactions: Vec::new(),
+            other_effects: Vec::new(),
             splines: Vec::new(),
             slices: None,
             slopes: None,
@@ -230,6 +238,7 @@ impl Phase2Dialog {
                 if let Some(c) = &request.centers {
                     d.starts = if c.also_seeded { Starts::GivenAndSeeded } else { Starts::Given };
                     d.centers.clone_from(&c.centers);
+                    d.center_columns.clone_from(&request.columns);
                 }
                 match request.method {
                     ClusterMethod::KMeans { k, seed } => (d.hierarchical, d.k, d.seed) = (false, k, seed),
@@ -252,6 +261,7 @@ impl Phase2Dialog {
                         _ => None,
                     })
                     .collect(),
+                other_effects: crate::model_terms_ui::other_effects(&request.effects, &request.predictors),
                 splines: crate::model_terms_ui::by_column(&request.splines, &request.predictors),
                 slices: request.slices,
                 slopes: request.slopes,
@@ -362,10 +372,11 @@ impl Phase2Dialog {
                 kit::column_list(ui, "several_factors", table, &mut self.chosen, |i| !on(&responses, i));
             });
         });
+        kit::note(ui, "A column ticked in one list leaves the other; untick it there to move it.");
         ui.separator();
         let custom = !self.selection.candidates.is_empty();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(if self.stepwise_terms { "Candidate terms:" } else { "Model for every response:" });
+        ui.label(if self.stepwise_terms { "Candidate terms:" } else { "Model for every response:" });
+        ui.indent("several_form", |ui| {
             ui.add_enabled_ui(!(self.stepwise_terms && custom), |ui| {
                 for form in ModelForm::ALL {
                     ui.radio_value(&mut self.form, form, form.label());
@@ -380,7 +391,8 @@ impl Phase2Dialog {
                 .on_hover_text("A separate stepwise search for each response keeps only the terms that response needs");
         });
         if self.stepwise_terms {
-            selection_choices(ui, &mut self.selection);
+            // Indented under the choice they belong to.
+            ui.indent("several_stepwise", |ui| selection_choices(ui, &mut self.selection));
             if custom {
                 ui.horizontal(|ui| {
                     kit::note(
@@ -509,6 +521,18 @@ impl Phase2Dialog {
             let p = (i as f64 + 0.5) / self.k as f64;
             v[((p * v.len() as f64) as usize).min(v.len() - 1)]
         };
+        if self.center_columns != columns {
+            let old = std::mem::replace(&mut self.center_columns, columns.to_vec());
+            for (i, row) in self.centers.iter_mut().enumerate() {
+                *row = columns
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| {
+                        old.iter().position(|o| o == c).and_then(|p| row.get(p).copied()).unwrap_or_else(|| quantile(j, i))
+                    })
+                    .collect();
+            }
+        }
         self.centers.truncate(self.k);
         while self.centers.len() < self.k {
             let i = self.centers.len();
@@ -601,7 +625,7 @@ impl Phase2Dialog {
         let columns: Vec<usize> = kit::chosen_columns(&self.chosen).into_iter().filter(|&i| allow(i)).collect();
         ui.separator();
         let request = if pca {
-            ui.checkbox(&mut self.standardize, "Standardize (use correlations; recommended when units differ)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize (use correlations; recommended when units differ)"));
             ReportRequest::Pca(PcaRequest { columns: columns.clone(), standardize: self.standardize })
         } else {
             ui.horizontal(|ui| {
@@ -652,14 +676,14 @@ impl Phase2Dialog {
                         ui.add(crate::dialog_kit::seed_value(&mut self.seed));
                     });
                 }
-                ui.checkbox(&mut self.standardize, "Standardize columns first (recommended when units differ)");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize columns first (recommended when units differ)"));
             });
             if !self.hierarchical {
                 self.centers_ui(ui, table, &columns, others);
             }
             if !self.hierarchical {
                 let mut on = self.choose.is_some();
-                ui.checkbox(&mut on, "Compare numbers of clusters (gap statistic and silhouettes)")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut on, "Compare numbers of clusters (gap statistic and silhouettes)"))
                     .on_hover_text("Fits k = 1, 2, … and suggests a number of clusters");
                 match (on, self.choose.is_some()) {
                     (true, false) => self.choose = Some(ChooseClusters::default()),
@@ -793,6 +817,7 @@ impl Phase2Dialog {
             .collect();
         if glm {
             self.interactions.retain(|(a, b)| predictors.contains(a) && predictors.contains(b));
+            crate::model_terms_ui::other_effects_ui(ui, table, &predictors, &mut self.other_effects);
             kit::more_options(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Link:");
@@ -814,7 +839,7 @@ impl Phase2Dialog {
                                 for &b in &predictors[i + 1..] {
                                     let mut on = self.interactions.contains(&(a, b));
                                     let label = format!("{} × {}", kit::name(table, a), kit::name(table, b));
-                                    if ui.checkbox(&mut on, label).changed() {
+                                    if ui.add(crate::dialog_kit::CheckBox::new(&mut on, label)).changed() {
                                         if on {
                                             self.interactions.push((a, b));
                                         } else {
@@ -883,15 +908,14 @@ impl Phase2Dialog {
             if let Some(event) = &event {
                 summary += &format!(", event {event}");
             }
-            let position = |c: usize| predictors.iter().position(|&p| p == c).unwrap_or(0);
-            let effects = if self.interactions.is_empty() {
-                Vec::new()
-            } else {
-                let mut e: Vec<Vec<(usize, u8)>> = (0..predictors.len()).map(|i| vec![(i, 1)]).collect();
-                e.extend(self.interactions.iter().map(|&(a, b)| vec![(position(a), 1), (position(b), 1)]));
+            let effects =
+                crate::model_terms_ui::effects_by_position(&predictors, &self.interactions, &self.other_effects);
+            if !self.interactions.is_empty() {
                 summary += &format!(", {}", kit::count(self.interactions.len(), "interaction", "interactions"));
-                e
-            };
+            }
+            if !self.other_effects.is_empty() {
+                summary += &format!(", {}", kit::count(self.other_effects.len(), "other term", "other terms"));
+            }
             if let Some((c, _)) =
                 self.splines.iter().find(|(c, _)| self.interactions.iter().any(|(a, b)| a == c || b == c))
             {
@@ -933,7 +957,24 @@ impl Phase2Dialog {
 
 /// Up to `max` distinct non-empty values of column `i`, in natural order
 /// (more than `max` are cut at `max`).
-fn distinct_values(table: &DataTable, i: usize, max: usize) -> Vec<String> {
+pub(crate) fn distinct_values(table: &DataTable, i: usize, max: usize) -> Vec<String> {
+    // Remembered per table state: dialogs ask every frame, and a column with
+    // fewer than `max` values is read to its end.
+    type Memo = std::collections::HashMap<(usize, usize), Vec<String>>;
+    thread_local! {
+        static MEMO: std::cell::RefCell<(u64, Memo)> = std::cell::RefCell::new((u64::MAX, Memo::new()));
+    }
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != table.revision() {
+            *m = (table.revision(), Memo::new());
+        }
+        m.1.entry((i, max)).or_insert_with(|| read_distinct_values(table, i, max)).clone()
+    })
+}
+
+/// [`distinct_values`], read from the column.
+fn read_distinct_values(table: &DataTable, i: usize, max: usize) -> Vec<String> {
     let Some(col) = table.column(i) else { return Vec::new() };
     let mut seen: Vec<String> = Vec::new();
     for r in 0..table.n_rows() {

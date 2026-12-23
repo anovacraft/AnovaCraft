@@ -20,7 +20,7 @@
 //! Excluded rows and incomplete rows are left out.
 
 use crate::format::format_number;
-use crate::life_stress::{log_ticks, plotting_position, probability_ticks};
+use crate::life_stress::{log_ticks, probability_ticks};
 use crate::project::{invalid as json_invalid, member, s};
 use crate::report::{PlotSpec, PointGroups, Polyline, ReportSection, RowPoint, SectionContent, SectionKind, TextTable};
 use stat_core::{Result, StatError};
@@ -615,11 +615,12 @@ impl FatigueAnalysis {
         let labels: Vec<String> =
             self.fit.levels.iter().map(|l| format!("{} {}", self.stress_name, num(l.stress))).collect();
         if let Some(np) = LifeData::new(obs).ok().and_then(|d| turnbull(&d).ok()) {
+            let positions = np.lookup();
             for (i, (z, runout)) in residuals.iter().enumerate() {
                 if *runout || !z.is_finite() {
                     continue;
                 }
-                let Some(p) = plotting_position(&np, *z).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
+                let Some(p) = positions.plotting_position(*z).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
                 let y = std_q(p);
                 let s = self.fit.data.stresses[i];
                 let g = self.fit.levels.iter().position(|l| l.stress == s).unwrap_or(0);

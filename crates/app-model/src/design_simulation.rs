@@ -215,8 +215,16 @@ pub fn simulate_design_responses(table: &DataTable, request: &SimulateRequest) -
                 .collect(),
         ),
     ];
+    // A factor may be called "Active" or "Response": number repeated names.
+    let mut used: std::collections::HashSet<String> = table_columns.iter().map(|c| c.name.clone()).collect();
     for (t, label) in labels.iter().enumerate() {
-        table_columns.push(Column::numeric(label.clone(), sims.iter().map(|s| s.coefficients[t]).collect()));
+        let mut name = label.clone();
+        let mut k = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{label} {k}");
+            k += 1;
+        }
+        table_columns.push(Column::numeric(name, sims.iter().map(|s| s.coefficients[t]).collect()));
     }
     let coefficients = DataTable::new(format!("{} (simulated coefficients)", table.name()), table_columns)?;
     let p = &request.prior;
@@ -300,5 +308,18 @@ mod tests {
         assert!(out.notes.iter().any(|n| n.contains("1 row(s) without every factor setting")));
         request.factors = vec![DeclaredFactor { column: 2, low: None, high: None }; 2];
         assert!(simulate_design_responses(&t, &request).is_err());
+    }
+
+    /// A factor called "Active" does not clash with the table's own
+    /// "Active" column (fix-plan D27, 561).
+    #[test]
+    fn factor_named_like_a_fixed_column() {
+        let a: Vec<f64> = (0..8).map(|i| if i & 1 == 0 { -1.0 } else { 1.0 }).collect();
+        let b: Vec<f64> = (0..8).map(|i| if i & 2 == 0 { -1.0 } else { 1.0 }).collect();
+        let t = DataTable::new("D", vec![Column::numeric("Active", a), Column::numeric("Response", b)]).unwrap();
+        let factors = (0..2).map(|column| DeclaredFactor { column, low: None, high: None }).collect();
+        let out = simulate_design_responses(&t, &SimulateRequest::new(factors)).unwrap();
+        let headers: Vec<&str> = out.coefficients.columns().iter().map(|c| c.name.as_str()).collect();
+        assert!(headers.contains(&"Active 2") && headers.contains(&"Response 2"), "{headers:?}");
     }
 }

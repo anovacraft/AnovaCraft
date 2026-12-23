@@ -24,10 +24,10 @@ use stat_core::rng::Rng;
 use stat_core::{Result, StatError};
 
 use crate::measures::most_probable;
-use crate::tree::{Criterion, Feature, Target, Tree, TreeOptions, Value, fit_tree};
+use crate::tree::{Criterion, Feature, Target, Tree, TreeOptions, Value, grow_tree};
 
 /// α at which a tree is evaluated in full (every split kept).
-const FULL_TREE: f64 = -1.0;
+pub(crate) const FULL_TREE: f64 = -1.0;
 
 /// Settings of a random forest.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,7 +48,9 @@ pub struct ForestOptions {
     pub max_depth: usize,
     /// Impurity of classification trees.
     pub criterion: Criterion,
-    /// Surrogate splits kept per node (for rows with missing values).
+    /// Surrogate splits kept per node (for rows with missing values). When
+    /// no training row misses any predictor, no surrogates are searched
+    /// (they would only route later rows, which then follow the majority).
     pub max_surrogates: usize,
     /// Seed of the bootstrap samples and predictor draws.
     pub seed: u64,
@@ -117,7 +119,7 @@ fn loss(target: &Target, i: usize, prediction: &[f64]) -> f64 {
 ///
 /// # Errors
 /// [`StatError::InvalidArgument`] for no trees, a sample fraction outside
-/// (0, 1], or anything [`fit_tree`] rejects.
+/// (0, 1], or anything [`crate::tree::fit_tree`] rejects.
 pub fn fit_forest(features: &[Feature], target: &Target, rows: &[usize], options: &ForestOptions) -> Result<Forest> {
     if options.trees == 0 {
         return Err(StatError::InvalidArgument { message: "a forest needs at least one tree".into() });
@@ -138,6 +140,11 @@ pub fn fit_forest(features: &[Feature], target: &Target, rows: &[usize], options
         m => m.min(p.max(1)),
     };
     let draws = ((options.sample_fraction * rows.len() as f64).round() as usize).max(1);
+    // Surrogates cost a sort of every predictor at every node, while the
+    // split itself tries only a few: search them only when training rows
+    // need them.
+    let any_missing = features.iter().any(|f| rows.iter().any(|&i| matches!(f.value(i), Value::Missing)));
+    let max_surrogates = if any_missing { options.max_surrogates } else { 0 };
     // Trees grow on rayon's threads: they check the caller's interrupt.
     let interrupt = stat_core::interrupt::current();
     if let Some(i) = &interrupt {
@@ -166,12 +173,12 @@ pub fn fit_forest(features: &[Feature], target: &Target, rows: &[usize], options
                 min_split: options.min_split,
                 min_leaf: options.min_leaf,
                 max_depth: options.max_depth,
-                max_surrogates: options.max_surrogates,
+                max_surrogates,
                 features_per_split: m,
                 seed: tree_seed(seed, usize::MAX),
                 ..TreeOptions::default()
             };
-            let mut tree = fit_tree(features, target, &sample, &tree_options)?;
+            let mut tree = grow_tree(features, target, &sample, &tree_options)?;
             for node in &mut tree.nodes {
                 node.rows = Vec::new();
             }
@@ -188,10 +195,19 @@ pub fn fit_forest(features: &[Feature], target: &Target, rows: &[usize], options
     // OOB predictions, accumulated tree by tree for the error curve.
     let n = target.len();
     let width = n_classes.max(1);
-    let outputs: Vec<Vec<(usize, Vec<f64>)>> = trees
+    // One flat array per tree: `width` outputs for each of its out-of-bag
+    // rows, in the order of `out_of_bag` (one small vector per row and tree
+    // would be tens of millions of allocations on large data).
+    let outputs: Vec<Vec<f64>> = trees
         .par_iter()
         .zip(&out_of_bag)
-        .map(|(tree, oob)| oob.iter().map(|&i| (i, tree_output(tree, &|j| features[j].value(i)))).collect())
+        .map(|(tree, oob)| {
+            let mut flat = Vec::with_capacity(oob.len() * width);
+            for &i in oob {
+                flat.extend(tree_output(tree, &|j| features[j].value(i)));
+            }
+            flat
+        })
         .collect();
     let mut sums = vec![vec![0.0; width]; n];
     let mut votes = vec![0usize; n];
@@ -199,14 +215,16 @@ pub fn fit_forest(features: &[Feature], target: &Target, rows: &[usize], options
     // Running total of current losses over rows with at least one vote.
     let mut current = vec![0.0; n];
     let (mut total, mut counted) = (0.0, 0usize);
-    for tree_outputs in &outputs {
-        for (i, out) in tree_outputs {
-            let i = *i;
+    let mut mean = vec![0.0; width];
+    for (tree_outputs, oob) in outputs.iter().zip(&out_of_bag) {
+        for (&i, out) in oob.iter().zip(tree_outputs.chunks_exact(width)) {
             for (s, o) in sums[i].iter_mut().zip(out) {
                 *s += o;
             }
             votes[i] += 1;
-            let mean: Vec<f64> = sums[i].iter().map(|s| s / votes[i] as f64).collect();
+            for (m, s) in mean.iter_mut().zip(&sums[i]) {
+                *m = s / votes[i] as f64;
+            }
             let l = loss(target, i, &mean);
             if votes[i] == 1 {
                 counted += 1;
@@ -322,6 +340,27 @@ mod tests {
         let y: Vec<f64> =
             (0..n).map(|i| if x[0][i] > 0.5 { 10.0 } else { 0.0 } + 2.0 * x[1][i] + 0.3 * rng.normal()).collect();
         (x.into_iter().map(Feature::Numeric).collect(), y)
+    }
+
+    /// Without missing values no node carries surrogates (they were searched
+    /// over every predictor at every node); with one, they are searched.
+    #[test]
+    fn surrogates_only_when_training_rows_miss_values() {
+        let (features, y) = data(200);
+        let target = Target::Regression(y);
+        let rows: Vec<usize> = (0..200).collect();
+        let opts = ForestOptions { trees: 10, seed: 2, ..ForestOptions::default() };
+        let surrogates = |f: &Forest| {
+            f.trees.iter().flat_map(|t| &t.nodes).filter_map(|n| n.split.as_ref()).map(|s| s.surrogates.len()).sum::<usize>()
+        };
+        let complete = fit_forest(&features, &target, &rows, &opts).unwrap();
+        assert_eq!(surrogates(&complete), 0);
+        let mut gappy = features.clone();
+        if let Feature::Numeric(x) = &mut gappy[0] {
+            x[7] = f64::NAN;
+        }
+        let with_gap = fit_forest(&gappy, &target, &rows, &opts).unwrap();
+        assert!(surrogates(&with_gap) > 0);
     }
 
     #[test]

@@ -56,24 +56,30 @@ pub(super) fn settings_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, table: &Data
         GraphForm::ClusterMap(c) => {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Heat map:").strong());
-                ui.checkbox(&mut c.standardize, "standardize columns")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut c.standardize, "standardize columns"))
                     .on_hover_text("Shade each column's values as z-scores (mean 0, standard deviation 1)");
-                ui.checkbox(&mut c.cluster_rows, "cluster rows");
-                ui.checkbox(&mut c.cluster_columns, "cluster columns");
-                ui.label("linkage");
-                egui::ComboBox::from_id_salt("graph_cluster_linkage").selected_text(c.linkage.label()).show_list(
-                    ui,
-                    |ui| {
-                        for l in LINKAGES {
-                            ui.selectable_value(&mut c.linkage, l, l.label());
-                        }
-                    },
-                );
-                ui.checkbox(&mut c.values, "values in cells");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut c.cluster_rows, "cluster rows"));
+                ui.add(crate::dialog_kit::CheckBox::new(&mut c.cluster_columns, "cluster columns"));
+                crate::dialog_kit::unbroken(ui, "graph_cluster_linkage", |ui| {
+                    ui.label("linkage");
+                    egui::ComboBox::from_id_salt("graph_cluster_linkage").selected_text(c.linkage.label()).show_list(
+                        ui,
+                        |ui| {
+                            for l in LINKAGES {
+                                ui.selectable_value(&mut c.linkage, l, l.label());
+                            }
+                        },
+                    );
+                });
+                ui.add(crate::dialog_kit::CheckBox::new(&mut c.values, "values in cells"));
             });
         }
         GraphForm::Estimation => {
-            let levels = spec.encoding.x.first().map(|c| column_levels(table, c)).unwrap_or_default();
+            let x = spec.encoding.x.first().cloned();
+            let key = (table.revision(), x.clone());
+            let levels = crate::dialog_kit::cached(ui.ctx(), ui.id().with("estimation_levels"), key, || {
+                x.map(|c| column_levels(table, &c)).unwrap_or_default()
+            });
             let e = &mut spec.estimation;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Estimation:").strong());
@@ -90,25 +96,27 @@ pub(super) fn settings_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, table: &Data
                 if ui.add(egui::DragValue::new(&mut pct).range(50.0..=99.9).speed(0.5).suffix("% level")).changed() {
                     e.level = pct / 100.0;
                 }
-                ui.label("reference");
                 let shown = e.reference.clone().filter(|r| levels.contains(r));
                 let text = shown.clone().or_else(|| levels.first().cloned()).unwrap_or_else(|| "—".to_owned());
-                egui::ComboBox::from_id_salt("graph_estimation_reference").selected_text(text).show_list(ui, |ui| {
-                    for (k, l) in levels.iter().enumerate() {
-                        let on = shown.as_ref().map_or(k == 0, |r| r == l);
-                        if ui.selectable_label(on, l.as_str()).clicked() {
-                            e.reference = Some(l.clone());
+                crate::dialog_kit::unbroken(ui, "graph_estimation_reference", |ui| {
+                    ui.label("reference");
+                    egui::ComboBox::from_id_salt("graph_estimation_reference").selected_text(text).show_list(ui, |ui| {
+                        for (k, l) in levels.iter().enumerate() {
+                            let on = shown.as_ref().map_or(k == 0, |r| r == l);
+                            if ui.selectable_label(on, l.as_str()).clicked() {
+                                e.reference = Some(l.clone());
+                            }
                         }
-                    }
+                    });
                 });
             });
         }
         GraphForm::Sankey(f) | GraphForm::Chord(f) => {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Flows:").strong());
-                ui.checkbox(&mut f.size_by_sum, "size by the vertical column's sum")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut f.size_by_sum, "size by the vertical column's sum"))
                     .on_hover_text("Otherwise each flow's width is its number of rows");
-                ui.checkbox(&mut f.labels, "labels");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut f.labels, "labels"));
             });
         }
         GraphForm::Network(n) => {
@@ -117,7 +125,7 @@ pub(super) fn settings_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, table: &Data
                 ui.add(egui::DragValue::new(&mut n.iterations).range(1..=5000).suffix(" iterations"));
                 ui.add(egui::DragValue::new(&mut n.seed).prefix("seed "))
                     .on_hover_text("Seed of the starting positions: the same seed gives the same layout");
-                ui.checkbox(&mut n.labels, "labels");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut n.labels, "labels"));
             });
         }
         _ => {}

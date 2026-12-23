@@ -1,4 +1,4 @@
-//! Model ▸ Screen many responses…, spline terms and comparisons within
+//! Model ▸ Linear models ▸ Screen many responses…, spline terms and comparisons within
 //! slices in the linear and generalized linear model dialogs and reports,
 //! Fieller's ratio of two means, the false-discovery-rate adjustment of
 //! stratified tables, the contingency-table differences and residual
@@ -98,6 +98,23 @@ fn screening_dialog_runs_and_opens_a_response() {
         app_model::SavedReport::Screening { request } => request.responses.len() == 1,
         _ => false,
     }));
+}
+
+/// The dialog remembers its choices when it is closed; a column appended to
+/// the table meanwhile must not make it read past them (the app stopped).
+#[test]
+fn screening_dialog_reopens_after_a_column_is_appended() {
+    let (mut gui, active) = empty_sample("Transcript counts");
+    gui.menu(&["Model", "Screen many responses…"]);
+    tick_first(&mut gui, "T01");
+    gui.click("Cancel");
+    let n = gui.app().documents[active].table.n_rows();
+    let table = std::sync::Arc::make_mut(&mut gui.app_mut().documents[active].table);
+    table.insert_column(table.n_cols(), stat_data::Column::numeric("Appended", vec![1.0; n])).unwrap();
+    gui.menu(&["Model", "Screen many responses…"]);
+    assert!(gui.harness.query_all_by(|n| n.label().as_deref() == Some("Appended")).count() > 0);
+    tick(&mut gui, "Treatment");
+    assert!(!gui.widget("Run").is_disabled(), "the remembered response is still chosen");
 }
 
 /// Kruskal–Wallis needs exactly one categorical factor.

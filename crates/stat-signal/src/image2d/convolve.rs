@@ -116,7 +116,7 @@ pub fn autocorrelation2(image: &Grid, remove_mean: bool, normalise: bool) -> Res
     let mut value = correlate2(&x, &x, ConvolutionMode::Full, ConvolutionMethod::Auto)?;
     if normalise {
         let zero = value.get(image.rows - 1, image.cols - 1);
-        if zero <= 0.0 {
+        if zero <= 0.0 || (remove_mean && crate::convolve::rounding_only(zero, &image.data)) {
             return Err(invalid("the image is constant, so its autocorrelation cannot be normalised"));
         }
         for v in &mut value.data {
@@ -130,6 +130,14 @@ pub fn autocorrelation2(image: &Grid, remove_mean: bool, normalise: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A constant image of 0.1 has no autocorrelation to normalise, however
+    /// its mean rounds.
+    #[test]
+    fn constant_image_is_refused_when_normalised() {
+        let g = Grid::from_fn(7, 9, |_, _| 0.1);
+        assert!(autocorrelation2(&g, true, true).is_err());
+    }
 
     #[test]
     fn direct_and_fft_agree_in_every_mode() {

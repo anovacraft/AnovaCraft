@@ -1,4 +1,4 @@
-//! Series and Signals ▸ Exponential smoothing… and Series and Signals ▸ ARIMA…: the
+//! Series and Signals ▸ Forecasting models ▸ Exponential smoothing… and Series and Signals ▸ Forecasting models ▸ ARIMA…: the
 //! dialogs fill requests from the series settings and model choices, the
 //! reports draw the forecast plot, and "Save forecasts as data table" adds
 //! the forecasts to the project.

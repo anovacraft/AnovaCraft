@@ -239,11 +239,16 @@ impl ManyTestsAnalysis {
         for r in (0..table.n_rows()).filter(|&r| !states.is_excluded(r) && !group_of[r].is_empty()) {
             if !levels.contains(&group_of[r]) {
                 levels.push(group_of[r].clone());
+                // A third value already decides the error below.
+                if levels.len() > 2 {
+                    break;
+                }
             }
         }
         levels.sort_by(|a, b| natural_order(a, b));
         let levels: [String; 2] = levels.try_into().map_err(|l: Vec<String>| {
-            invalid(format!("the grouping column {} must have exactly two values (found {})", g.name, l.len()))
+            let found = if l.len() > 2 { "more than two".to_owned() } else { l.len().to_string() };
+            invalid(format!("the grouping column {} must have exactly two values (found {found})", g.name))
         })?;
         let mut tests = Vec::with_capacity(request.columns.len());
         for &c in &request.columns {
@@ -377,7 +382,7 @@ impl ManyTestsAnalysis {
                     v.df.map_or_else(String::new, |d| format_number(d, 4)),
                     format_p_value(v.p_value),
                     format_p_value(v.adjusted),
-                    format_number(-v.p_value.log10(), 4),
+                    format_number(neg_log10_p(v.p_value), 4),
                     if self.significant(v) { "yes".to_owned() } else { "no".to_owned() },
                 ]),
             }
@@ -400,7 +405,7 @@ impl ManyTestsAnalysis {
         let mut sig: Vec<&VariableTest> = ok.iter().copied().filter(|t| self.significant(t)).collect();
         sig.sort_by(|a, b| a.p_value.total_cmp(&b.p_value));
         let named: Vec<&str> = sig.iter().take(25).map(|t| t.name.as_str()).collect();
-        let y = |t: &VariableTest| -t.p_value.max(1e-300).log10();
+        let y = |t: &VariableTest| neg_log10_p(t.p_value);
         let items = ok
             .iter()
             .map(|t| {
@@ -449,9 +454,42 @@ fn nan_last(a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
+/// −log₁₀ p as the table and the volcano plot show it: p below 10⁻³⁰⁰
+/// (including an underflow to 0) is shown as 300, and p = 1 as 0.
+fn neg_log10_p(p: f64) -> f64 {
+    (-p.max(1e-300).log10()).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table and the plot clamp −log₁₀ p alike (fix-plan D28, 337).
+    #[test]
+    fn neg_log10_p_is_clamped() {
+        assert_eq!(neg_log10_p(0.0), 300.0);
+        assert_eq!(neg_log10_p(1.0).to_bits(), 0.0f64.to_bits(), "not −0");
+        assert!((neg_log10_p(1e-5) - 5.0).abs() < 1e-12);
+    }
+
+    /// A grouping column of many values stops at the third (fix plan E12,
+    /// finding 336).
+    #[test]
+    fn a_many_valued_group_is_refused_at_its_third_value() {
+        let n = 5000;
+        let t = DataTable::new(
+            "t",
+            vec![
+                Column::numeric("v", (0..n).map(f64::from).collect()),
+                Column::text("id", (0..n).map(|i| format!("unit {i}")).collect()),
+            ],
+        )
+        .unwrap();
+        let err = ManyTestsAnalysis::run(&t, &RowStateManager::new(n as usize), &ManyTestsRequest::new(vec![0], 1))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exactly two values (found more than two)"), "{err}");
+    }
     use stat_data::Column;
 
     /// Three variables measured in groups "ctl" and "trt" (the R reference

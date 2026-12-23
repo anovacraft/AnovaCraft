@@ -141,6 +141,14 @@ impl RegularizedAnalysis {
             row("CV mean squared error at λ_1SE", format_number(p.cv_mse[l1se], DIGITS));
         }
         row("Non-zero coefficients at λ_1SE", format!("{} of {}", p.n_nonzero(l1se), p.names.len()));
+        if !p.converged {
+            row(
+                "Warning",
+                "coordinate descent did not settle within 100 000 sweeps at some λ; the coefficients there are \
+                 approximate"
+                    .to_owned(),
+            );
+        }
         let mut out = vec![ReportSection {
             kind: SectionKind::PenaltySummary,
             title: "Penalty Selection".to_owned(),

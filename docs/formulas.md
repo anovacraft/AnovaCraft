@@ -31,22 +31,21 @@ the equation (with a **Copy formula** button). **Save prediction formula**
 writes it as a formula column named "Predicted *y* formula". It computes the same values as **Save
 predicted values**, but keeps working as the data changes: edit a predictor
 or add a row and its prediction updates. The coefficients are written with
-every digit, so the values agree with the report's predictions. For example,
+every digit they need (rounded to 15 significant digits, so last-bit floating-point noise such as `1.8899999999999992` reads as `1.89`), so the values agree with the report's predictions. For example,
 a model with a continuous `Dose`, a categorical `Site` and their interaction
 gives:
 
 ```
 -1.25
 + 0.75 * Dose
-+ (switch text(Site) { "East" => 0, "North" => 0.4, "West" => -0.2, _ => 0.0 / 0.0 })
-+ (switch text(Site) { "East" => 0, "North" => 0.1, "West" => 0.3, _ => 0.0 / 0.0 }) * (Dose - 2.5)
++ (switch text(Site) { "East" => 0, "North" => 0.4, "West" => -0.2, _ => missing_number() })
++ (switch text(Site) { "East" => 0, "North" => 0.1, "West" => 0.3, _ => missing_number() }) * (Dose - 2.5)
 ```
 
 - Each categorical effect is a `switch` giving every level its effect (for an
   interaction of two categorical factors, every pair of levels, joined by a
-  tab). A level the model was not fitted to falls to `0.0 / 0.0` (not a
-  number), which gives a missing prediction without counting as a failed
-  row.
+  tab). A level the model was not fitted to falls to `missing_number()`,
+  which gives a missing prediction without counting as a failed row.
 - In interactions and powers a continuous factor is centred at its mean over
   the rows the model was fitted to (here `Dose - 2.5`), as in the report.
 - Logistic models give `logistic(…)` (the probability of the modelled level)
@@ -56,9 +55,9 @@ gives:
   as `53.52 / (1 + exp(-0.2777 * (Day - 17.68)))` (with every digit), or a
   model formula preceded by one `let` per parameter:
   `let Vmax = 212.68…; let Km = 0.0641…; Vmax * Conc / (Km + Conc)`. The
-  model formula itself (Model ▸ Nonlinear regression…) is written in the same
+  model formula itself (Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…) is written in the same
   language, with the parameters as variables.
-- A spline term (Model ▸ Linear model… or Generalized linear model…, More
+- A spline term (Model ▸ Linear models ▸ Linear model… or Generalized linear model…, More
   options) is written as one basis column per coefficient:
   `natural_spline(x, [knots], k)` for a natural cubic spline and
   `bspline(x, [knots], degree, k)` for a B-spline, where `[knots]` lists the
@@ -98,7 +97,7 @@ is unavailable, with a note saying what is missing, until the column has a
 name and a formula; inside the editor Enter starts a new line, so press
 ⌘/Ctrl+Enter to apply from the keyboard.
 
-**Store as** chooses the column's type: *As computed* keeps numbers as
+**Store as** chooses the column's type: *Type of the result* keeps numbers as
 numbers and makes the column text when any value is text; a date format shows
 the numbers (seconds) as dates.
 
@@ -115,6 +114,7 @@ such column is named in a note when the project is read.
 Tables made by table operations (sort into a new table, subset, join, …)
 hold values, not formulas.
 
+<!-- ANCHOR: iphone -->
 ## Writing formulas
 
 Formulas are written in [Rhai](https://rhai.rs), the language scripts use,
@@ -164,6 +164,7 @@ program. Simple formulas compute a million rows in about a second.
 | `is_missing(x)` | true when x is missing. |
 | `if_missing(x, 0)` | x, or the second value when x is missing. |
 | `missing()` | A missing value. |
+| `missing_number()` | A missing number, which keeps arithmetic going (`2 + missing_number()` is missing rather than an error). |
 
 ### Mathematics
 
@@ -315,3 +316,4 @@ quotes. Summaries skip missing values; `col_sd` divides by n − 1 and
 report does. Random numbers are drawn from a generator seeded by the formula's
 seed (`random_seed`, 0 by default) and the row number, so recomputing gives the
 same values; sorting the rows does not carry them along.
+<!-- ANCHOR_END: iphone -->

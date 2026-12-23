@@ -276,10 +276,10 @@ pub fn image_settings(ui: &mut egui::Ui, r: &mut ImagePlotRequest) {
                 }
             });
     });
-    ui.checkbox(&mut r.reversed, "Reverse the colours")
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.reversed, "Reverse the colours"))
         .on_hover_text("Run the colours from the high end to the low end; the grey scale then shows low values black");
     let mut fixed = r.limits.is_some();
-    ui.checkbox(&mut fixed, "Fixed colour range")
+    ui.add(crate::dialog_kit::CheckBox::new(&mut fixed, "Fixed colour range"))
         .on_hover_text("Map these values to the ends of the colours; otherwise the least and greatest values");
     if fixed {
         let (mut lo, mut hi) = r.limits.unwrap_or((0.0, 255.0));
@@ -301,5 +301,5 @@ pub fn image_settings(ui: &mut egui::Ui, r: &mut ImagePlotRequest) {
         ui.radio_value(&mut r.y_down, true, "Downwards (image rows)");
         ui.radio_value(&mut r.y_down, false, "Upwards");
     });
-    ui.checkbox(&mut r.equal_aspect, "Equal scale (square pixels stay square)");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.equal_aspect, "Equal scale (square pixels stay square)"));
 }

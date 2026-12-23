@@ -345,7 +345,9 @@ impl Default for PlotAxes {
 /// into a plot title (`"Survival Curves"`) and a subtitle from the trailing
 /// parenthesis (`"steps: Kaplan–Meier; …"`). The subtitle is the parenthesis
 /// that the final `)` closes, so parentheses inside the title itself (a
-/// column named `"Yield (%)"`) stay in the title.
+/// column named `"Yield (%)"`) stay in the title. A short parenthesis with
+/// no spaces is a unit (`"Wind Rose of Direction (°)"`, `"Force (N)"`) and
+/// stays with the title too, rather than becoming a subtitle of its own.
 #[must_use]
 pub fn split_title(heading: &str) -> (String, Option<String>) {
     let heading = heading.trim();
@@ -369,12 +371,18 @@ pub fn split_title(heading: &str) -> (String, Option<String>) {
         if let Some(open) = open.filter(|&o| heading[..o].ends_with(' ')) {
             let main = heading[..open].trim();
             let sub = heading[open + 1..heading.len() - 1].trim();
-            if !main.is_empty() {
+            if !main.is_empty() && !is_unit(sub) {
                 return (main.to_owned(), (!sub.is_empty()).then(|| sub.to_owned()));
             }
         }
     }
     (heading.to_owned(), None)
+}
+
+/// Whether a parenthesised `text` reads as a unit (`%`, `°`, `N`, `mm`,
+/// `kg/m²`): a few characters with no spaces.
+fn is_unit(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= 8 && !text.chars().any(char::is_whitespace)
 }
 
 impl PlotAxes {
@@ -859,10 +867,16 @@ mod tests {
         assert_eq!(t, "Contour Plot of Predicted Yield (%)");
         assert_eq!(sub.as_deref(), Some("contours every 2; factor C held at 0"));
         assert_eq!(split_title("Unbalanced)"), ("Unbalanced)".to_owned(), None));
+        // Units stay in the title rather than becoming orphan subtitles.
+        for unit in ["°", "%", "N", "mm", "kg/m²"] {
+            let h = format!("Wind Rose of Direction ({unit})");
+            assert_eq!(split_title(&h), (h.clone(), None));
+        }
+        assert_eq!(split_title("Fit (log scale)").1.as_deref(), Some("log scale"));
         let mut a = PlotAxes::default();
-        assert_eq!(a.plot_title("Fit (x)").unwrap().0, "Fit");
+        assert_eq!(a.plot_title("Fit (two panels)").unwrap().0, "Fit");
         a.title = Some("My plot".into());
-        assert_eq!(a.plot_title("Fit (x)"), Some(("My plot".to_owned(), None)));
+        assert_eq!(a.plot_title("Fit (two panels)"), Some(("My plot".to_owned(), None)));
         a.show_title = false;
         assert_eq!(a.plot_title("Fit"), None);
     }

@@ -10,7 +10,7 @@ data).
 
 ## Correlations
 
-Multivariate ▸ Correlations… measures how each pair of numeric columns moves
+Multivariate ▸ Relationships ▸ Correlations… measures how each pair of numeric columns moves
 together. Choose the columns, then:
 
 - **Rows with a missing value:** *pairwise* uses, for each pair, every row
@@ -48,7 +48,7 @@ answers).
 
 ## Scatterplot matrix
 
-Multivariate ▸ Scatterplot matrix… (also Visualize ▸ Scatterplot matrix…) plots every pair of the chosen continuous
+Multivariate ▸ Relationships ▸ Scatterplot matrix… (also Visualize ▸ Scatterplot matrix…) plots every pair of the chosen continuous
 columns in a square grid of linked panels: the panel in row *i*, column *j*
 has column *i* up and column *j* across, each with a 95% density ellipse
 (and the correlation written on it), and each column's histogram sits on the
@@ -68,7 +68,7 @@ shape or size column.
 
 ## Outlier distances
 
-Multivariate ▸ Outlier distances… measures how unusual each row is across
+Multivariate ▸ Relationships ▸ Outlier distances… measures how unusual each row is across
 several columns at once, allowing for the correlations between them: a row
 can be ordinary in every column alone and still unusual in combination. Rows
 complete in every column and not excluded take part.
@@ -98,7 +98,7 @@ any of the three distances as a new column.
 
 ## Item analysis
 
-Multivariate ▸ Item analysis… checks the reliability of a scale scored by
+Multivariate ▸ Relationships ▸ Item analysis… checks the reliability of a scale scored by
 adding several items, such as the answers to a questionnaire. Tick the item
 columns; tick **reverse** beside negatively worded items ("The course was
 hard to follow") so that every item points the same way. A reversed answer
@@ -132,7 +132,7 @@ correlations turn negative.
 
 ## Principal components
 
-Multivariate ▸ Principal components… finds the directions of greatest
+Multivariate ▸ Reduce dimensions ▸ Principal components… finds the directions of greatest
 variation in several continuous columns, computed by singular value
 decomposition. Choose standardized (correlation-based) components, which put
 every column on an equal footing, or covariance-based ones.
@@ -145,7 +145,7 @@ loadings. Save the component scores as new columns.
 
 ## Clustering
 
-Multivariate ▸ Clustering… groups rows by similarity:
+Multivariate ▸ Clusters ▸ Clustering… groups rows by similarity:
 
 - **k-means** with a chosen number of clusters (a row equally close to two
   centres stays in its current cluster, so repeated rows give the same
@@ -203,7 +203,7 @@ distances of mixed traits).
 
 ## Correspondence analysis
 
-Multivariate ▸ Correspondence analysis… maps the rows and columns of a two-way
+Multivariate ▸ Reduce dimensions ▸ Correspondence analysis… maps the rows and columns of a two-way
 table of counts: an inertia table and a symmetric map where nearby categories
 are associated.
 
@@ -211,7 +211,7 @@ are associated.
 
 ## Multivariate analysis of variance
 
-Multivariate ▸ Multivariate analysis of variance… (MANOVA) tests whether
+Multivariate ▸ Groups ▸ Multivariate analysis of variance… (MANOVA) tests whether
 the effects of a linear model shift several continuous responses together.
 Testing each response separately ignores their correlations and multiplies
 the chances of a false alarm; MANOVA tests every effect on all the responses
@@ -274,7 +274,7 @@ measurements, a one-way MANOVA by variety with the contrast A vs B.
 
 ## Factor analysis
 
-Multivariate ▸ Factor analysis… looks for a few unobserved **common
+Multivariate ▸ Reduce dimensions ▸ Factor analysis… looks for a few unobserved **common
 factors** that explain the correlations among several numeric columns — for
 example verbal, quantitative and spatial ability behind a set of test
 scores. Each column is modelled as a weighted sum of the factors (its
@@ -326,7 +326,7 @@ principal-axis solution with promax showing correlated factors.
 
 ## Discriminant analysis
 
-Multivariate ▸ Discriminant analysis… (also under Model with the other
+Multivariate ▸ Groups ▸ Discriminant analysis… (also under Model with the other
 classifiers) assigns rows to the classes of a categorical response from
 numeric measurements, assuming the measurements are multivariate normal
 within each class.
@@ -359,7 +359,7 @@ so selecting them selects the rows everywhere.
 
 The options menu saves each class's posterior probability, the most likely
 class, the validation roles and the canonical scores. The saved
-probabilities can be compared with other models' under Model ▸ Compare
+probabilities can be compared with other models' under Model ▸ Compare and optimize ▸ Compare
 models.
 
 *Try it:* Honey origins — linear and quadratic rules with training,
@@ -369,7 +369,7 @@ validation and test rows from the Validation column.
 
 ## Gaussian mixture clustering
 
-Multivariate ▸ Gaussian mixture clustering… treats the rows as drawn from a
+Multivariate ▸ Clusters ▸ Gaussian mixture clustering… treats the rows as drawn from a
 mixture of normal distributions, one per cluster, each with its own mean,
 spread and share of the rows. Unlike k-means, clusters can be elongated,
 tilted and of different sizes, and every row gets a *probability* of
@@ -427,7 +427,7 @@ population in two; compare both with the Population column.
 
 ## Latent class analysis
 
-Multivariate ▸ Latent class analysis… looks for a few hidden groups
+Multivariate ▸ Clusters ▸ Latent class analysis… looks for a few hidden groups
 (*classes*) of rows behind several categorical answers — survey items,
 symptoms, test results. Within a class the items are assumed independent
 (*local independence*), so everything the items have in common is
@@ -490,7 +490,7 @@ Simulated profile column.
 
 ## Dimension reduction
 
-Multivariate ▸ Dimension reduction (MDS, t-SNE, UMAP)… draws the rows as
+Multivariate ▸ Reduce dimensions ▸ Dimension reduction (MDS, t-SNE, UMAP)… draws the rows as
 points on a map (two dimensions by default) so that rows that are alike lie
 close together. Choose a method:
 
@@ -531,7 +531,8 @@ random seed. The same settings and seed always give the same map.
   first ones used early exaggeration (a quarter of them, at most 250; t-SNE),
   the curve parameters and graph size
   (UMAP); and for all, the **trustworthiness** — how far the map's nearest
-  neighbours are true neighbours (1 is perfect, about 0.5 is random).
+  neighbours are true neighbours (1 is perfect, about 0.5 is random; not
+  computed above 5000 rows, where it would take longer than the map).
 - *Eigenvalues* (classical scaling).
 - *Map* — the rows on the first two dimensions; select rows by dragging a
   box, and they are selected in every other plot and the data grid.
@@ -551,7 +552,7 @@ road distances alone).
 
 ## Principal coordinates
 
-Multivariate ▸ Principal coordinates… (principal coordinates analysis, PCoA;
+Multivariate ▸ Reduce dimensions ▸ Principal coordinates… (principal coordinates analysis, PCoA;
 Gower 1966) maps the rows from any distance between them. Choose **Measured
 from columns** — then the **distance** (see below; Euclidean and Manhattan
 can standardize the columns first, under More options) — or **The columns

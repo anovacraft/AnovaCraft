@@ -1,6 +1,6 @@
 # Model: comparing models
 
-Model ▸ Compare models… compares predictive models through the prediction
+Model ▸ Compare and optimize ▸ Compare models… compares predictive models through the prediction
 columns they saved (each model's options menu offers *Save* for its
 predictions). It uses the rows where the response and every chosen column are
 present.

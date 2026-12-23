@@ -34,6 +34,9 @@ pub const EXCLUDED: Rgba = Rgba::rgb(148, 163, 184);
 pub const SELECTED: Rgba = Rgba::rgb(234, 88, 12);
 /// Fit lines when nothing else colors them.
 pub const FIT: Rgba = Rgba::rgb(225, 29, 72);
+/// A factor's setting in a Response Explorer (its vertical line): a neutral
+/// ink of its own, apart from points, fits, intervals and selection.
+pub const SETTING: Rgba = Rgba::rgb(51, 65, 85);
 /// Smoother curves when nothing else colors them.
 pub const SMOOTH: Rgba = Rgba::rgb(46, 140, 96);
 /// Box outlines when nothing else colors them.
@@ -55,19 +58,21 @@ pub const REFERENCE_BAND: Rgba = Rgba::rgb(100, 116, 139);
 /// color (the other categorical levels, the ramp, user choices) is kept.
 #[must_use]
 pub fn for_dark(c: Rgba) -> Rgba {
-    const MAP: [(Rgba, Rgba); 12] = [
+    const MAP: [(Rgba, Rgba); 14] = [
         (CATEGORICAL[0], Rgba::rgb(64, 140, 230)),
         (DEFAULT_POINT, Rgba::rgb(56, 189, 248)),
         (FIT, Rgba::rgb(255, 69, 102)),
         (LABEL, Rgba::rgb(229, 231, 235)),
         (EXCLUDED, Rgba::rgb(107, 114, 128)),
         (SELECTED, Rgba::rgb(251, 146, 60)),
+        (SETTING, Rgba::rgb(203, 213, 225)),
         (LINE, Rgba::rgb(156, 163, 175)),
         (BOX, Rgba::rgb(156, 163, 175)),
         (BAR, Rgba::rgb(56, 189, 248)),
         (SMOOTH, Rgba::rgb(52, 211, 153)),
         (REFERENCE, Rgba::rgb(167, 139, 250)),
         (REFERENCE_BAND, Rgba::rgb(148, 163, 184)),
+        (NODE_FILL, Rgba::rgb(38, 43, 52)),
     ];
     let [r, g, b, a] = c.0;
     MAP.iter()
@@ -75,17 +80,24 @@ pub fn for_dark(c: Rgba) -> Rgba {
         .map_or(c, |(_, dark)| Rgba([dark.0[0], dark.0[1], dark.0[2], a]))
 }
 
+/// Fill of a diagram's node boxes (decision trees).
+pub const NODE_FILL: Rgba = Rgba::rgb(248, 250, 252);
+
 /// Color and shape of categorical level `i`.
 #[must_use]
 pub fn level_style(i: usize) -> (Rgba, MarkShape) {
     (CATEGORICAL[i % CATEGORICAL.len()], MarkShape::CYCLE[i % MarkShape::CYCLE.len()])
 }
 
+/// The five stops of the sequential ramp, dark blue to yellow (shared by
+/// [`ramp`] and the sequential [`ColorScale`]).
+const SEQUENTIAL_STOPS: [[f64; 3]; 5] =
+    [[46.0, 52.0, 128.0], [38.0, 110.0, 170.0], [36.0, 158.0, 146.0], [124.0, 196.0, 92.0], [244.0, 222.0, 92.0]];
+
 /// The sequential ramp at `t ∈ [0, 1]`.
 #[must_use]
 pub fn ramp(t: f64) -> Rgba {
-    const STOPS: [[f64; 3]; 5] =
-        [[46.0, 52.0, 128.0], [38.0, 110.0, 170.0], [36.0, 158.0, 146.0], [124.0, 196.0, 92.0], [244.0, 222.0, 92.0]];
+    const STOPS: [[f64; 3]; 5] = SEQUENTIAL_STOPS;
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 } * (STOPS.len() - 1) as f64;
     let k = (t.floor() as usize).min(STOPS.len() - 2);
     let f = t - k as f64;
@@ -187,13 +199,7 @@ impl ColorScale {
     }
 
     fn stops(self) -> &'static [[f64; 3]] {
-        const SEQUENTIAL: [[f64; 3]; 5] = [
-            [46.0, 52.0, 128.0],
-            [38.0, 110.0, 170.0],
-            [36.0, 158.0, 146.0],
-            [124.0, 196.0, 92.0],
-            [244.0, 222.0, 92.0],
-        ];
+        const SEQUENTIAL: [[f64; 3]; 5] = SEQUENTIAL_STOPS;
         const HEAT: [[f64; 3]; 5] = [
             [255.0, 245.0, 190.0],
             [254.0, 204.0, 92.0],
@@ -278,7 +284,10 @@ mod tests {
         assert_eq!(Rgba::rgb(1, 2, 3).with_alpha(0.5).0[3], 128);
         // Dark counterparts keep alpha; other colors are untouched.
         assert_eq!(for_dark(DEFAULT_POINT), Rgba::rgb(56, 189, 248));
+        assert_eq!(for_dark(SETTING), Rgba::rgb(203, 213, 225));
         assert_eq!(for_dark(FIT.with_alpha(0.5)).0, [255, 69, 102, 128]);
+        // Node text (light on dark) needs a dark box under it.
+        assert_eq!(for_dark(NODE_FILL), Rgba::rgb(38, 43, 52));
         assert_eq!(for_dark(CATEGORICAL[1]), CATEGORICAL[1]);
         assert_eq!(for_dark(CATEGORICAL[0]), Rgba::rgb(64, 140, 230));
     }

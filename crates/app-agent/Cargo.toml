@@ -1,0 +1,27 @@
+[package]
+name = "app-agent"
+description = "Tools that let AI agents work with AnovaCraft: open data, run analyses, read reports and export results through the same code as the application's dialogs and scripts. Shared by the MCP server and the Apple App Intents bridge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# The C interface the Swift App Intents target calls (iPadOS and macOS).
+ffi = []
+
+[dependencies]
+app-model.workspace = true
+serde_json = "1"
+stat-core.workspace = true
+stat-data.workspace = true
+stat-doe.workspace = true
+stat-multivariate.workspace = true
+stat-quality.workspace = true
+stat-script.workspace = true
+stat-viz.workspace = true
+
+[lints]
+workspace = true

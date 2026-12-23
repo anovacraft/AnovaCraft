@@ -1,0 +1,745 @@
+% The AnovaCraft validation study.
+%
+% Build: scripts/build-validation-paper.sh (regenerates generated/ from a
+% validation run when given one, typesets with tectonic or pdflatex, and
+% copies the PDF into crates/app-gui/assets/manuals/).
+% Every number in the results comes from generated/*.tex, which
+% validation/tools/paper_tables.py writes from validation/results/<run>/.
+% The body (before \appendix) names no project file or folder; the build
+% script checks it.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,longtable,array}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{url}
+\usepackage[hidelinks,pdfauthor={The AnovaCraft developers},pdftitle={Numerical accuracy of AnovaCraft: a validation study}]{hyperref}
+
+\input{generated/numbers}
+
+\newcommand{\LRE}{\mathrm{LRE}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Numerical accuracy of AnovaCraft~\vVersion:\\ a validation study}
+\author{The AnovaCraft developers}
+\date{Version \vVersion}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+AnovaCraft is a desktop application for statistical analysis, design of
+experiments and predictive modelling, written in Rust from published
+formulas. This paper reports the numerical accuracy of version~\vVersion.
+Each of its \vNRoutines{} routines has a stated reference and a test;
+\vNRoutinesRecorded{} of them record every value they compare. In the run
+reported here the test suite and an independent black-box suite compared
+\vNChecks{} values computed by AnovaCraft with reference values (the
+\vNReport{} report values of the black-box suite twice, as displayed and at
+full precision); \vNPass{} were within their stated tolerances, and the
+median log relative error (LRE, roughly the number of correct significant
+digits) was \vMedianLRE. A further \vSecondComparisons{} comparisons check
+the black-box suite's references against second references. The
+certified values of the NIST Statistical Reference Datasets are matched to
+a median of \vStrdMedianLRE{} digits, and to the representation limit of
+binary floating point on the datasets whose decimal data cannot be stored
+exactly. Wilkinson's statistics quiz is answered to at least
+\vWilkinsonMinLRE{} digits, \vNSweep{} distribution-function values over
+extreme parameters agree with 50-digit references to at least
+\vSweepMinLRE{} digits, and all \vNRng{} tests of the random-number
+battery pass. Every comparison passes on Linux, on macOS with Apple
+silicon (natively and as an x86-64 binary), and on Windows~11; on
+macOS and Windows the tests ran with the released build's optimization
+settings and inside the released application executable. The appendices give the protocol, every routine with its
+reference, and every black-box case with its reference value, so that the
+study can be repeated from the published source code.
+\end{abstract}
+
+\section{Introduction}
+
+Users of statistical software rarely see the arithmetic behind a $p$-value
+or a confidence interval, and they cannot check it themselves. Errors in
+widely used packages have nonetheless been documented for decades:
+\citet{wilkinson1985} built a nine-row data set that defeated most
+programs of the time, \citet{sawitzki1994} extended the test,
+\citet{mccullough1998,mccullough1999} set out a methodology based on the
+NIST Statistical Reference Datasets (StRD; \citealp{rogers1998}) and
+found faults in several commercial packages, and later studies repeated
+the exercise for spreadsheets and newer software
+\citep{mcculloughwilson2005,keeling2007}. The lesson of that literature is
+that accuracy has to be demonstrated, routine by routine, with references
+that do not share the code under test.
+
+AnovaCraft covers descriptive statistics, hypothesis tests, linear,
+generalized linear, mixed and nonlinear models, multivariate methods,
+design of experiments, quality control, reliability, time series, signal
+processing, Bayesian analysis, text analysis and machine learning. Every
+routine is implemented from published formulas and none from another
+product's code, so each is a fresh implementation whose accuracy must be
+shown on its own.
+
+This paper describes how the accuracy of AnovaCraft~\vVersion{} was
+measured (Section~\ref{sec:methods}) and reports the accuracy achieved, by
+kind of evidence, by area and by platform (Section~\ref{sec:results}).
+Section~\ref{sec:limits} states what the study does not show.
+Appendix~\ref{app:replication} gives the protocol for repeating it,
+Appendix~\ref{app:routines} lists every routine with its reference,
+tolerance and test, Appendix~\ref{app:blackbox} lists every black-box
+case with its reference value, and Appendix~\ref{app:software} lists the
+reference software.
+
+\section{Software and test environment}\label{sec:software}
+
+AnovaCraft~\vVersion{} is a Rust workspace of engine components (numerical
+kernels and distributions; linear and nonlinear models; hypothesis tests;
+categorical data; mixed models; multivariate methods; design of
+experiments; quality; reliability; predictive models; Bayesian analysis;
+time series; signals and images; functional data; text; graph statistics),
+an application model that turns analyses into reports, a scripting layer
+built on the Rhai language, and a graphical interface. All arithmetic is
+IEEE~754 binary64. Results reach a user in three ways, and the study tests
+each:
+\begin{enumerate}
+\item engine functions, called by the reports and by script functions such
+  as \code{dist\_cdf} or \code{p\_adjust};
+\item report tables, whose numbers the interface rounds for display;
+\item report tables read by a script with full precision turned on
+  (\code{full\_precision(true)}), which carry every computed digit.
+\end{enumerate}
+
+The study was run on four platforms from the same source code
+(Table~\ref{tab:environment}). On macOS and Windows the tests were
+compiled with the released build's optimization profile (thin link-time
+optimization and one code-generation unit) and the black-box suite ran
+inside an application executable built exactly as released; on Linux
+both used the standard release profile. The black-box suite was
+started with \code{-{}-run-script}. The Windows build was cross-compiled
+for the x86-64 GNU target. Where the
+tables report a single run, it is the Linux run.
+
+\input{generated/table-environment}
+
+\section{Methods}\label{sec:methods}
+
+\subsection{Measure of accuracy}
+
+Following \citet{mccullough1998}, accuracy is measured by the log relative
+error
+\begin{equation}
+  \LRE(c, r) =
+  \begin{cases}
+    -\log_{10}\dfrac{|c - r|}{|r|} & r \ne 0,\\[1ex]
+    -\log_{10}|c| & r = 0,
+  \end{cases}
+\end{equation}
+where $c$ is the computed and $r$ the reference value. The LRE is
+approximately the number of leading significant digits that agree. It is
+capped at 15, about the precision of binary64, and set to 0 when the
+relative error exceeds 1 or the computed value is missing or not finite.
+
+Each test states a tolerance, an absolute or relative difference it
+accepts. A comparison \emph{passes} when $|c - r|$ is within that
+tolerance. The tolerance corresponds to a \emph{required} LRE. The
+comparison's \emph{margin}, $\log_{10}$ of the allowed difference over the
+actual difference (capped at 15), is the number of digits it has to spare;
+Tables~\ref{tab:layers} and~\ref{tab:areas} give the smallest margin of
+each group. Tolerances follow from the kind of reference: certified
+values and exact results are held close to machine precision; values from
+other software are held to the agreement that the two algorithms' own
+convergence criteria allow; report values rounded for display are held to
+the rounding. Appendix~\ref{app:routines} gives the tolerance of every
+routine.
+
+\subsection{Kinds of evidence}
+
+Every routine is listed in Appendix~\ref{app:routines} with its method of
+validation, its reference data and their source, its tolerance and the test
+that checks it. Each states one or more kinds of evidence:
+\begin{description}
+\item[Certified.] NIST StRD values for univariate statistics, one-way
+  analysis of variance, linear and nonlinear regression.
+\item[Exact.] Closed forms, exact rational arithmetic, and cases whose
+  answer is known by construction.
+\item[Published.] Worked examples and tables in the statistical literature.
+\item[Independent software.] Values computed with established open-source
+  software (Appendix~\ref{app:software}) from the same data, by the
+  documented method.
+\item[Property.] Invariants that any correct implementation satisfies, such
+  as symmetry, monotonicity or the recovery of known parameters.
+\end{description}
+Table~\ref{tab:kinds} counts the routines by the first kind they state.
+
+\input{generated/table-kinds}
+
+\subsection{Recording the comparisons}
+
+Each comparison of a computed value with its reference writes one record:
+the test file, the quantity, the computed and reference values, the
+tolerance, the achieved and required LRE, and whether it passed. The NIST
+suites record every certified value, and the reference tests record every
+value they compare; tests that check properties (an ordering, a symmetry,
+an error message) pass or fail without a record. A full run executes every
+test of the engine and the application model, runs the black-box suite
+twice (Section~\ref{sec:blackbox}), compares the black-box references with
+second references (Section~\ref{sec:second}), and summarizes the records
+by evidence layer, by area and by test file. Every table and figure of
+this paper is generated from those records.
+
+\subsection{NIST reference datasets and representation floors}\label{sec:floors}
+
+For univariate statistics, one-way analysis of variance and linear
+regression the required LRE is at least 10 on every StRD certified value
+(12 or 13 in most datasets; Table~\ref{tab:strd} gives each dataset's
+requirement). Certified values of exactly zero (the residuals and standard
+errors of the exact fits Wampler1 and Wampler2) are required to be within
+$10^{-8}$ absolutely, shown as a required LRE of 8. For nonlinear regression every certified value
+(each estimate and its standard deviation, the residual sum of squares and
+the residual standard deviation) must reach 4 digits from both of NIST's
+starting points, the threshold commonly used to call a nonlinear solution
+correct \citep{mccullough1999}; NIST certifies 11 digits there, so the LRE
+is capped at 11. Certified values are exact for the decimal data, but some
+decimals cannot be stored in binary64; when the problem is ill-conditioned,
+the half-unit rounding of the stored data alone moves the exact answer by
+more than $10^{-10}$. For those datasets the requirement is the
+demonstrated representation floor, and the tests prove the floor by
+showing that a half-ulp perturbation of the stored data moves the results
+by as much: Filip (condition number about $7\cdot10^{8}$; floor 7.5
+digits, required 7), the NumAcc3 and NumAcc4 standard deviations (9.46
+and 8.25, the agreement of the exact standard deviation of the stored
+values with the certified one; required 9 and 8), the one-way ANOVA sets SmLs04--06 and SmLs07--09
+(9.3 and 3.3; required 8 and 2), and Lanczos1, whose residual sum of
+squares of $1.4\cdot10^{-25}$ is moved in its third digit (floor 2.7;
+residual statistics and standard deviations required 2.5, estimates 4).
+
+\subsection{Wilkinson's quiz}
+
+The NASTY data \citep{wilkinson1985} have nine rows: X $=1,\ldots,9$, a
+constant ZERO, an all-missing MISS, and BIG ($99999990 + X$), LITTLE
+($0.99999990 + X\cdot10^{-8}$), HUGE ($X\cdot10^{12}$), TINY
+($X\cdot10^{-12}$) and ROUND ($X - 0.5$). Means, standard deviations,
+correlations with X and regressions on X are scored against exact rational
+arithmetic on the stored binary64 values (required LRE 12), and the $R^2$
+of every regression on X must equal 1 within $10^{-12}$; ZERO and MISS
+must be refused with an error; and $Y = \sum_{k=0}^{7} X^k$ is regressed
+on $X, \ldots, X^7$, whose coefficients must all equal 1 to eight digits.
+
+\subsection{Distribution functions}\label{sec:sweep}
+
+The distribution function, its complement and the quantile function of
+sixteen families are compared with references computed by mpmath
+\citep{mpmath} at 50 significant digits from the defining incomplete gamma
+and beta functions or exact sums. The parameters are: normal $(0,1)$ and
+$(10^{6},10^{-3})$; lognormal $(0,1)$ and $(2,0.25)$; exponential with
+mean $1$, $10^{-5}$ and $10^{5}$; gamma with shape $0.01$, $0.5$, $1.3$,
+$3$, $50$ and $10^{4}$; Weibull with shape and scale $(0.5,1)$, $(2,10)$
+and $(20,1)$; logistic, smallest and largest extreme value $(0,1)$;
+log-logistic $(0,0.5)$; beta $(0.5,0.5)$, $(2,3)$, $(0.01,5)$,
+$(50,200)$ and $(1000,1000)$; Student's $t$ with $0.5$, $1$, $2.5$, $10$,
+$1000$ and $10^{8}$ degrees of freedom; $\chi^2$ with $0.1$, $1$, $5$,
+$100$ and $10^{5}$; $F$ with $(1,1)$, $(3,20)$, $(0.5,100)$, $(100,0.5)$
+and $(10^{4},10^{4})$; binomial $(10,0.5)$, $(1000,0.001)$ and
+$(5000,0.3)$; Poisson with mean $0.001$, $3$ and $10^{5}$; hypergeometric
+$(50,10,8)$ and $(1000,300,200)$. The continuous families are evaluated at
+the quantiles of $p = 10^{-300}$, $10^{-100}$, $10^{-30}$, $10^{-10}$,
+$10^{-5}$, $0.01$, $0.3$, $0.5$, $0.9$, $0.999$, $1-10^{-6}$ and
+$1-10^{-12}$; the discrete families at whole numbers from $-8$ to $+8$
+standard deviations about the mean. Each reference is for the exact
+binary64 input, so no representation error enters; the required LRE is 11
+for every continuous value and exactness for every discrete quantile.
+Values below the smallest normal double are not scored. The lower tail is
+thus probed to $10^{-300}$ and the upper tail (the survival function) to
+$10^{-12}$; for the symmetric families (normal, logistic, Student's $t$)
+the one is the mirror of the other.
+
+\subsection{Random numbers}
+
+The application's generator is SplitMix64 \citep{steele2014}. Its first
+three outputs from seed 0 are compared with the reference implementation.
+Streams of $10^{6}$ values are tested for frequency ($\chi^2$ on 1{,}024
+cells) and distribution (Kolmogorov--Smirnov, with Stephens' correction;
+\citealp{stephens1970}) of the uniforms (seed 20{,}261{,}218), independence
+of successive pairs ($\chi^2$ on a $64\times64$ grid; seed 7), each byte
+and bit position of the 64-bit words (seed 42), and the normal
+transformation (Kolmogorov--Smirnov; seed 99). The seeded draws of every family in Table~\ref{tab:rng} are
+then tested against the family's own distribution function:
+Kolmogorov--Smirnov for continuous families (seeds 1000, 1001, \ldots{} in
+the order of the table) and pooled $\chi^2$ for discrete ones (seeds 2000,
+2001, \ldots). The sample size of each test is part of its name in the
+table. A test passes when its $p$-value is at least $10^{-4}$.
+
+\subsection{Independent black-box suite}\label{sec:blackbox}
+
+A second suite, written outside the source tree against the released
+application and its documentation, and using no part of AnovaCraft's code,
+drives the application only through its documented scripting interface: a Rhai
+script runs 221 analyses and 41 direct functions and writes the values
+they produce, and Python programs using only the standard library compute
+reference values with 60-digit decimal arithmetic and independently written
+solvers. It makes 403 checks: the \vNAppendixCases{} that compare a
+number with a reference are listed with it in Appendix~\ref{app:blackbox},
+and the other six check behaviour: five adversarial inputs (collinear
+predictors in a linear model, complete separation in a logistic model, a
+single observation, a constant variable in a bivariate fit, and survival
+data in which every time is censored) must give a report or a clear error
+rather than a crash, and a rank transformation must keep a missing value
+missing. A report check reads a value as the report hands it to a script:
+a table cell, formatted for display, or a plot's data or a script
+function's result, which carry every digit. The report checks therefore
+allow for display rounding ($10^{-4}$ to $5\cdot10^{-3}$ relative). For
+simulated data, \vNApproximate{} checks compare an estimate with the value
+the simulation was generated from, or with a percentage written to four
+decimals, under a statistical tolerance; they are marked in
+Appendix~\ref{app:blackbox}. The suite is run twice: once as a user would see
+the reports, and once with full precision turned on, which measures the
+accuracy of the same report values before rounding.
+
+\subsection{Second references}\label{sec:second}
+
+A reference computed by a single program can share an error with the code
+it checks, or contain one of its own. Each value of the black-box suite's
+references was therefore computed again, where possible, with other
+software: SciPy \citep{scipy}, statsmodels, scikit-learn, lifelines,
+mpmath at 50 digits, and R \citep{rcore}. Two references agree when their
+LRE is at least 9 for closed forms and at least 6 for iterative solvers.
+A disagreement is settled by a third computation (a 50-digit evaluation,
+exact rational arithmetic or a published value), and the settled value
+replaces the first reference.
+
+\subsection{Machine learning and simulation methods}
+
+Methods whose output depends on a random start or an iterative search
+cannot always be held to a single reference value. For these the study
+uses three kinds of evidence: comparison with scikit-learn \citep{sklearn}
+where the two programs minimize the same objective to convergence
+(decision trees, support vector machines with the optimum polished to its
+exact solution, Gaussian processes with fixed hyperparameters, partial
+least squares and the elastic net); reproducibility from a seed, recorded
+with an allowed error of zero, for every stochastic routine (forests on
+one and four threads, boosting, neural networks, the No-U-Turn sampler,
+multiple imputation and the bootstrap); and simulation, measuring the
+calibration of the No-U-Turn sampler over 1{,}000 simulated regressions
+\citep{hoffman2014,cook2006}, the bias and coverage of multiple imputation
+\citep{rubin1987}, and the coverage of bootstrap intervals
+\citep{efron1993}.
+
+\subsection{Platforms}
+
+Floating-point results of the same code can differ between processors,
+compilers and mathematical libraries in the last unit of a few
+operations, which iterative algorithms can amplify. The random-number
+generator and its transformations use a portable mathematical library, so
+a seed gives bit-identical draws and sample data on every platform. The
+full run was repeated on each platform of Table~\ref{tab:environment}, and
+the values were compared with the Linux run. Both macOS runs used the same
+universal application, one executable holding arm64 and x86-64 code, so
+Table~\ref{tab:environment} gives one digest for both; the second run
+executed its x86-64 code under Rosetta~2.
+
+\section{Results}\label{sec:results}
+
+\subsection{Overview}
+
+The Linux run compared \vNChecks{} computed values with references, and
+\vNPass{} passed (Table~\ref{tab:layers}); the comparisons between the
+black-box suite's references (Section~\ref{sec:second}) are counted
+separately. Figure~\ref{fig:lre} shows how
+the achieved accuracy is distributed. Most engine comparisons reach 11
+digits or more; the lower tail comes from references that are themselves
+less precise (other software stopped at its own convergence criterion,
+simulation tolerances) and from vectors compared on a common scale, in
+which elements near zero carry no relative digits. Their margins show that
+these comparisons are still within their tolerances.
+
+\input{generated/table-layers}
+\input{generated/figure-lre}
+
+\subsection{NIST Statistical Reference Datasets}
+
+Table~\ref{tab:strd} gives the achieved LRE for each dataset. Across the
+\vNStrd{} certified values the median is \vStrdMedianLRE{} digits (the
+nonlinear problems, whose values are certified to 11 digits, pull the
+median down). Every value meets its requirement; outside the nonlinear
+suite, the datasets with the lowest minima are those whose floor is set by
+the representation of their data (Section~\ref{sec:floors}). Every
+nonlinear problem converges from both starting points.
+
+\input{generated/table-strd}
+
+\subsection{Wilkinson's quiz}
+
+All \vNWilkinson{} scored values pass (Table~\ref{tab:wilkinson}); the
+smallest LRE is \vWilkinsonMinLRE. The constant and all-missing columns
+are refused with an error rather than a meaningless number, and the
+saturated polynomial of X on $X^2,\ldots,X^9$ is refused as having no
+residual degrees of freedom.
+
+\input{generated/table-wilkinson}
+
+\subsection{Distribution functions}
+
+All \vNSweep{} values of the sweep reach the required 11 digits, and every
+discrete quantile is exact; the smallest LRE is \vSweepMinLRE{}
+(Table~\ref{tab:sweep}).
+
+\input{generated/table-sweep}
+
+\subsection{Random numbers}
+
+The first outputs equal the reference implementation's, and all \vNRng{}
+tests of the battery pass (Table~\ref{tab:rng}). Beta draws with both
+shapes $0.05$ place about 8\% of their mass within $2^{-54}$ of 1, where
+binary64 rounds them to exactly 1, so they cannot be compared with the
+distribution function on the upper half; the lower half is tested on its
+own and the share below one half is tested separately, the sampler being
+symmetric in its two gamma draws.
+
+\input{generated/table-rng}
+
+\subsection{Report values}
+
+The black-box suite's \vNReport{} report checks reach a median LRE of
+\vReportMedianDisplay{} as displayed, consistent with rounding to four to
+six significant figures, and \vReportMedianFull{} with full precision
+(Table~\ref{tab:layers}). The difference is the display rounding alone:
+the values behind the reports carry the accuracy of the engine. The lowest
+full-precision LREs belong to the \vNApproximate{} checks whose reference
+is a simulation's generating value (Section~\ref{sec:blackbox}). The
+lowest displayed ones are $p$-values, which reports print with four
+decimals, so that $0.000231$ shows as $0.0002$.
+
+\subsection{Second references}
+
+The reference files of the black-box suite hold \vSecondFirst{} numbers:
+the references of its checks and the further values the reference programs
+compute for the same cases. Of these,
+\vSecondCovered{} (\vSecondShare\%) were computed with at least one other
+program, in \vSecondComparisons{} comparisons, and no disagreement remains
+open. Seven first-reference values disagreed with their second references
+(Table~\ref{tab:settled}); in each case a third computation confirmed the
+second reference, and AnovaCraft's value agrees with the settled value.
+
+\begin{table}[htbp]
+\centering\small
+\caption{First-reference values settled by a second reference.}\label{tab:settled}
+\begin{tabular}{p{4.2cm}p{9.6cm}}
+\toprule
+Value & Cause and settlement \\
+\midrule
+Ordinal logistic regression, SE of the slope & The first reference took the
+standard error from a finite-difference Hessian with step $10^{-6}$, which
+loses about half the digits (0.620318). A 40-digit Hessian and statsmodels
+\code{OrderedModel} agree on 0.621180 to 8 digits. \\
+Pharmacokinetics: $\lambda_z$, half-life, AUC$_{0-\infty}$, clearance
+(4 values) & The first reference assumed a concentration of 0.2 at 24\,h
+(an exact 4\,h half-life); the data have 0.4, so the terminal log-linear
+fit over 4, 8, 12 and 24\,h gives $\lambda_z = 0.136154$ and a half-life of
+5.0909\,h. Settled by NumPy \code{polyfit} and exact rational least
+squares. \\
+Scaled median absolute deviation & The first reference used the rounded
+constant 1.4826 for $1/\Phi^{-1}(0.75) = 1.482602218505602$. Settled by
+SciPy \code{median\_abs\_deviation(scale="normal")}. \\
+Grubbs test $p$-value & The first reference was off in the seventh digit;
+$2n\,P(T>t)$ from SciPy and a 50-digit mpmath evaluation give
+$7.2049485445414\cdot10^{-9}$. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{By area}
+
+Table~\ref{tab:areas} groups the comparisons by the component of the
+application whose tests made them.
+
+\input{generated/table-areas}
+
+\subsection{Platforms}
+
+Every check passes on all four platforms (Table~\ref{tab:platforms}), and
+the black-box suite passes inside each platform's application executable.
+Most values are bitwise identical across platforms, and most of the rest
+differ only in the last digit. The few hundred that agree to fewer than
+ten digits come from iterative methods (nonlinear least squares, ARIMA and
+mixed-model likelihoods, curve registration, the No-U-Turn sampler) and
+from elements near zero of vectors compared on a common scale, where a
+last-digit difference in an early step changes where the iteration stops;
+each is still within its tolerance of the reference.
+
+\input{generated/table-platforms}
+
+\section{Limitations}\label{sec:limits}
+
+\paragraph{Coverage.} Every routine has a test, but not every test
+compares numbers with a reference: some routines give properties as their
+first evidence (Table~\ref{tab:kinds}). The recorded comparisons cover
+\vNRoutinesRecorded{} of the \vNRoutines{} routines directly; the other
+routines' tests pass or fail without recording the values they compare,
+and their achieved accuracy is not part of the figures above. This
+includes every routine of reliability and survival analysis, whose
+reference tests compare with R and lifelines but record nothing. The
+recorded checks are also unevenly spread: signal processing, time series
+and functional data, which compare whole curves and spectra, make most of
+them, so the pooled median LRE mainly describes those areas; the median of
+the area medians and each area's figures are in Table~\ref{tab:areas}.
+
+\paragraph{Published examples.} Probit analysis is checked against
+50-digit and R recomputations on Finney's data, not against the printed
+tables of Finney's \emph{Probit Analysis}. Deming regression,
+Passing--Bablok regression and ICH Q1E shelf life are checked against
+second software, not against published worked examples, and
+Passing--Bablok was not compared with the R package \code{mcr}.
+
+\paragraph{Independence of the references.} Most engine references come
+from one other implementation. Where that implementation is a well-tested
+library the risk of a shared error is small, but it is not zero. The
+black-box references have a second reference for \vSecondShare\% of their
+values; the rest rely on one.
+
+\paragraph{Stochastic methods.} For machine-learning methods with random
+starts or early stopping, agreement with other software is shown only
+where both programs solve the same problem to convergence. Elsewhere the
+evidence is reproducibility from a seed and simulation, which show that
+results are stable and calibrated, not that they equal a reference value.
+
+\paragraph{Random numbers.} The battery tests the distribution of the
+generator's output and of the draws at sample sizes of up to $10^{6}$. It
+does not replace extensive batteries such as TestU01
+\citep{lecuyer2007} or PractRand, which test far longer streams for
+subtle dependence; those were not run. The generator has a 64-bit state,
+and the independence of many parallel streams is not studied. Six families
+of the battery (uniform, triangular, noncentral $t$, $\chi^2$ and $F$, and
+the studentized range) are tested against AnovaCraft's own distribution
+functions, which the sweep does not cover; those functions have their own
+reference tests (Appendix~\ref{app:routines}).
+
+\paragraph{Tails.} The distribution sweep probes upper-tail
+probabilities only to $10^{-12}$ (Section~\ref{sec:sweep}); right-tail
+$p$-values smaller than that are not covered by it for the asymmetric
+families.
+
+\paragraph{Platforms.} The four platforms used two compiler versions
+(Table~\ref{tab:environment}). Bitwise agreement across processors and
+compilers is not expected for iterative methods, and the tolerances allow
+for it.
+
+\section{Conclusion}
+
+Every routine of AnovaCraft~\vVersion{} has a named reference and test,
+and every recorded comparison with a reference value passes on each of
+four platforms (\vNPass{} of \vNChecks{} in the run reported). The NIST
+certified values are matched to their representation limits, Wilkinson's
+quiz is answered to at least \vWilkinsonMinLRE{} digits, the distribution
+functions keep eleven or more digits to lower-tail probabilities of
+$10^{-300}$ and upper-tail probabilities of $10^{-12}$, the random draws
+follow their distributions, and the report
+values carry the engine's accuracy behind their display rounding.
+
+\appendix
+% Code and file names in the appendices may break at any character.
+\makeatletter
+\def\UrlBreaks{\do\/\do\_\do\.\do\:\do\-\do\(\do\)\do\,\do a\do b\do c\do d\do e\do f\do g\do h\do i\do j\do k\do l\do m\do n\do o\do p\do q\do r\do s\do t\do u\do v\do w\do x\do y\do z}
+\makeatother
+\urlstyle{tt}
+\sloppy\emergencystretch=3em
+\newgeometry{margin=1.6cm}
+
+\section{Replication protocol}\label{app:replication}
+
+\paragraph{Source.} The source code of version \vVersion{} is the
+\code{v\vVersion} release of the public repository
+\url{https://github.com/anovacraft/AnovaCraft}. It contains the
+application, every test and its reference data, the scripts that computed
+the references, the black-box suite and the harness that produced this
+paper's tables.
+
+\paragraph{Tools.} Rust (the compiler versions of
+Table~\ref{tab:environment}; a later stable compiler is expected to build it as well) and
+Python~3 with its standard library run the full study. Regenerating
+references, which is not needed to repeat the comparisons, needs the
+software of Appendix~\ref{app:software}: each reference script names the
+package and version it used in its header.
+
+\paragraph{Commands.} From the root of the source tree:
+\begin{verbatim}
+./validation/run-all.sh            # full run; 20-60 minutes
+./validation/run-all.sh --quick    # NIST suites, stress tests, black-box
+\end{verbatim}
+The run compiles the tests with the profile the platform's application
+ships with (\code{dist} on macOS and Windows, \code{release} on Linux; \code{VALIDATION\_PROFILE} overrides it), runs
+them, builds the application and runs the black-box suite inside it (or
+inside a released executable named by \code{ANOVACRAFT\_APP}), compares
+the second references, and writes \code{validation/results/<version>-<platform>/}
+with every record (\code{records.jsonl}), the environment and a summary.
+It exits with a non-zero status if any test or comparison fails. On
+Windows, a prebuilt kit with the same tests runs with PowerShell
+(\code{validation/windows/}).
+
+\paragraph{Comparing with this paper.} The summary gives the totals of
+Table~\ref{tab:layers}. To regenerate every table and figure from new runs:
+\begin{verbatim}
+python3 validation/tools/paper_tables.py RUN [MORE_RUNS...] \
+    --out docs/validation-paper/generated
+./scripts/build-validation-paper.sh
+\end{verbatim}
+The first run is reported; further runs enter the platform comparison.
+Values from iterative methods may differ from this paper's in their last
+digits on another processor or compiler (Section~\ref{sec:results}); every
+check must still pass.
+
+\paragraph{Without the source.} The black-box suite needs only the
+released application: running \code{blackbox-validation/anovacraft\_validate\_all.rhai}
+from the application's script window, or with \code{AnovaCraft -{}-run-script},
+writes the values of Appendix~\ref{app:blackbox}, which can be compared with
+the references printed there.
+
+\section{Routines, references and tests}\label{app:routines}
+
+The \vNAppendixRoutines{} entries below are every routine of
+AnovaCraft~\vVersion, grouped by the component that holds its test. For
+each: the method of validation and kind of evidence, the reference data
+and their source, the tolerance, the test file, and the number of recorded
+comparisons in that test file with their minimum LRE (``--'' where the
+test checks properties without recording values).
+
+\input{generated/appendix-routines}
+
+\section{Black-box cases}\label{app:blackbox}
+
+Every value the black-box suite audits: the case, the quantity, the
+reference value (settled as in Table~\ref{tab:settled}), the value computed
+with full precision, the value as the report shows it, and the LRE of the
+computed value. Direct functions have no displayed value.
+
+\input{generated/appendix-blackbox}
+
+\section{Reference software}\label{app:software}
+
+\input{generated/table-software}
+
+The NIST Statistical Reference Datasets and their certified values are
+from \citet{rogers1998}; published examples are cited with their source in
+Appendix~\ref{app:routines}.
+
+\begin{thebibliography}{99}
+\bibitem[Abramowitz and Stegun(1964)]{abramowitz1964}
+M.~Abramowitz and I.~A. Stegun, editors.
+\newblock \emph{Handbook of Mathematical Functions}.
+\newblock National Bureau of Standards, Washington, DC, 1964.
+
+\bibitem[Cook et~al.(2006)]{cook2006}
+S.~R. Cook, A.~Gelman, and D.~B. Rubin.
+\newblock Validation of software for {B}ayesian models using posterior
+  quantiles.
+\newblock \emph{Journal of Computational and Graphical Statistics},
+  15(3):675--692, 2006.
+
+\bibitem[Efron and Tibshirani(1993)]{efron1993}
+B.~Efron and R.~J. Tibshirani.
+\newblock \emph{An Introduction to the Bootstrap}.
+\newblock Chapman \& Hall, New York, 1993.
+
+\bibitem[Hoffman and Gelman(2014)]{hoffman2014}
+M.~D. Hoffman and A.~Gelman.
+\newblock The {N}o-{U}-{T}urn sampler: adaptively setting path lengths in
+  {H}amiltonian {M}onte {C}arlo.
+\newblock \emph{Journal of Machine Learning Research}, 15:1593--1623, 2014.
+
+\bibitem[Keeling and Pavur(2007)]{keeling2007}
+K.~B. Keeling and R.~J. Pavur.
+\newblock A comparative study of the reliability of nine statistical
+  software packages.
+\newblock \emph{Computational Statistics \& Data Analysis},
+  51(8):3811--3831, 2007.
+
+\bibitem[L'Ecuyer and Simard(2007)]{lecuyer2007}
+P.~L'Ecuyer and R.~Simard.
+\newblock {TestU01}: a {C} library for empirical testing of random number
+  generators.
+\newblock \emph{ACM Transactions on Mathematical Software}, 33(4):22, 2007.
+
+\bibitem[McCullough(1998)]{mccullough1998}
+B.~D. McCullough.
+\newblock Assessing the reliability of statistical software: Part {I}.
+\newblock \emph{The American Statistician}, 52(4):358--366, 1998.
+
+\bibitem[McCullough(1999)]{mccullough1999}
+B.~D. McCullough.
+\newblock Assessing the reliability of statistical software: Part {II}.
+\newblock \emph{The American Statistician}, 53(2):149--159, 1999.
+
+\bibitem[McCullough and Wilson(2005)]{mcculloughwilson2005}
+B.~D. McCullough and B.~Wilson.
+\newblock On the accuracy of statistical procedures in {M}icrosoft {E}xcel
+  2003.
+\newblock \emph{Computational Statistics \& Data Analysis},
+  49(4):1244--1252, 2005.
+
+\bibitem[mpmath development team(2023)]{mpmath}
+The mpmath development team.
+\newblock mpmath: a {P}ython library for arbitrary-precision floating-point
+  arithmetic, 2023.
+\newblock \url{https://mpmath.org/}.
+
+\bibitem[Pedregosa et~al.(2011)]{sklearn}
+F.~Pedregosa et~al.
+\newblock Scikit-learn: machine learning in {P}ython.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem[R Core Team(2024)]{rcore}
+R Core Team.
+\newblock \emph{R: A Language and Environment for Statistical Computing}.
+\newblock R Foundation for Statistical Computing, Vienna, 2024.
+
+\bibitem[Rogers et~al.(1998)]{rogers1998}
+J.~Rogers, J.~Filliben, L.~Gill, W.~Guthrie, E.~Lagergren, and M.~Vangel.
+\newblock {StRD}: Statistical reference datasets for testing the numerical
+  accuracy of statistical software.
+\newblock NIST Technical Note 1396, National Institute of Standards and
+  Technology, 1998.
+
+\bibitem[Rubin(1987)]{rubin1987}
+D.~B. Rubin.
+\newblock \emph{Multiple Imputation for Nonresponse in Surveys}.
+\newblock Wiley, New York, 1987.
+
+\bibitem[Sawitzki(1994)]{sawitzki1994}
+G.~Sawitzki.
+\newblock Testing numerical reliability of data analysis systems.
+\newblock \emph{Computational Statistics \& Data Analysis},
+  18(2):269--286, 1994.
+
+\bibitem[Steele et~al.(2014)]{steele2014}
+G.~L. Steele, D.~Lea, and C.~H. Flood.
+\newblock Fast splittable pseudorandom number generators.
+\newblock In \emph{Proceedings of the 2014 ACM International Conference on
+  Object Oriented Programming Systems Languages \& Applications (OOPSLA)},
+  pages 453--472, 2014.
+
+\bibitem[Stephens(1970)]{stephens1970}
+M.~A. Stephens.
+\newblock Use of the {K}olmogorov--{S}mirnov, {C}ram\'er--von {M}ises and
+  related statistics without extensive tables.
+\newblock \emph{Journal of the Royal Statistical Society, Series B},
+  32(1):115--122, 1970.
+
+\bibitem[Virtanen et~al.(2020)]{scipy}
+P.~Virtanen et~al.
+\newblock {SciPy} 1.0: fundamental algorithms for scientific computing in
+  {P}ython.
+\newblock \emph{Nature Methods}, 17:261--272, 2020.
+
+\bibitem[Wilkinson(1985)]{wilkinson1985}
+L.~Wilkinson.
+\newblock \emph{Statistics Quiz}.
+\newblock SYSTAT, Evanston, IL, 1985.
+\end{thebibliography}
+
+\end{document}

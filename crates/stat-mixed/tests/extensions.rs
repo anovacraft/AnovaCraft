@@ -33,6 +33,7 @@ fn num(v: &JsonValue, path: &str) -> f64 {
 }
 
 fn close(a: f64, b: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, rel * b.abs().max(1.0));
     assert!((a - b).abs() <= rel * b.abs().max(1.0), "{what}: {a} vs {b}");
 }
 

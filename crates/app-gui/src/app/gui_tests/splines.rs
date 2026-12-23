@@ -1,4 +1,4 @@
-//! Model ▸ Adaptive regression splines: the dialog says what is missing,
+//! Model ▸ Predictive models ▸ Adaptive regression splines: the dialog says what is missing,
 //! runs with validation roles from a column, reopens filled from its report
 //! and updates it in place; the report shows its sections and offers its
 //! prediction columns, including the formula.
@@ -59,8 +59,10 @@ fn mars_dialog_runs_and_edits() {
     let options = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("⋯ Options");
     gui.harness.get_all_by(options).next().expect("a report").simulate_click();
     gui.run();
+    gui.open_submenu("Save to the table");
     assert!(gui.shows("Save prediction formula"), "{:?}", gui.painted_text());
-    gui.click("Edit analysis…");
+    // The Save submenu covers the menu beside it: press the item directly.
+    gui.press("Edit analysis…");
     assert!(gui.harness.query_by_role_and_label(Role::Window, TITLE).is_some(), "the dialog reopens");
     assert!(shows_part(&gui, summary), "filled from the report: {:?}", gui.painted_text());
     gui.click("None (additive)");

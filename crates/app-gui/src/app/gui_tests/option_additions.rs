@@ -91,6 +91,31 @@ fn k_means_starts_from_typed_centers() {
     assert!(painted_part(&gui, "Starting Centers"), "{:?}", gui.painted_text());
 }
 
+/// A typed center value stays with its column when an earlier column is
+/// ticked.
+#[test]
+fn k_means_centers_follow_their_columns() {
+    let (mut gui, active) = empty_sample("Flower measurements");
+    gui.menu(&["Multivariate", "Clustering…"]);
+    for c in ["Petal length", "Petal width"] {
+        gui.click(c);
+    }
+    gui.click("More options");
+    gui.click("Given centers");
+    let field = gui.widget("Center 1 2").id();
+    gui.set_number(field, 0.77);
+    gui.click("Sepal length");
+    gui.harness.get_by(run_button).simulate_click();
+    gui.run();
+    let app_model::SavedReport::Cluster { request } = gui.app().documents[active].reports[0].saved() else {
+        panic!("not a clustering report")
+    };
+    let width = gui.app().documents[active].table.find("Petal width").unwrap();
+    let at = request.columns.iter().position(|&c| c == width).unwrap();
+    assert_eq!(request.columns.len(), 3);
+    assert_eq!(request.centers.as_ref().unwrap().centers[0][at], 0.77);
+}
+
 #[test]
 fn gauge_repeatability_shows_hysteresis_and_drift() {
     let mut gui = Gui::with_sample("Gauge repeatability");
@@ -127,7 +152,7 @@ fn gauge_repeatability_shows_hysteresis_and_drift() {
 #[test]
 fn capability_by_group_adds_the_group_table_and_ppk_chart() {
     let mut gui = Gui::with_sample("Fill weights");
-    gui.harness.set_size(egui::vec2(1500.0, 4000.0));
+    gui.harness.set_size(egui::vec2(1500.0, 6000.0));
     gui.results();
     assert!(painted_part(&gui, "Capability by Filler setting"), "{:?}", gui.painted_text());
     assert!(painted_part(&gui, "Ppk by Filler setting"));
@@ -148,6 +173,7 @@ fn capability_by_group_adds_the_group_table_and_ppk_chart() {
     let n_cols = gui.app().documents[active].table.n_cols();
     gui.results();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save in-specification indicator");
     gui.run();
     let table = &gui.app().documents[active].table;
@@ -217,4 +243,26 @@ fn control_chart_options_last_subgroups_and_saved_standard_values() {
         panic!("not a control chart")
     };
     assert_eq!(request.standard, Some(sv));
+}
+
+/// A σ multiple set on an X̄–R chart does not block a chart kind that
+/// ignores it: the dialog stays ready and the chart uses 3 σ.
+#[test]
+fn control_chart_sigma_multiple_does_not_block_other_kinds() {
+    const T: &str = "Control chart";
+    let (mut gui, active) = empty_sample("Fill weights");
+    gui.menu(&["Quality", "Control chart…"]);
+    gui.choose(T, 0, "Weight (g)");
+    gui.choose(T, 1, "Subgroup");
+    gui.click("More options");
+    let k = gui.widget("Limits at σ").id();
+    gui.set_number(k, 2.5);
+    gui.click("Moving Average");
+    assert!(!gui.harness.get_by(run_button).is_disabled(), "{:?}", gui.painted_text());
+    gui.harness.get_by(run_button).simulate_click();
+    gui.run();
+    let app_model::SavedReport::ControlChart { request, .. } = gui.app().documents[active].reports[0].saved() else {
+        panic!("not a control chart")
+    };
+    assert_eq!(request.sigma_multiple, 3.0);
 }

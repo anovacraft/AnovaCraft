@@ -61,14 +61,38 @@ pub struct TreatmentDialog {
     level: f64,
 }
 
-/// The distinct values of column `i` (natural order).
+/// The distinct values of column `i` (natural order), up to three: the
+/// treatment column needs exactly two. Remembered per table state, since
+/// the column list asks for every column every frame.
 fn values(table: &DataTable, i: usize) -> Vec<String> {
-    let Some(c) = table.column(i) else { return Vec::new() };
-    let mut v: Vec<String> =
-        (0..table.n_rows()).map(|r| c.level_text(r).trim().to_owned()).filter(|s| !s.is_empty()).collect();
-    v.sort_by(|a, b| natural_order(a, b));
-    v.dedup();
-    v
+    type Memo = std::collections::HashMap<usize, Vec<String>>;
+    thread_local! {
+        static MEMO: std::cell::RefCell<(u64, Memo)> = std::cell::RefCell::new((u64::MAX, Memo::new()));
+    }
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != table.revision() {
+            *m = (table.revision(), Memo::new());
+        }
+        m.1.entry(i)
+            .or_insert_with(|| {
+                let Some(c) = table.column(i) else { return Vec::new() };
+                let mut v: Vec<String> = Vec::new();
+                for r in 0..table.n_rows() {
+                    let text = c.level_text(r);
+                    let text = text.trim();
+                    if !text.is_empty() && !v.iter().any(|x| x == text) {
+                        v.push(text.to_owned());
+                        if v.len() == 3 {
+                            break;
+                        }
+                    }
+                }
+                v.sort_by(|a, b| natural_order(a, b));
+                v
+            })
+            .clone()
+    })
 }
 
 /// The outcome kind that fits column `i`'s values: 0/1 binary, else
@@ -229,11 +253,11 @@ impl TreatmentDialog {
             ui.horizontal(|ui| {
                 ui.label("Matches per treated row:");
                 ui.add(egui::DragValue::new(&mut self.matching.ratio).range(1..=10));
-                ui.checkbox(&mut self.matching.replace, "With replacement")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.matching.replace, "With replacement"))
                     .on_hover_text("A control row may be matched to several treated rows");
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.use_caliper, "Caliper:")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_caliper, "Caliper:"))
                     .on_hover_text("Leave treated rows unmatched when no control is this close");
                 ui.add_enabled(self.use_caliper, egui::DragValue::new(&mut self.caliper).speed(0.01).range(0.01..=5.0));
                 ui.label("SD of the logit of the score");
@@ -241,18 +265,18 @@ impl TreatmentDialog {
         }
         kit::more_options(ui, |ui| {
             ui.add_enabled_ui(self.method != Method::Matching, |ui| {
-                ui.checkbox(&mut self.stabilized, "Stabilized weights").on_hover_text(
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.stabilized, "Stabilized weights")).on_hover_text(
                     "Scale the saved weights by the share of rows in each group; the estimate is unchanged",
                 );
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.trim, "Trim scores outside")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.trim, "Trim scores outside"))
                     .on_hover_text("Leave out rows whose propensity score is near 0 or 1 (poor overlap)");
                 ui.add_enabled(self.trim, egui::DragValue::new(&mut self.trim_at).speed(0.005).range(0.005..=0.25));
                 ui.label(format!("to {}", app_model::format::format_number(1.0 - self.trim_at, 3)));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.bootstrap, "Bootstrap intervals").on_hover_text(
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.bootstrap, "Bootstrap intervals")).on_hover_text(
                     "Repeat the whole analysis on resampled rows; otherwise sandwich (robust) intervals",
                 );
                 ui.add_enabled(self.bootstrap, egui::DragValue::new(&mut self.replicates).range(20..=10_000));

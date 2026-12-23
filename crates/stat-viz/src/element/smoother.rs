@@ -5,9 +5,9 @@ use stat_data::RowStateManager;
 use super::{Element, ElementKind, both_numeric, group_color, group_prefix, included_by_group, percent};
 use crate::frame::Panel;
 use crate::layer::{KeyGlyph, Layer, LinePattern, Mark};
-use crate::loess::loess_with_frequencies;
+use crate::loess::loess_fit;
 use crate::palette;
-use crate::stats::{MAX_BAND_KNOTS, SmoothingSpline};
+use crate::stats::SmoothingSpline;
 
 /// How a smoother is computed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -88,6 +88,7 @@ impl Element for SmootherElement {
             return layer;
         }
         let mut band_missing = false;
+        let mut curve_missing = false;
         for (g, pts) in included_by_group(panel).iter().enumerate() {
             let x: Vec<f64> = pts.iter().map(|p| p.x).collect();
             let y: Vec<f64> = pts.iter().map(|p| p.y).collect();
@@ -106,10 +107,15 @@ impl Element for SmootherElement {
                 SmoothMethod::Spline => SmoothingSpline::fit_with_frequencies(&x, &y, &f, &w, self.lambda)
                     .map(|s| crate::stats::SmoothFit { curve: s.curve(SMOOTH_POINTS), band: None, equivalent_df: 0.0 }),
                 SmoothMethod::Loess => {
-                    loess_with_frequencies(&x, &y, &f, &w, self.span, self.local_degree, self.level, SMOOTH_POINTS)
+                    // The band's extra fits only when the band is drawn.
+                    let level = self.band.then_some(self.level);
+                    loess_fit(&x, &y, &f, &w, self.span, self.local_degree, level, SMOOTH_POINTS)
                 }
             };
-            let Some(fit) = fit else { continue };
+            let Some(fit) = fit else {
+                curve_missing |= !pts.is_empty();
+                continue;
+            };
             if fit.curve.len() < 2 {
                 continue;
             }
@@ -133,11 +139,11 @@ impl Element for SmootherElement {
                 name: format!("{}{}", group_prefix(panel, g), self.method.label().to_lowercase()),
             });
         }
+        if curve_missing {
+            layer.notes.push("The smoother could not be computed for some groups; they have no curve.".to_owned());
+        }
         if band_missing {
-            layer.notes.push(format!(
-                "A smoother band needs residual degrees of freedom (and at most {MAX_BAND_KNOTS} distinct x for \
-                 a spline); some are left out."
-            ));
+            layer.notes.push("A smoother band needs residual degrees of freedom; some are left out.".to_owned());
         }
         if !layer.marks.is_empty() {
             layer.key_entry(self.method.label(), palette::SMOOTH, KeyGlyph::Line(LinePattern::Dashed));

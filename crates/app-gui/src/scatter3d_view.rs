@@ -21,6 +21,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Stroke,
 use egui_plot::MarkerShape;
 use stat_data::RowStateManager;
 
+use crate::menus::ContextMenuExt as _;
 use crate::plot_size::{GripFrame, PlotSize, shared_grip};
 use crate::surface_profiler::{
     EDGES, Look, Prim, axes, box_projection, circle, contrast, paint, ramp, ring, scene_figure, shade,
@@ -56,7 +57,7 @@ pub fn show(
 ) {
     let pal = theme::plot_palette(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut options.drop_lines, "Drop lines")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut options.drop_lines, "Drop lines"))
             .on_hover_text("A line from each point down to the floor of the box, to read its position across");
         if ui.small_button("Reset view").clicked() {
             options.camera = Camera::default();
@@ -67,14 +68,7 @@ pub fn show(
         if ui.small_button("Side view").on_hover_text("Looks along the depth axis").clicked() {
             options.camera = Camera { azimuth: 0.0, elevation: 0.0 };
         }
-        ui.label(
-            RichText::new(format!(
-                "Turned {:.0}°, tilted {:.0}° · drag the plot to rotate · double-click to reset",
-                options.camera.azimuth, options.camera.elevation
-            ))
-            .weak()
-            .small(),
-        );
+        crate::surface_profiler::camera_hint(ui, options.camera);
     });
     let mut size = view.size.capped(ui, PLOT_HEIGHT);
     size.x = size.x.max(MIN_WIDTH);
@@ -109,8 +103,8 @@ pub fn show(
     let rect = response.rect;
     let (prims, positions) = scene(rect, analysis, &shown, &state, *options, look, &pal, &measure);
     paint(&painter, &prims);
-    response.context_menu(|ui| {
-        if ui.checkbox(&mut options.drop_lines, "Drop lines").clicked() {
+    response.styled_context_menu(|ui| {
+        if crate::dialog_kit::checkbox(ui, &mut options.drop_lines, "Drop lines").clicked() {
             ui.close_menu();
         }
         if ui.button("Reset view").clicked() {
@@ -353,7 +347,7 @@ fn scene(
         }
     }
     axes(&mut out, &to_screen, a.ranges, [&a.names[0], &a.names[1], &a.names[2]], look);
-    legend(&mut out, rect, legend_width, a, look, pal, measure);
+    legend(&mut out, rect, legend_width, a, look, pal);
     (out, positions)
 }
 
@@ -420,7 +414,6 @@ fn legend(
     a: &Scatter3dAnalysis,
     look: Look,
     pal: &PlotPalette,
-    measure: &dyn Fn(&str) -> f32,
 ) {
     if width <= 0.0 {
         return;
@@ -436,7 +429,6 @@ fn legend(
             size: look.font,
             color: if strong { look.text } else { look.weak },
         });
-        let _ = measure;
     };
     let ink = contrast(look.dark).gamma_multiply(0.8);
     let shape_led = a.shape.is_some();

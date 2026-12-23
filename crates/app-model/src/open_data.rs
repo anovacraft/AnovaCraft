@@ -30,7 +30,7 @@
 //! text is ([`stat_data::table_from_records_with_notes`]).
 
 use stat_core::{Result, StatError};
-use stat_data::{DataTable, JsonValue, is_missing_marker, parse_records, table_from_records_with_notes};
+use stat_data::{DataTable, JsonValue, is_missing_marker, parse_records_marking_quotes, table_from_records_with_notes};
 
 fn invalid(message: impl Into<String>) -> StatError {
     StatError::InvalidArgument { message: message.into() }
@@ -45,13 +45,17 @@ pub struct RawSheet {
     pub name: String,
     /// The cells, row by row.
     pub cells: Vec<Vec<String>>,
+    /// Rows written as one quoted empty field (`""`), as a one-column table
+    /// writes a missing value: read as a row with a missing value, not
+    /// skipped as a blank line. Indices into `cells`, in increasing order.
+    pub quoted_blank_rows: Vec<usize>,
 }
 
 impl RawSheet {
     /// A sheet named `name` holding `cells`.
     #[must_use]
     pub fn new(name: impl Into<String>, cells: Vec<Vec<String>>) -> Self {
-        Self { name: name.into(), cells }
+        Self { name: name.into(), cells, quoted_blank_rows: Vec::new() }
     }
 
     /// Number of rows.
@@ -79,7 +83,8 @@ impl RawSheet {
     }
 
     fn row_count(&self, row: usize) -> usize {
-        self.cells.get(row).map_or(0, |r| r.iter().filter(|c| !c.trim().is_empty()).count())
+        let filled = self.cells.get(row).map_or(0, |r| r.iter().filter(|c| !c.trim().is_empty()).count());
+        if filled == 0 && self.quoted_blank_rows.binary_search(&row).is_ok() { 1 } else { filled }
     }
 }
 
@@ -143,26 +148,24 @@ impl Block {
     /// data row below the names when it would fall among them.
     pub fn set_header_row(&mut self, row: Option<usize>) {
         self.header_row = row.map(|r| r.max(1));
-        if let Some(end) = self.header_end() {
-            if self.data_start <= end {
+        if let Some(end) = self.header_end()
+            && self.data_start <= end {
                 self.data_start = end + 1;
             }
-        }
     }
 
     /// Make the values start at `row`, moving the names above it when they
     /// would overlap.
     pub fn set_data_start(&mut self, row: usize) {
         self.data_start = row.max(1);
-        if let (Some(h), Some(end)) = (self.header_row, self.header_end()) {
-            if end >= self.data_start {
+        if let (Some(h), Some(end)) = (self.header_row, self.header_end())
+            && end >= self.data_start {
                 if h >= self.data_start {
                     self.header_row = None;
                 } else {
                     self.header_rows = self.data_start - h;
                 }
             }
-        }
         if self.data_end.is_some_and(|e| e < self.data_start) {
             self.data_end = None;
         }
@@ -175,11 +178,10 @@ impl Block {
         if !in_columns {
             return CellRole::Outside;
         }
-        if let (Some(h), Some(end)) = (self.header_row, self.header_end()) {
-            if (h..=end).contains(&row) {
+        if let (Some(h), Some(end)) = (self.header_row, self.header_end())
+            && (h..=end).contains(&row) {
                 return CellRole::Header;
             }
-        }
         if row >= self.data_start && self.data_end.is_none_or(|e| row <= e) {
             CellRole::Data
         } else {
@@ -288,7 +290,10 @@ impl OpenSettings {
                     out.block.header_row = Some(whole(key)?).filter(|&r| r > 0);
                     header_row_given = true;
                 }
-                "header_rows" => out.block.header_rows = whole(key)?.max(1),
+                "header_rows" => {
+                    out.block.header_rows = whole(key)?.max(1);
+                    header_row_given = true;
+                }
                 "data_start" => {
                     out.block.data_start = whole(key)?.max(1);
                     data_start_given = true;
@@ -330,9 +335,34 @@ impl OpenSettings {
                 _ => {}
             }
         }
-        // Giving only the header row puts the values right under the names.
+        // Giving only the header row puts the values right under the names;
+        // values that would start inside the names move below them, or are
+        // an error when their start was given.
         if header_row_given && !data_start_given {
             out.block.data_start = out.block.header_end().map_or(1, |e| e + 1);
+        }
+        if let Some(end) = out.block.header_end()
+            && out.block.data_start <= end
+        {
+            if data_start_given && !header_row_given {
+                // The header rows were detected, not given: the given start
+                // wins and the header ends above it.
+                let h = out.block.header_row.unwrap_or(1);
+                if out.block.data_start > h {
+                    out.block.header_rows = out.block.data_start - h;
+                } else {
+                    out.block.header_row = None;
+                }
+                return Ok(out);
+            }
+            if data_start_given {
+                return Err(invalid(format!(
+                    "data_start {} is inside the header rows (rows {} to {end})",
+                    out.block.data_start,
+                    out.block.header_row.unwrap_or(1)
+                )));
+            }
+            out.block.data_start = end + 1;
         }
         Ok(out)
     }
@@ -347,33 +377,53 @@ impl OpenSettings {
 /// An unterminated quoted field.
 pub fn split_text(name: &str, text: &str, delimiter: Option<char>) -> Result<(RawSheet, char)> {
     let delimiter = delimiter.unwrap_or_else(|| stat_data::detect_delimiter(text));
-    let mut cells = parse_records(text, delimiter)?;
-    while cells.last().is_some_and(|r| r.iter().all(|c| c.trim().is_empty())) {
+    let (mut cells, quoted) = parse_records_marking_quotes(text, delimiter)?;
+    while cells.last().is_some_and(|r| r.iter().all(|c| c.trim().is_empty())) && !quoted[cells.len() - 1] {
         cells.pop();
     }
-    Ok((RawSheet::new(name, cells), delimiter))
+    let quoted_blank_rows = (0..cells.len()).filter(|&r| quoted[r] && cells[r].len() == 1 && cells[r][0].is_empty()).collect();
+    Ok((RawSheet { quoted_blank_rows, ..RawSheet::new(name, cells) }, delimiter))
 }
 
 /// Whether the sheet's numbers look written with a decimal comma: some cells
-/// read as such (`1,5`, `-0,25`) and none has a decimal point. Never for a
+/// read only as such (`1,5`, `-0,25`, `0,125`, `1.234,5`), none has a decimal
+/// point, and none groups thousands with commas (`1,234,567`). A cell such as
+/// `12,500`, one to three digits then a comma and exactly three digits, reads
+/// as well as a thousands separator, so it counts neither way. Never for a
 /// comma-delimited file, whose fields cannot hold a bare comma.
 #[must_use]
 pub fn detect_decimal_comma(sheet: &RawSheet, delimiter: Option<char>) -> bool {
     if delimiter == Some(',') {
         return false;
     }
-    let (mut comma, mut point) = (0usize, 0usize);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // One to three digits not starting with 0, as a thousands group opens.
+    let lead = |s: &str| digits(s) && s.len() <= 3 && !s.starts_with('0');
+    let group = |s: &str| s.len() == 3 && digits(s);
+    let (mut comma, mut point, mut thousands) = (0usize, 0usize, 0usize);
     for cell in sheet.cells.iter().take(200).flatten() {
         let t = cell.trim();
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         let body = t.strip_prefix(['-', '+']).unwrap_or(t);
         if let Some((a, b)) = body.split_once(',') {
-            comma += usize::from(digits(a) && digits(b));
+            // `1,234.5`: thousands commas before a decimal point.
+            let (b, decimals) = match b.split_once('.') {
+                Some((g, d)) if digits(d) => (g, true),
+                _ => (b, false),
+            };
+            if b.contains(',') || decimals {
+                let mut parts = body.split('.').next().unwrap_or(body).split(',');
+                thousands += usize::from(parts.next().is_some_and(lead) && parts.all(group));
+            } else if digits(b) {
+                let mut groups = a.split('.');
+                let point_grouped = a.contains('.') && groups.next().is_some_and(lead) && groups.all(group);
+                let ambiguous = lead(a) && group(b);
+                comma += usize::from((digits(a) && !ambiguous) || point_grouped);
+            }
         } else if let Some((a, b)) = body.split_once('.') {
             point += usize::from(digits(a) && digits(b));
         }
     }
-    comma > 0 && point == 0
+    comma > 0 && point == 0 && thousands == 0
 }
 
 fn is_number(text: &str) -> bool {
@@ -532,6 +582,7 @@ pub fn read_block(sheet: &RawSheet, settings: &OpenSettings) -> Result<BlockText
                 .skip(first)
                 .take(b.last_column.map_or(usize::MAX, |l| l.saturating_sub(first)))
                 .any(|c| !is_blank(c))
+                || sheet.quoted_blank_rows.binary_search(&r).is_ok()
         })
         .collect();
     let last = match b.last_column {
@@ -831,6 +882,24 @@ mod tests {
     }
 
     #[test]
+    fn thousands_commas_are_not_decimal_commas() {
+        // Every comma followed by exactly three digits reads as well as a
+        // thousands separator: not evidence of a decimal comma.
+        let (s, d) = split_text("t", "n\tm\n1,234\t12,500\n2,000\t7\n", None).unwrap();
+        assert_eq!(d, '\t');
+        assert!(!detect_decimal_comma(&s, Some(d)));
+        // Several three-digit groups are thousands, even beside a decimal-looking cell.
+        let s = sheet(&[&["a"], &["1,234,567"], &["2,5"]]);
+        assert!(!detect_decimal_comma(&s, Some(';')));
+        // Other digit counts after the comma, or a point-grouped `1.234,5`, are decimal commas.
+        assert!(detect_decimal_comma(&sheet(&[&["a"], &["1,234"], &["2,5"]]), Some(';')));
+        assert!(detect_decimal_comma(&sheet(&[&["a"], &["0,125"]]), Some(';')));
+        assert!(detect_decimal_comma(&sheet(&[&["a"], &["1.234,5"]]), Some(';')));
+        // `1,234.5` writes thousands with commas.
+        assert!(!detect_decimal_comma(&sheet(&[&["a"], &["1,234.5"], &["2,5"]]), Some(';')));
+    }
+
+    #[test]
     fn decimal_comma_and_missing_markers() {
         let (s, d) = split_text("t", "a;b;c\n1,5;x;1.234,5\n2,25;-;7\n", None).unwrap();
         assert_eq!(d, ';');
@@ -905,6 +974,17 @@ mod tests {
         let only = stat_data::parse_json(r#"{"header_row": 4, "first_column": 3}"#).unwrap();
         let read = OpenSettings::from_json(&only, &OpenSettings::default()).unwrap();
         assert_eq!(read.block, Block { header_row: Some(4), data_start: 5, first_column: 3, ..Block::default() });
+        // Two header rows alone push the values below both.
+        let two = stat_data::parse_json(r#"{"header_rows": 2}"#).unwrap();
+        let read = OpenSettings::from_json(&two, &OpenSettings::default()).unwrap();
+        assert_eq!((read.block.header_row, read.block.header_rows, read.block.data_start), (Some(1), 2, 3));
+        let inside = stat_data::parse_json(r#"{"header_rows": 2, "data_start": 2}"#).unwrap();
+        assert!(OpenSettings::from_json(&inside, &OpenSettings::default()).is_err());
+        // A start given against detected header rows ends the header above it.
+        let detected = OpenSettings { block: Block { header_rows: 3, data_start: 4, ..Block::default() }, ..OpenSettings::default() };
+        let start = stat_data::parse_json(r#"{"data_start": 2}"#).unwrap();
+        let read = OpenSettings::from_json(&start, &detected).unwrap();
+        assert_eq!((read.block.header_row, read.block.header_rows, read.block.data_start), (Some(1), 1, 2));
         let none = stat_data::parse_json(r#"{"header_row": 0}"#).unwrap();
         let read = OpenSettings::from_json(&none, &OpenSettings::default()).unwrap();
         assert_eq!((read.block.header_row, read.block.data_start), (None, 1));

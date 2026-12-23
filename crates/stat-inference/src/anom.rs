@@ -348,22 +348,10 @@ impl AnomDistribution {
 /// # Errors
 /// As [`AnomDistribution::quantile`], and for `m = 0` or `df ≤ 0`.
 pub fn maximum_modulus_quantile(m: usize, df: f64, level: f64) -> Result<f64> {
-    if m == 0 {
-        return Err(invalid("give at least one comparison"));
-    }
-    if df.is_nan() || df <= 0.0 {
-        return Err(invalid(format!("degrees of freedom must be positive (got {df})")));
-    }
     if !(level > 0.0 && level < 1.0) {
         return Err(invalid(format!("level must lie strictly between 0 and 1 (got {level})")));
     }
-    let outer = scale_nodes(df)?;
-    let p = |x: f64| (1.0 - 2.0 * phi_upper(x)).max(0.0).powi(m as i32);
-    let cdf = |c: f64| match &outer {
-        None => p(c),
-        Some(o) => o.iter().map(|&(s, w)| w * p(c * s)).sum(),
-    };
-    increasing_root(|c| Ok(cdf(c) - level), 0.0, 4.0, "maximum modulus critical value")
+    crate::multiple::StudentizedMaximumModulus::new(m, df)?.quantile(level)
 }
 
 /// Which decision limit a group crosses.
@@ -474,8 +462,7 @@ pub fn anom_means<G: AsRef<[f64]>>(groups: &[G], alpha: f64) -> Result<AnomChart
         return Err(invalid("no error degrees of freedom: every group has a single value"));
     }
     let means: Vec<f64> = groups.iter().map(|g| mean_var(g.as_ref()).0).collect();
-    let ss: f64 = groups.iter().zip(&means).map(|(g, m)| g.as_ref().iter().map(|v| (v - m).powi(2)).sum::<f64>()).sum();
-    let mse = ss / df;
+    let mse = crate::common::within_mean_square(groups, df);
     if mse <= 0.0 {
         return Err(invalid("the groups have no within-group variation"));
     }
@@ -596,7 +583,8 @@ pub fn anom_two_way(cells: &[Vec<Vec<f64>>], alpha: f64) -> Result<AnomTwoWay> {
         let df = (af - 1.0) * (bf - 1.0);
         (ss / df, df)
     };
-    if mse.is_nan() || mse <= 0.0 {
+    let scale = cells.iter().flatten().map(|c| crate::common::max_abs(c)).fold(0.0, f64::max);
+    if mse.is_nan() || crate::common::no_variation(mse, scale) {
         return Err(invalid("the layout has no residual variation"));
     }
     let s = mse.sqrt();

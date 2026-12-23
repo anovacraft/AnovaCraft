@@ -101,11 +101,27 @@ fn opt_number(o: &Map, key: &str, default: f64) -> ScriptResult<f64> {
     }
 }
 
+/// Largest count option (lengths, points, scales, lags, iterations): 2²⁴,
+/// so one option cannot ask for more memory than the computer has (a failed
+/// allocation ends the program, which no error handling can catch).
+const MAX_COUNT: rhai::INT = 1 << 24;
+
 fn opt_count(o: &Map, key: &str) -> ScriptResult<Option<usize>> {
+    count_from(o, key, 1)
+}
+
+/// A count that may also be zero (`overlap`, `max_lag`).
+fn opt_count_or_zero(o: &Map, key: &str) -> ScriptResult<Option<usize>> {
+    count_from(o, key, 0)
+}
+
+fn count_from(o: &Map, key: &str, least: rhai::INT) -> ScriptResult<Option<usize>> {
     match o.get(key) {
         None => Ok(None),
         Some(v) => match v.as_int() {
-            Ok(i) if i > 0 => Ok(Some(i as usize)),
+            Ok(i) if (least..=MAX_COUNT).contains(&i) => Ok(Some(i as usize)),
+            Ok(i) if i > MAX_COUNT => fail(format!("`{key}` must be at most {MAX_COUNT}")),
+            _ if least == 0 => fail(format!("`{key}` must be a whole number, 0 or more")),
             _ => fail(format!("`{key}` must be a positive whole number")),
         },
     }
@@ -200,7 +216,7 @@ fn segments(x: &Array, o: &Map, time: bool) -> ScriptResult<Map> {
         sampling_rate: rate(o)?,
         window: window(o, base.window)?,
         segment_length: opt_count(o, "segment_length")?.unwrap_or(base.segment_length).min(x.len()),
-        overlap: opt_count(o, "overlap")?,
+        overlap: opt_count_or_zero(o, "overlap")?,
         fft_length: opt_count(o, "fft_length")?,
         detrend: detrend(o)?,
         sides,
@@ -295,7 +311,7 @@ fn correlate(x: &Array, y: Option<&Array>, o: &Map) -> ScriptResult<Map> {
             ));
         }
     };
-    let max_lag = opt_count(o, "max_lag")?;
+    let max_lag = opt_count_or_zero(o, "max_lag")?;
     let r = match y {
         Some(y) => cross_correlation(&x, &signal(y, "second")?, scaling, max_lag),
         None => autocorrelation(&x, scaling, max_lag),
@@ -405,6 +421,9 @@ fn continuous(x: &Array, o: &Map) -> ScriptResult<Map> {
             log_scales(1.0, (x.len() as f64 / 4.0).max(2.0), count)
         }
     };
+    if scales.len().saturating_mul(x.len()) > MAX_COUNT as usize {
+        return fail(format!("scales × samples must be at most {MAX_COUNT}; use fewer scales"));
+    }
     let s = cwt(&x, &scales, wavelet, 1.0 / rate(o)?).map_err(script_err)?;
     Ok(map([("scales", array(&s.scales)), ("frequency", array(&s.frequency)), ("coefficients", grid(&s.coefficients))]))
 }
@@ -483,5 +502,26 @@ mod tests {
             "128",
         ];
         assert_eq!(out, want);
+    }
+
+    /// Zero overlap and a zero largest lag are allowed; counts large enough
+    /// to exhaust memory are refused with an error instead of an abort.
+    #[test]
+    fn count_options_allow_zero_and_refuse_huge_values() {
+        let out = run(r#"
+            let x = [];
+            for i in 0..64 { x.push(sin(i * 0.3)); }
+            print(spectrogram(x, #{ segment_length: 16, overlap: 0 }).time.len());
+            print(welch_spectrum(x, #{ segment_length: 16, overlap: 0 }).segments);
+            print(autocorrelation(x, #{ max_lag: 0 }).value.len());
+        "#);
+        assert_eq!(out, ["4", "4", "1"]);
+        for source in [
+            "spectrum([1.0, 2.0, 3.0, 4.0], #{ fft_length: 1000000000000 })",
+            "cwt([1.0, 2.0, 3.0, 4.0], #{ scales: 100000000 })",
+            "spectrum([1.0, 2.0], #{ fft_length: -1 })",
+        ] {
+            assert!(run_script(source, &RunOptions::default(), |_| {}).is_err(), "{source}");
+        }
     }
 }

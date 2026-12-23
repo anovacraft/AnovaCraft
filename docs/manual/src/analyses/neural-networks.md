@@ -1,6 +1,6 @@
 # Model: neural networks
 
-Model ▸ Neural network… fits a fully connected feed-forward neural network
+Model ▸ Predictive models ▸ Neural network… fits a fully connected feed-forward neural network
 (a multilayer perceptron) to a continuous response or to a categorical one.
 The predictors feed one or two *hidden layers* of nodes; each node takes a
 weighted sum of the layer before it, adds a bias and passes the result
@@ -60,7 +60,8 @@ larger α gives a smoother, more cautious fit.
 - summary: the layers and activation, the output node and loss, rows by
   role, the penalty and how it was chosen, the number of weights, the
   inputs, the solver and its iterations, every random start's objective and
-  the one kept;
+  the one kept, and with k-fold, any fold whose network could not be fitted
+  (its rows have no cross-validated prediction);
 - network diagram: the inputs (named on the left), the hidden nodes
   (H1.1, H1.2, …) and the output nodes, joined by their connections; each
   layer has its own colour and marker shape;

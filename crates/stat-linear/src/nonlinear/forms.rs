@@ -63,6 +63,10 @@ use super::ModelFunction;
 use stat_core::{Matrix, QrDecomposition, Result, StatError};
 use std::f64::consts::LN_10;
 
+/// Up to this many breakpoints, the segmented line tries every gap between
+/// distinct x values for its starting values.
+const SEGMENT_TRIES: usize = 200;
+
 /// `ln(1 + e^z)` without overflow.
 fn softplus(z: f64) -> f64 {
     if z > 0.0 { z + (-z).exp().ln_1p() } else { z.exp().ln_1p() }
@@ -670,10 +674,38 @@ impl CurveForm {
                 let mut distinct = sorted.clone();
                 distinct.dedup();
                 // Breakpoints leaving at least two distinct values on each side.
-                let breaks = (1..distinct.len().saturating_sub(2)).map(|i| 0.5 * (distinct[i] + distinct[i + 1]));
-                for b in breaks {
+                let breaks: Vec<f64> =
+                    (1..distinct.len().saturating_sub(2)).map(|i| 0.5 * (distinct[i] + distinct[i + 1])).collect();
+                let fit_at = |b: f64| {
                     let hinge: Vec<f64> = x.iter().map(|&v| (v - b).max(0.0)).collect();
-                    consider(linear(&[ones.clone(), x.to_vec(), hinge]).map(|a| vec![a[0], a[1], a[1] + a[2], b]));
+                    linear(&[ones.clone(), x.to_vec(), hinge]).map(|a| vec![a[0], a[1], a[1] + a[2], b])
+                };
+                let sse = |theta: &[f64]| -> f64 {
+                    x.iter().zip(y).map(|(&xi, &yi)| (yi - self.value(xi, theta)).powi(2)).sum()
+                };
+                // Every gap when there are few; with many distinct x (each
+                // try is a fit of every row), every `step`-th gap and then
+                // every gap around the best of those: about 2·√m fits for m
+                // gaps instead of m.
+                let step = if breaks.len() <= SEGMENT_TRIES { 1 } else { (breaks.len() as f64).sqrt().ceil() as usize };
+                let mut coarse_best: Option<(f64, usize)> = None;
+                for i in (0..breaks.len()).step_by(step) {
+                    if let Some(theta) = fit_at(breaks[i]) {
+                        let e = sse(&theta);
+                        if e.is_finite() && coarse_best.is_none_or(|(b, _)| e < b) {
+                            coarse_best = Some((e, i));
+                        }
+                        consider(Some(theta));
+                    }
+                }
+                if step > 1
+                    && let Some((_, i)) = coarse_best
+                {
+                    for j in i.saturating_sub(step - 1)..(i + step).min(breaks.len()) {
+                        if j != i {
+                            consider(fit_at(breaks[j]));
+                        }
+                    }
                 }
             }
             Self::TwoPhaseExponential => {

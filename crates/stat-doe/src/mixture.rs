@@ -326,16 +326,25 @@ pub fn extreme_vertices(
 /// vertex index lists. A face is the set of vertices sharing the bounds that
 /// `d + 1` affinely independent vertices have in common; its dimension is the
 /// affine rank of that set.
+///
+/// A `d`-face of the `(q − 1)`-dimensional region is cut out by at least
+/// `q − 1 − d` bounds, and a mask that does give a `d`-face is exactly the
+/// bounds shared by its whole face, so masks with fewer bits are skipped
+/// before the vertices are scanned: with hundreds of vertices nearly every
+/// pair shares too few bounds to span an edge.
 fn faces(vertices: &[Vec<f64>], active: &[u32], d: usize) -> Vec<Vec<usize>> {
     let n = vertices.len();
+    let q = vertices.first().map_or(0, Vec::len);
+    let needed = q.saturating_sub(1 + d);
     let mut seen = std::collections::HashSet::new();
+    let mut found = std::collections::HashSet::new();
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut consider = |common: u32| {
-        if common == 0 || !seen.insert(common) {
+        if common == 0 || (common.count_ones() as usize) < needed || !seen.insert(common) {
             return;
         }
         let members: Vec<usize> = (0..n).filter(|&v| active[v] & common == common).collect();
-        if affine_rank(vertices, &members) == d && !out.contains(&members) {
+        if affine_rank(vertices, &members) == d && found.insert(members.clone()) {
             out.push(members);
         }
     };
@@ -453,6 +462,69 @@ fn invalid(message: impl Into<String>) -> StatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The face search as first written (every mask, list search), kept as
+    /// the oracle for the bound-count filter.
+    fn faces_by_scan(vertices: &[Vec<f64>], active: &[u32], d: usize) -> Vec<Vec<usize>> {
+        let n = vertices.len();
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut consider = |common: u32| {
+            if common == 0 || !seen.insert(common) {
+                return;
+            }
+            let members: Vec<usize> = (0..n).filter(|&v| active[v] & common == common).collect();
+            if affine_rank(vertices, &members) == d && !out.contains(&members) {
+                out.push(members);
+            }
+        };
+        for a in 0..n {
+            for b in a + 1..n {
+                let ab = active[a] & active[b];
+                if d == 1 {
+                    consider(ab);
+                } else {
+                    for &c in &active[b + 1..] {
+                        consider(ab & c);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn filtered_faces_equal_the_full_scan() {
+        for (q, upper, dims) in [(5, 0.4, vec![1, 2]), (6, 0.3, vec![1, 2]), (8, 0.22, vec![1])] {
+            let lower: Vec<f64> = (0..q).map(|i| 0.02 * (i % 3) as f64).collect();
+            let upper = vec![upper; q];
+            let design = extreme_vertices(&lower, &upper, 0, false).unwrap();
+            let vertices = design.runs;
+            let (lo, hi): (Vec<f64>, Vec<f64>) = {
+                let (sl, su) = (lower.iter().sum::<f64>(), upper.iter().sum::<f64>());
+                ((0..q).map(|i| lower[i].max(1.0 - (su - upper[i]))).collect(), (0..q).map(|i| upper[i].min(1.0 - (sl - lower[i]))).collect())
+            };
+            let active: Vec<u32> = vertices
+                .iter()
+                .map(|v| {
+                    (0..q).fold(0u32, |m, i| {
+                        m | (u32::from((v[i] - lo[i]).abs() < 1e-7) << (2 * i)) | (u32::from((v[i] - hi[i]).abs() < 1e-7) << (2 * i + 1))
+                    })
+                })
+                .collect();
+            for d in dims {
+                let new = faces(&vertices, &active, d);
+                assert!(!new.is_empty());
+                assert_eq!(new, faces_by_scan(&vertices, &active, d), "q {q}, d {d}");
+            }
+        }
+        // Twelve components: 5,544 vertices (15 million pairs).
+        let start = std::time::Instant::now();
+        let design = extreme_vertices(&[0.0; 12], &[0.18; 12], 1, false).unwrap();
+        assert_eq!(design.blend_types.iter().filter(|b| **b == BlendType::Vertex).count(), 5544);
+        // About 0.6 s in a debug build; the unfiltered scan took 7.5 s.
+        assert!(start.elapsed().as_secs_f64() < 3.0, "{:?}", start.elapsed());
+    }
 
     fn binomial(n: usize, k: usize) -> usize {
         (0..k).fold(1, |acc, i| acc * (n - i) / (i + 1))

@@ -10,7 +10,7 @@
 //! [`crate::filter_panel`]). The switcher bar steps the report's response
 //! or process column through a list of columns.
 
-use crate::dialog_kit::ComboExt as _;
+use crate::dialog_kit::{ComboExt as _, switch};
 use app_model::{FilterCondition, ReportScope, SavedReport};
 use eframe::egui::{self, RichText};
 use stat_data::DataTable;
@@ -66,7 +66,7 @@ pub fn menu_items(
         let mut on = scope.pool.is_some();
         let tip = "Fit the analysis to each completed copy of the data and combine the results by Rubin's rules; \
                    the report's other sections then use the original rows (Imputation 0) only";
-        if ui.checkbox(&mut on, "Pool across imputations").on_hover_text(tip).changed() {
+        if switch(ui, &mut on, "Pool across imputations").on_hover_text(tip).changed() {
             scope.pool = on
                 .then(|| imputations.and_then(|c| table.column(c)).map(|c| c.name.clone()))
                 .flatten()
@@ -77,7 +77,7 @@ pub fn menu_items(
     if let Some(slot) = request.switch_slot() {
         let mut on = scope.switcher.is_some();
         let tip = format!("Step this report's {} through other columns, one at a time", slot.role.to_lowercase());
-        if ui.checkbox(&mut on, "Column picker").on_hover_text(tip).changed() {
+        if switch(ui, &mut on, "Column picker").on_hover_text(tip).changed() {
             scope.switcher = on.then(|| names(table, &request.switch_candidates(table)));
             ui.close_menu();
         }
@@ -119,9 +119,12 @@ pub fn filter_strip(ui: &mut egui::Ui, scope: &mut ReportScope, state: &mut Scop
                 ui.set_min_width(280.0);
                 ui.label(RichText::new(&column).strong());
                 let mut edited = shown.clone();
-                let levels = stat_viz::filter::column_levels(table, &column);
-                let range = crate::filter_panel::data_range(table, &column);
-                if crate::report_view::condition_editor(ui, &mut edited, &levels, range) {
+                let key = (table.revision(), column.clone());
+                let read = crate::dialog_kit::cached(ui.ctx(), egui::Id::new("scope_chip_levels"), key, || {
+                    (stat_viz::filter::column_levels(table, &column), crate::filter_panel::data_range(table, &column))
+                });
+                let (levels, range) = (&read.0, read.1);
+                if crate::report_view::condition_editor(ui, &mut edited, levels, range) {
                     state.pending = Some(edited);
                 }
                 ui.separator();
@@ -254,7 +257,7 @@ pub fn switcher_bar(
                 for &c in &candidates {
                     let Some(name) = table.column(c).map(|c| c.name.clone()) else { continue };
                     let mut on = list.contains(&name);
-                    if ui.checkbox(&mut on, name.as_str()).changed() {
+                    if crate::dialog_kit::tick(ui, &mut on, name.as_str()).changed() {
                         if on {
                             list.push(name);
                         } else {

@@ -77,7 +77,7 @@ pub fn write(doc: &ReportDocument<'_>, folder: &str) -> (String, Vec<ExportFile>
                 Ok(png) => {
                     let name = format!("plot-{:02}.png", files.len() + 1);
                     let link = format!("{folder}/{name}");
-                    let _ = writeln!(out, "![{}]({})", escape(&f.alt_text(), true), link.replace(' ', "%20"));
+                    let _ = writeln!(out, "![{}]({})", escape(&f.alt_text(), true), url_path(&link));
                     files.push((PathBuf::from(folder).join(name), png));
                 }
                 Err(e) => {
@@ -89,6 +89,21 @@ pub fn write(doc: &ReportDocument<'_>, folder: &str) -> (String, Vec<ExportFile>
     (out, files)
 }
 
+/// `path` as a relative URL: characters other than unreserved ones and
+/// `/` are percent-encoded (UTF-8 bytes), so `#`, `%`, `?`, spaces and
+/// brackets in a file name keep the link whole.
+fn url_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +111,12 @@ mod tests {
     use crate::report::TextTable;
     use crate::report_export::ExportScope;
     use crate::report_export::tests::{plant_growth, source};
+
+    #[test]
+    fn image_links_are_percent_encoded() {
+        assert_eq!(url_path("Batch #3 files/plot-01.png"), "Batch%20%233%20files/plot-01.png");
+        assert_eq!(url_path("50% (é)?"), "50%25%20%28%C3%A9%29%3F");
+    }
 
     #[test]
     fn tables_and_escaping() {

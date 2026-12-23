@@ -197,10 +197,19 @@ fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
     Ok(out)
 }
 
+/// Longest formula accepted, in characters: the tree built, evaluated and
+/// dropped recursively stays far from the stack's limit.
+pub const MAX_FORMULA_LENGTH: usize = 4000;
+
+/// Deepest nesting of parentheses, signs and powers accepted.
+pub const MAX_FORMULA_DEPTH: usize = 200;
+
 struct Parser {
     tokens: Vec<(Token, usize)>,
     pos: usize,
     end: usize,
+    /// Nesting depth of [`Parser::unary`] calls in progress.
+    depth: usize,
 }
 
 impl Parser {
@@ -256,6 +265,16 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, ParseError> {
+        if self.depth >= MAX_FORMULA_DEPTH {
+            return self.error(format!("the formula nests more than {MAX_FORMULA_DEPTH} levels deep"));
+        }
+        self.depth += 1;
+        let e = self.unary_inner();
+        self.depth -= 1;
+        e
+    }
+
+    fn unary_inner(&mut self) -> Result<Expr, ParseError> {
         if self.eat('-') {
             return Ok(Expr::Neg(Box::new(self.unary()?)));
         }
@@ -333,9 +352,15 @@ impl Expr {
     /// # Errors
     /// A [`ParseError`] naming the problem and where it is.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
-        let tokens = tokenize(text)?;
         let end = text.chars().count();
-        let mut p = Parser { tokens, pos: 0, end };
+        if end > MAX_FORMULA_LENGTH {
+            return Err(ParseError {
+                message: format!("the formula is longer than {MAX_FORMULA_LENGTH} characters"),
+                position: MAX_FORMULA_LENGTH,
+            });
+        }
+        let tokens = tokenize(text)?;
+        let mut p = Parser { tokens, pos: 0, end, depth: 0 };
         let e = p.expr()?;
         if p.pos < p.tokens.len() {
             return p.error("unexpected text after the expression");
@@ -394,6 +419,22 @@ impl Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deep nesting and very long text are refused with a message, not a
+    /// stack overflow.
+    #[test]
+    fn deep_and_long_formulas_are_refused() {
+        let deep = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
+        assert!(Expr::parse(&deep).unwrap_err().message.contains("longer than"));
+        let nested = format!("{}x{}", "(".repeat(1000), ")".repeat(1000));
+        assert!(Expr::parse(&nested).unwrap_err().message.contains("levels deep"));
+        let signs = format!("{}x", "-".repeat(1000));
+        assert!(Expr::parse(&signs).is_err());
+        let fine = format!("{}x{}", "(".repeat(50), ")".repeat(50));
+        assert_eq!(Expr::parse(&fine).unwrap().eval(2.0), 2.0);
+        let chain = vec!["x"; 1500].join("+");
+        assert_eq!(Expr::parse(&chain).unwrap().eval(1.0), 1500.0);
+    }
 
     fn at(text: &str, x: f64) -> f64 {
         Expr::parse(text).unwrap_or_else(|e| panic!("{text}: {e}")).eval(x)

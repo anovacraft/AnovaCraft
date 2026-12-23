@@ -6,7 +6,7 @@ use stat_data::RowStateManager;
 use super::{
     Element, ElementKind, both_numeric, group_color, group_prefix, included_by_group, percent, split_key_color,
 };
-use crate::density::{contour_segments, density_ellipse, kde_2d, mass_thresholds};
+use crate::density::{density_ellipse, kde_2d, mass_thresholds};
 use crate::frame::Panel;
 use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, Ramp, TextAnchor};
 use crate::palette;
@@ -147,9 +147,11 @@ impl Element for ContourElement {
             let thresholds = mass_thresholds(&grid, &fractions);
             let color = group_color(panel, g, palette::SMOOTH);
             let n = thresholds.len().max(1) as f64;
+            // Lines and fills from the same crossings, so each line lies on
+            // the edge of its region.
+            let z: Vec<Vec<f64>> = grid.z.chunks(grid.xs.len()).map(<[f64]>::to_vec).collect();
+            let field = crate::contour::ContourField::from_grid(&grid.xs, &grid.ys, &z);
             if self.filled {
-                let z: Vec<Vec<f64>> = grid.z.chunks(grid.xs.len()).map(<[f64]>::to_vec).collect();
-                let field = crate::contour::ContourField::from_grid(&grid.xs, &grid.ys, &z);
                 for (&level, &fraction) in thresholds.iter().zip(&fractions) {
                     let bands = field.isobands(&[level]);
                     let Some(inside) = bands.into_iter().nth(1).filter(|b| !b.pieces.is_empty()) else { continue };
@@ -162,7 +164,7 @@ impl Element for ContourElement {
                 }
             }
             for (k, (&level, &fraction)) in thresholds.iter().zip(&fractions).enumerate() {
-                let segments = contour_segments(&grid, level);
+                let segments = crate::density::grid_isoline_segments(&field, level);
                 if segments.is_empty() {
                     continue;
                 }

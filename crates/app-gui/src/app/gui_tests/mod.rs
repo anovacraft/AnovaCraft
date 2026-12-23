@@ -10,14 +10,17 @@
 //! or a software one such as Mesa's lavapipe).
 
 mod accelerated;
+mod agents;
 mod add_several;
 mod agreement;
+mod ask_manual;
 mod annotations;
 mod axis_look;
 mod background;
 mod bayes;
 mod canvas_interaction;
 mod charts;
+mod compact;
 mod crash_safety;
 mod curve_templates;
 mod dashboards;
@@ -26,6 +29,8 @@ mod data_and_scripts;
 mod design_tools;
 mod detection_pk_fatigue;
 mod dialog_kit;
+mod dialog_look;
+mod dialog_windows;
 mod dialogs;
 mod documents;
 mod editing_and_axes;
@@ -33,17 +38,22 @@ mod evaluation;
 mod external;
 mod factorial;
 mod figure_page;
+mod fit_width;
 mod folders;
 mod forecasting;
 mod functional;
+mod gap_features;
 mod gauge;
 mod graph_axes;
 mod images;
 mod latent;
 mod manual;
+mod store_shots;
 mod manuals;
+mod model_explanation;
 mod maps;
 mod menu_layout;
+mod menu_look;
 mod monitoring;
 mod model_comparisons;
 mod mixed_extras;
@@ -52,6 +62,8 @@ mod multiple_testing;
 mod neural;
 mod open_data;
 mod option_additions;
+mod menu_bar;
+mod options_menu;
 mod plot_export;
 mod plot_styles;
 mod plot_annotations;
@@ -71,12 +83,15 @@ mod sequential;
 mod signals;
 mod signal;
 mod image_reports;
+mod sidebar_width;
 mod sizing;
 mod space_filling;
 mod splines;
+mod statistics_files;
 mod stepwise_several;
 mod split_plot;
 mod survival_models;
+mod summary_labels;
 mod sweep;
 mod tabulation;
 mod text;
@@ -85,7 +100,9 @@ mod tour;
 mod treatment_effects;
 mod viewer;
 mod welcome;
+mod window_frame;
 mod windows;
+mod workspace_polish;
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -107,6 +124,24 @@ impl Gui {
             builder = builder.wgpu();
         }
         let mut gui = Self { harness: builder.build_eframe(|cc| StatsApp::new(cc, Vec::new())) };
+        gui.run();
+        gui
+    }
+
+    /// The app as the iPad version starts: the touch layout from the first
+    /// frame, in a window of `size` points.
+    fn touch(size: [f32; 2]) -> Self {
+        let harness = Harness::builder().with_size(size);
+        let harness = if std::env::var_os(SHOTS).is_some() { harness.wgpu() } else { harness };
+        let mut gui = Self {
+            harness: harness.build_eframe(|cc| {
+                // As `apply_window_style` does on iPadOS, after the desktop style.
+                let app = StatsApp::new(cc, Vec::new());
+                theme::apply_touch_style(&cc.egui_ctx);
+                theme::apply_text_scale(&cc.egui_ctx, 1.0);
+                app
+            }),
+        };
         gui.run();
         gui
     }
@@ -160,9 +195,38 @@ impl Gui {
         self.harness.get_by(move |n| n.role() != Role::Label && n.label().as_deref() == Some(label))
     }
 
-    /// Click the control labelled `label`, then let the UI settle.
+    /// Click the control labelled `label`, then let the UI settle. The
+    /// pointer rests on the control for a frame first, as a hand would bring
+    /// it there: a click that teleports the pointer can miss a menu button
+    /// whose menu opens over the place clicked.
     fn click(&mut self, label: &str) {
+        self.widget(label).hover();
+        self.harness.step();
         self.widget(label).simulate_click();
+        self.run();
+    }
+
+    /// Open the settings menu (the ⚙ on its chip) of the graph layer
+    /// `layer`, which must be on.
+    fn layer_settings(&mut self, layer: &str) {
+        self.press(&format!("Settings for {}", layer.to_lowercase()));
+    }
+
+    /// Turn the graph layer `layer` on or off from the layer bar's More…
+    /// menu (the layers without a button of their own).
+    fn more_layer(&mut self, layer: &str) {
+        self.press("More…");
+        let entry = |n: &egui_kittest::kittest::Node<'_>| {
+            n.role() != egui::accesskit::Role::Label && n.label().as_deref() == Some(layer)
+        };
+        self.harness.get_by(entry).click();
+        self.run();
+    }
+
+    /// Rest the pointer on the submenu button labelled `label`, which opens
+    /// its submenu.
+    fn open_submenu(&mut self, label: &str) {
+        self.widget(label).hover();
         self.run();
     }
 
@@ -174,9 +238,17 @@ impl Gui {
     }
 
     /// Choose `path` in the menu bar: the first entry opens a menu, later
-    /// ones are submenus (opened by hovering) and finally the item.
+    /// ones are submenus (opened by hovering) and finally the item. Section
+    /// submenus may be left out (`["Model", "Linear model…"]` goes through
+    /// Model ▸ Linear models ▸): [`Self::full_menu_path`] puts them in.
     fn menu(&mut self, path: &[&str]) {
-        let (item, menus) = path.split_last().expect("a menu path");
+        let mut full = self.full_menu_path(path);
+        // The menu row gathers the analysis menus under Analyze.
+        if ANALYSIS_MENUS.contains(&full[0].as_str()) && self.shows_menu("Analyze") {
+            full.insert(0, "Analyze".to_owned());
+        }
+        let full: Vec<&str> = full.iter().map(String::as_str).collect();
+        let (item, menus) = full.split_last().expect("a menu path");
         for (i, menu) in menus.iter().enumerate() {
             if i == 0 {
                 // The menu bar is drawn first, before any button of the same name.
@@ -188,6 +260,64 @@ impl Gui {
             self.run();
         }
         self.click(item);
+    }
+
+    /// Open the menu bar's menu `name`: an analysis menu through Analyze
+    /// (then hovering its submenu), any other by clicking it.
+    fn open_menu(&mut self, name: &str) {
+        let top = |gui: &Gui, name: &str| {
+            let is_menu = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some(name);
+            gui.harness.get_all_by(is_menu).next().unwrap_or_else(|| panic!("no {name} menu")).simulate_click();
+        };
+        if ANALYSIS_MENUS.contains(&name) && self.shows_menu("Analyze") {
+            top(self, "Analyze");
+            self.run();
+            self.open_submenu(name);
+        } else {
+            top(self, name);
+            self.run();
+        }
+    }
+
+    /// Whether the menu row shows a menu named `name`.
+    fn shows_menu(&self, name: &str) -> bool {
+        self.harness.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(name)).next().is_some()
+    }
+
+    /// `path` with the submenus it leaves out put in, found in the menus as
+    /// read for the system menu bar: each entry after the first is looked
+    /// for among the entries of the one before, then in its submenus. A path
+    /// the read menus do not hold (the menu row's Analyze menu) is kept
+    /// as it is.
+    fn full_menu_path(&mut self, path: &[&str]) -> Vec<String> {
+        use crate::menu_ui::MenuNode;
+        /// The texts of the submenus leading to `text` among `nodes` (an
+        /// entry of the menu itself first), then `text`.
+        fn route(nodes: &[MenuNode], text: &str) -> Option<Vec<String>> {
+            if nodes.iter().any(|n| n.text == text) {
+                return Some(vec![text.to_owned()]);
+            }
+            nodes.iter().find_map(|n| {
+                let mut rest = route(n.children(), text)?;
+                rest.insert(0, n.text.clone());
+                Some(rest)
+            })
+        }
+        let given = || path.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        let ctx = self.harness.ctx.clone();
+        let (tree, _) = self.app_mut().read_menus(&ctx, None, &mut Vec::new());
+        let Some((first, rest)) = path.split_first() else { return given() };
+        let Some(mut node) = tree.iter().find(|n| n.text == *first) else { return given() };
+        let mut full = vec![(*first).to_owned()];
+        for text in rest {
+            let Some(steps) = route(node.children(), text) else { return given() };
+            // Go down through each submenu on the way.
+            for step in &steps {
+                node = node.children().iter().find(|n| n.text == *step).unwrap_or(node);
+            }
+            full.extend(steps);
+        }
+        full
     }
 
     /// The window titled `title`.
@@ -340,7 +470,30 @@ fn temp_dir(test: &str) -> std::path::PathBuf {
 fn starts_on_the_start_page() {
     let mut gui = Gui::start();
     assert!(gui.app().documents.is_empty(), "no empty Untitled table");
-    assert!(gui.shows("Describe"));
+    assert!(gui.shows("Analyze"));
     assert!(gui.shows("New data table"));
     gui.shot("start");
 }
+
+#[test]
+fn analyze_is_greyed_out_until_a_dataset_is_open() {
+    let mut gui = Gui::start();
+    let enabled = |gui: &Gui, name: &str| {
+        // The menu row's button (the start page can repeat a name, as Scripts).
+        let mut nodes = gui.harness.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(name));
+        !nodes.next().unwrap_or_else(|| panic!("no {name} menu")).is_disabled()
+    };
+    for menu in ["Edit", "Data", "Analyze", "Visualize"] {
+        assert!(!enabled(&gui, menu), "{menu} is greyed out with no dataset open");
+    }
+    for menu in ["File", "Design", "Scripts", "Help"] {
+        assert!(enabled(&gui, menu), "{menu} works with no dataset open");
+    }
+    gui.perform(Action::NewTable);
+    assert!(enabled(&gui, "Analyze"), "Analyze opens once a dataset is open");
+}
+
+/// The analysis menus, which the menu row gathers under Analyze (the
+/// system menu bar keeps them as menus of their own).
+const ANALYSIS_MENUS: [&str; 7] =
+    ["Describe", "Compare", "Model", "Multivariate", "Quality", "Reliability", "Series and Signals"];

@@ -122,13 +122,13 @@ impl SvmDialog {
         kit::more_options(ui, |ui| {
             heading(ui, "Settings");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.fix_cost, "Fix the cost C at")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.fix_cost, "Fix the cost C at"))
                     .on_hover_text("Otherwise C is tuned over 0.25, 1, 4, 16 and 64");
                 ui.add_enabled(self.fix_cost, egui::DragValue::new(&mut self.cost).speed(0.1).range(0.001..=1e6));
             });
             ui.add_enabled_ui(self.kernel != KernelChoice::Linear, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.fix_gamma, "Fix γ at")
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.fix_gamma, "Fix γ at"))
                         .on_hover_text("Otherwise γ is tuned over g/16, g/4, g and 4g, with g = 1 / number of inputs");
                     ui.add_enabled(self.fix_gamma, egui::DragValue::new(&mut self.gamma).speed(0.01).range(1e-6..=1e3));
                 });

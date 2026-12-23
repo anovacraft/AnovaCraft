@@ -182,7 +182,7 @@ fn ridgeline_radar_and_lollipops_draw() {
     let gui = canvas("Harbour weather", spec(ridges, &["Temperature (°C)"], &["Time of day"], Some("Time of day")));
     let texts = gui.painted_text();
     for level in ["Night", "Morning", "Afternoon", "Evening"] {
-        assert!(texts.iter().any(|t| t == level), "{level}: {texts:?}");
+        assert!(texts.iter().any(|t| t.trim() == level), "{level}: {texts:?}");
     }
     let radar = GraphForm::Radar(stat_viz::RadarSettings { group_means: true, fill: true });
     let gui = canvas(
@@ -197,20 +197,9 @@ fn ridgeline_radar_and_lollipops_draw() {
         ..spec(GraphForm::Panels, &["Item"], &["Amount"], None)
     };
     let mut gui = canvas("Household budget", bars);
-    // The bar layer's layout list is in its settings menu (the … right of
-    // the Bars toggle).
-    let bars_at = gui.widget("Bars").raw_bounds().expect("the Bars toggle").x0;
-    let dots = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("…");
-    let menu = gui
-        .harness
-        .get_all_by(dots)
-        .filter_map(|n| n.raw_bounds().map(|b| (b.x0, n)))
-        .filter(|(x, _)| *x > bars_at)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .expect("the bars' settings")
-        .1;
-    menu.simulate_click();
-    gui.run();
+    // The bar layer's layout list is in its settings menu (the ⚙ on its
+    // chip).
+    gui.layer_settings("Bars");
     gui.press("Lollipops (stem and dot)");
     let layout = graph_spec(&gui).bars.map(|b| b.layout);
     assert_eq!(layout, Some(stat_viz::BarLayout::Lollipop));

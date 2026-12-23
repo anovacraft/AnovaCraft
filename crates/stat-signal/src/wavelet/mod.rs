@@ -20,7 +20,7 @@
 //! original (`2·len − F + 2` of them for symmetric and zero extension). These
 //! are the conventions of PyWavelets (`dwt`, `idwt`, `wavedec`, `waverec`
 //! with modes `symmetric`, `zero` and `periodization`), against which
-//! `tests/wavelet_reference.rs` checks every wavelet.
+//! `tests/reference.rs` checks every wavelet.
 //!
 //! The orthogonal families are Haar, Daubechies' extremal-phase `dbN`
 //! (N vanishing moments, `F = 2N`), the least-asymmetric symlets `symN` and
@@ -291,14 +291,10 @@ pub fn wavedec(x: &[f64], wavelet: &Wavelet, mode: Extension, level: Option<usiz
     if level == 0 {
         return Err(StatError::InvalidArgument { message: "use at least one decomposition level".into() });
     }
-    if level > maxl.max(1) + 2 {
+    let most = maxl.max(1) + 2;
+    if level > most {
         return Err(StatError::InvalidArgument {
-            message: format!(
-                "{level} levels is too many for {} samples with {} (at most {})",
-                x.len(),
-                wavelet.name,
-                maxl.max(1)
-            ),
+            message: format!("{level} levels is too many for {} samples with {} (at most {most})", x.len(), wavelet.name),
         });
     }
     let mut a = x.to_vec();
@@ -612,6 +608,17 @@ pub fn cwt(x: &[f64], scales: &[f64], wavelet: ContinuousWavelet, dt: f64) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refusal names the limit it enforces.
+    #[test]
+    fn wavedec_states_its_limit() {
+        let x: Vec<f64> = (0..64).map(|i| f64::from(i).sin()).collect();
+        let w = Wavelet::new("haar").unwrap();
+        let most = max_level(64, &w).max(1) + 2;
+        assert!(wavedec(&x, &w, Extension::Symmetric, Some(most)).is_ok());
+        let e = wavedec(&x, &w, Extension::Symmetric, Some(most + 1)).unwrap_err();
+        assert!(e.to_string().contains(&format!("at most {most})")), "{e}");
+    }
 
     #[test]
     fn filters_are_orthonormal_with_vanishing_moments() {

@@ -36,7 +36,7 @@ cross a sentence or comma.
 
 ## Text exploration
 
-Multivariate ▸ Text exploration… gives:
+Multivariate ▸ Text ▸ Text exploration… gives:
 
 - **Summary** — documents, words, distinct terms, and the mean number of
   words per document;
@@ -62,7 +62,8 @@ Multivariate ▸ Text exploration… gives:
 - **Document Map** — the documents on the first two dimensions, coloured
   and shaped by cluster when clusters are asked for, with the leading terms
   marked;
-- **Document Clusters** — k-means clusters of the documents' directions in
+- **Document Clusters** (documents with no kept term are not clustered) —
+  k-means clusters of the documents' directions in
   the semantic dimensions, with each cluster's size and its most typical
   terms.
 
@@ -78,7 +79,7 @@ cluster** add the scores and cluster numbers as new columns.
 
 ## Topic model
 
-Multivariate ▸ Topic model… fits latent Dirichlet allocation: each topic is
+Multivariate ▸ Text ▸ Topic model… fits latent Dirichlet allocation: each topic is
 a probability distribution over terms, and each document a mix of topics.
 Choose the number of **Topics** (default 5). Under **More options** you can
 set the document–topic prior α (default 50 ÷ topics; smaller values let each
@@ -90,7 +91,9 @@ The model is fitted by collapsed Gibbs sampling, so results depend on the
 random seed; the same seed always gives the same report. The report has:
 
 - **Summary** — documents, terms, topics, the priors and the perplexity
-  (lower means the model predicts the words better);
+  (lower means the model predicts the words better), and how many documents
+  have no kept term: those get no topic (their saved topic is empty) and are
+  left out of the bars and the representative documents;
 - **Top Terms by Topic** — each topic's most probable terms with their
   probabilities, and its share of all words. Read the terms to name the
   topic;
@@ -108,7 +111,7 @@ against product.
 
 ## Sentiment scores
 
-Multivariate ▸ Sentiment scores… rates each document from a lexicon of about
+Multivariate ▸ Text ▸ Sentiment scores… rates each document from a lexicon of about
 7,500 English words, each rated from −4 (very negative) to +4
 (very positive) by human raters (the VADER lexicon of Hutto & Gilbert,
 2014, used under its MIT licence). A word's sign is reversed and its

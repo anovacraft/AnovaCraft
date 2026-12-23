@@ -75,6 +75,7 @@
 //! *Technometrics* 22; selection over the percentile spacing as in Chou,
 //! Polansky & Mason 1998, *J. Quality Technology* 30).
 
+use crate::portable::PortableMath;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -123,6 +124,10 @@ pub enum FitFamily {
     SmallestExtremeValue,
     /// Largest extreme value (Gumbel for maxima).
     LargestExtremeValue,
+    /// Folded normal: `|Y|` with `Y ~ N(μ, σ²)`, `μ ≥ 0` (Leone, Nelson &
+    /// Nottingham 1961). Offered for non-normal capability, not among
+    /// [`FitFamily::ALL`].
+    FoldedNormal,
 }
 
 impl FitFamily {
@@ -144,6 +149,26 @@ impl FitFamily {
         Self::LargestExtremeValue,
     ];
 
+    /// The families offered for non-normal process capability:
+    /// [`FitFamily::ALL`] and the folded normal.
+    pub const CAPABILITY: [Self; 15] = [
+        Self::Normal,
+        Self::Lognormal,
+        Self::Lognormal3,
+        Self::Exponential,
+        Self::Exponential2,
+        Self::Weibull,
+        Self::Weibull3,
+        Self::Gamma,
+        Self::Gamma3,
+        Self::Logistic,
+        Self::LogLogistic,
+        Self::LogLogistic3,
+        Self::SmallestExtremeValue,
+        Self::LargestExtremeValue,
+        Self::FoldedNormal,
+    ];
+
     /// Display name.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -162,6 +187,7 @@ impl FitFamily {
             Self::LogLogistic3 => "Log-logistic with threshold",
             Self::SmallestExtremeValue => "Smallest extreme value",
             Self::LargestExtremeValue => "Largest extreme value",
+            Self::FoldedNormal => "Folded normal",
         }
     }
 
@@ -183,6 +209,7 @@ impl FitFamily {
             Self::LogLogistic3 => "log-logistic-threshold",
             Self::SmallestExtremeValue => "smallest-extreme-value",
             Self::LargestExtremeValue => "largest-extreme-value",
+            Self::FoldedNormal => "folded-normal",
         }
     }
 
@@ -190,6 +217,13 @@ impl FitFamily {
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|f| f.key() == key)
+    }
+
+    /// The family with this [`key`](Self::key) among
+    /// [`FitFamily::CAPABILITY`] (the fourteen and the folded normal).
+    #[must_use]
+    pub fn from_capability_key(key: &str) -> Option<Self> {
+        Self::CAPABILITY.into_iter().find(|f| f.key() == key)
     }
 
     /// Number of estimated parameters.
@@ -264,9 +298,16 @@ pub(crate) fn ln_normal_sf(z: f64) -> f64 {
     if q > 1e-300 {
         q.ln()
     } else {
-        // Asymptotic expansion (A&S 26.2.12).
+        // Asymptotic expansion (A&S 26.2.12): 1 − 1/z² + 3/z⁴ − 15/z⁶ + …
+        // Here z > 37, so ten terms leave a truncation error below 10⁻²⁰
+        // (three terms, as before, left 6·10⁻⁹).
         let z2 = z * z;
-        -0.5 * z2 - z.ln() - LN_SQRT_2PI + (1.0 - 1.0 / z2 + 3.0 / (z2 * z2)).ln()
+        let (mut term, mut series) = (1.0, 1.0);
+        for k in 1..10 {
+            term *= -f64::from(2 * k - 1) / z2;
+            series += term;
+        }
+        -0.5 * z2 - z.ln() - LN_SQRT_2PI + series.ln()
     }
 }
 
@@ -419,7 +460,8 @@ impl FittedDistribution {
             FitFamily::Normal
             | FitFamily::Logistic
             | FitFamily::SmallestExtremeValue
-            | FitFamily::LargestExtremeValue => {
+            | FitFamily::LargestExtremeValue
+            | FitFamily::FoldedNormal => {
                 vec![p("Location μ", self.location), p("Scale σ", self.scale)]
             }
             FitFamily::Lognormal | FitFamily::Lognormal3 | FitFamily::LogLogistic | FitFamily::LogLogistic3 => {
@@ -440,6 +482,9 @@ impl FittedDistribution {
     /// `ln F(x)` (`−∞` at or below a threshold).
     #[must_use]
     pub fn ln_cdf(&self, x: f64) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            return folded::ln_cdf(self.location, self.scale, x);
+        }
         match self.family.standard() {
             Some((std, log)) => match self.standard_z(x, log) {
                 Some(z) => std.ln_cdf(z),
@@ -462,6 +507,9 @@ impl FittedDistribution {
     /// `ln(1 − F(x))` (`0` at or below a threshold).
     #[must_use]
     pub fn ln_sf(&self, x: f64) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            return folded::ln_sf(self.location, self.scale, x);
+        }
         match self.family.standard() {
             Some((std, log)) => match self.standard_z(x, log) {
                 Some(z) => std.ln_sf(z),
@@ -494,6 +542,9 @@ impl FittedDistribution {
     /// 0 above; 0 for the lognormal.
     #[must_use]
     pub fn pdf(&self, x: f64) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            return folded::ln_pdf(self.location, self.scale, x).exp();
+        }
         let at_threshold = |shape: f64, value_at_one: f64| {
             if shape < 1.0 {
                 f64::INFINITY
@@ -532,6 +583,9 @@ impl FittedDistribution {
     /// the right-hand limit described at [`Self::pdf`]).
     #[must_use]
     pub fn ln_pdf(&self, x: f64) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            return folded::ln_pdf(self.location, self.scale, x);
+        }
         match self.family.standard() {
             Some((std, log)) => match self.standard_z(x, log) {
                 Some(z) => {
@@ -568,6 +622,9 @@ impl FittedDistribution {
         if !(p > 0.0 && p < 1.0) {
             return f64::NAN;
         }
+        if self.family == FitFamily::FoldedNormal {
+            return folded::quantile(self.location, self.scale, p);
+        }
         match self.family.standard() {
             Some((std, log)) => {
                 let y = self.location + self.scale * std.quantile(p);
@@ -589,6 +646,9 @@ impl FittedDistribution {
         if !(p > 0.0 && p < 1.0) {
             return f64::NAN;
         }
+        if self.family == FitFamily::FoldedNormal {
+            return folded::quantile(self.location, self.scale, p) / self.scale;
+        }
         match self.family.standard() {
             Some((std, _)) => std.quantile(p),
             None if self.is_exponential() => -(-p).ln_1p(),
@@ -603,6 +663,9 @@ impl FittedDistribution {
     /// log family's threshold.
     #[must_use]
     pub fn standardize(&self, x: f64) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            return x / self.scale;
+        }
         match self.family.standard() {
             Some((_, log)) => self.standard_z(x, log).unwrap_or(f64::NAN),
             None => (x - self.threshold) / self.scale,
@@ -626,6 +689,14 @@ impl FittedDistribution {
 
     /// A random draw from the fitted distribution.
     fn sample(&self, rng: &mut Rng) -> f64 {
+        if self.family == FitFamily::FoldedNormal {
+            let mut u = 1.0 - rng.next_f64();
+            if u >= 1.0 {
+                u = 0.5;
+            }
+            let z = Normal::standard().quantile(u).unwrap_or(0.0);
+            return (self.location + self.scale * z).abs();
+        }
         if matches!(self.family, FitFamily::Gamma | FitFamily::Gamma3) {
             return self.threshold + self.scale * gamma_variate(self.shape, rng);
         }
@@ -639,28 +710,67 @@ impl FittedDistribution {
 }
 
 /// Inverse of the regularized lower incomplete gamma function: the `u` with
-/// `P(k, u) = p`. Newton steps on `P`, safeguarded by bisection, from the
-/// Wilson–Hilferty approximation.
+/// `P(k, u) = p`. Newton steps on `P`, safeguarded by a bracket, from the
+/// Wilson–Hilferty approximation, or in the lower tail, where that
+/// approximation turns negative or loses its accuracy, from the leading term
+/// of the series `P(k, u) ≈ uᵏ / Γ(k + 1)`, that is `u = (p·Γ(k + 1))^{1/k}`.
+/// Returns 0 for `p ≤ 0` and ∞ for `p ≥ 1`.
 fn gamma_quantile(k: f64, p: f64) -> f64 {
+    if p.is_nan() || k.is_nan() {
+        return f64::NAN;
+    }
+    if p <= 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return f64::INFINITY;
+    }
     let z = Normal::standard().quantile(p).unwrap_or(0.0);
     let c = 1.0 / (9.0 * k);
-    let mut u = (k * (1.0 - c + z * c.sqrt()).powi(3)).max(1e-300);
+    let wilson_hilferty = k * (1.0 - c + z * c.sqrt()).powi(3);
+    let series = ((p.ln() + ln_gamma(k + 1.0)) / k).exp();
+    // The series start is right to first order while u is small beside k + 1;
+    // Wilson–Hilferty is good in the body and the upper tail.
+    let mut u = if wilson_hilferty.is_finite() && wilson_hilferty > 0.1 * (k + 1.0) {
+        wilson_hilferty
+    } else {
+        series
+    };
     if !u.is_finite() || u <= 0.0 {
         u = k;
     }
+    // Above the median, solve Q(k, u) = 1 − p instead: 1 − p is exact there
+    // and Q keeps the relative precision of a small upper tail, which P,
+    // within an ulp of 1, does not (this was worth two to three digits at
+    // p = 1 − 10⁻¹²).
+    let upper = p > 0.5;
+    let q = 1.0 - p;
     let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
-    for _ in 0..200 {
-        let Ok(f) = regularized_gamma_p(k, u) else { return f64::NAN };
-        let diff = f - p;
+    for _ in 0..400 {
+        let tail =
+            if upper { regularized_gamma_q(k, u).map(|t| q - t) } else { regularized_gamma_p(k, u).map(|f| f - p) };
+        let Ok(diff) = tail else { return f64::NAN };
         if diff > 0.0 {
             hi = u;
         } else {
             lo = u;
         }
         let density = ((k - 1.0) * u.ln() - u - ln_gamma(k)).exp();
-        let mut next = if density > 0.0 { u - diff / density } else { f64::NAN };
+        let mut next =
+            if density > 0.0 && density.is_finite() { u - diff / density } else { f64::NAN };
         if !(next > lo && next < hi) {
-            next = if hi.is_finite() { 0.5 * (lo + hi) } else { 2.0 * u.max(1e-300) };
+            // Outside the bracket: widen it by doubling or halving until both
+            // ends are known, then bisect (geometrically when the ends are far
+            // apart, since quantiles span many orders of magnitude).
+            next = if !hi.is_finite() {
+                2.0 * u
+            } else if lo <= 0.0 {
+                0.5 * u
+            } else if hi > 4.0 * lo {
+                (lo * hi).sqrt()
+            } else {
+                0.5 * (lo + hi)
+            };
         }
         if (next - u).abs() <= 1e-14 * u {
             return next;
@@ -678,7 +788,7 @@ fn gamma_variate(k: f64, rng: &mut Rng) -> f64 {
         // the product is representable.
         let u = 1.0 - rng.next_f64();
         let g = gamma_variate(k + 1.0, rng);
-        return (g.ln() + u.ln() / k).exp();
+        return (g.p_ln() + u.p_ln() / k).p_exp();
     }
     let d = k - 1.0 / 3.0;
     let c = 1.0 / (9.0 * d).sqrt();
@@ -689,7 +799,7 @@ fn gamma_variate(k: f64, rng: &mut Rng) -> f64 {
             continue;
         }
         let u = 1.0 - rng.next_f64();
-        if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() {
+        if u.p_ln() < 0.5 * x * x + d - d * v + d * v.p_ln() {
             return d * v;
         }
     }
@@ -980,6 +1090,7 @@ fn fit_sorted(sorted: &[f64], family: FitFamily) -> Result<FittedDistribution> {
         return Err(invalid(format!("the {} distribution needs every value to be positive", family.label())));
     }
     match family {
+        FitFamily::FoldedNormal => folded::fit(sorted),
         FitFamily::Exponential2 => {
             let n = sorted.len() as f64;
             let x1 = sorted[0];
@@ -1006,6 +1117,8 @@ fn fit_sorted(sorted: &[f64], family: FitFamily) -> Result<FittedDistribution> {
         f => fit_fixed_threshold(f, sorted, 0.0, None),
     }
 }
+
+mod folded;
 
 // ----------------------------------------------------------------------------
 // Goodness of fit
@@ -1054,7 +1167,9 @@ pub struct AndersonDarling {
 pub struct ThresholdTest {
     /// `2(ℓ₃ − ℓ₂)`.
     pub statistic: f64,
-    /// Upper χ²₁ tail.
+    /// Upper χ²₁ tail; for the two-parameter exponential, whose threshold
+    /// estimate is the sample minimum, the exact F(2, 2n − 2) tail of
+    /// `(n − 1)x₍₁₎/(x̄ − x₍₁₎)` (the statistic is asymptotically χ²₂).
     pub p_value: f64,
 }
 
@@ -1169,11 +1284,15 @@ fn goodness_of_fit(sorted: &[f64], fit: &FittedDistribution, opts: &IdentifyOpti
     let a2 = anderson_darling_statistic(sorted, fit);
     let m = n.min(MAX_SIMULATED_N);
     let pivotal = !fit.family.has_threshold() || fit.family == FitFamily::Exponential2;
-    let pivotal = pivotal && !matches!(fit.family, FitFamily::Gamma);
+    let pivotal = pivotal && !matches!(fit.family, FitFamily::Gamma | FitFamily::FoldedNormal);
     let null: Arc<Vec<f64>> = if pivotal {
         pivotal_null(fit.family, m, opts.replicates, opts.seed)
     } else {
-        let reps = if fit.family == FitFamily::Gamma { opts.gamma_replicates } else { opts.threshold_replicates };
+        let reps = if matches!(fit.family, FitFamily::Gamma | FitFamily::FoldedNormal) {
+            opts.gamma_replicates
+        } else {
+            opts.threshold_replicates
+        };
         Arc::new(simulate(fit, m, reps, opts.seed))
     };
     if null.is_empty() {
@@ -1216,7 +1335,15 @@ pub fn identify_distribution(
                     let threshold_test = f.without_threshold().and_then(|base| {
                         let base_ll = fits.get(&base)?.as_ref().ok()?.log_likelihood;
                         let statistic = (2.0 * (fit.log_likelihood - base_ll)).max(0.0);
-                        let p_value = ChiSquared::new(1.0).ok()?.sf(statistic).ok()?;
+                        let p_value = if f == FitFamily::Exponential2 {
+                            // Non-regular: the threshold's estimate is the minimum, and
+                            // (n − 1)x₍₁₎/(x̄ − x₍₁₎) ~ F(2, 2n − 2) exactly, i.e.
+                            // p = (1 − x₍₁₎/x̄)^(n−1) = exp(−(n − 1)·stat/(2n)).
+                            let n = sorted.len() as f64;
+                            (-(n - 1.0) * statistic / (2.0 * n)).exp()
+                        } else {
+                            ChiSquared::new(1.0).ok()?.sf(statistic).ok()?
+                        };
                         Some(ThresholdTest { statistic, p_value })
                     });
                     FamilyFit { fit: fit.clone(), anderson_darling: ad, threshold_test }

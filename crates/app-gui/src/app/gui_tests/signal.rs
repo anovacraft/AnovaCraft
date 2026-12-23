@@ -104,6 +104,7 @@ fn filter_dialog_designs_an_elliptic_filter_and_saves_the_output() {
     let active = gui.app().active;
     let before = gui.app().documents[active].table.n_cols();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save filtered signal");
     let table = &gui.app().documents[active].table;
     assert_eq!(table.n_cols(), before + 1);
@@ -133,6 +134,7 @@ fn correlation_dialog_needs_a_second_signal_and_traces_the_envelope() {
     }
     let active = gui.app().active;
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save envelope");
     assert!(gui.app().documents[active].table.find("Envelope of Accelerometer").is_some());
 }

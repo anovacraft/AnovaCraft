@@ -96,7 +96,7 @@ Wagenmakers 2013).
 |---|---|---|
 | One-sample, paired and two-sample t | Cauchy on the standardized effect δ with scale r (JZS; Rouder et al. 2009); r = √2⁄2 is "medium" | hypothesized mean (one sample), alternative (two-sided, δ > 0, δ < 0) |
 | Correlation | stretched beta on ρ with width κ (Ly, Verhagen & Wagenmakers 2016); κ = 1 is uniform | alternative (two-sided, ρ > 0, ρ < 0) |
-| Contingency table | Dirichlet with concentration a on the cell probabilities (Gunel & Dickey 1974) | how the table was collected: nothing fixed (Poisson), grand total fixed, row totals fixed, column totals fixed |
+| Contingency table | Dirichlet with concentration a on the cell probabilities (Gunel & Dickey 1974); a must be above 1 − 1/(number of levels) of each margin that was not fixed (0.5 for a 2 × 2 table), where the matching margin priors exist | how the table was collected: nothing fixed (Poisson), grand total fixed, row totals fixed, column totals fixed |
 
 The t tests also give the posterior of δ (median and credible interval). The
 **Robustness** plot shows BF₁₀ across a range of prior scales with the chosen

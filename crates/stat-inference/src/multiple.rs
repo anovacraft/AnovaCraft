@@ -211,16 +211,7 @@ fn pairs(k: usize) -> impl Iterator<Item = (usize, usize)> {
 /// Holm's step-down adjustment of `p` (order preserved).
 #[must_use]
 pub fn holm_adjust(p: &[f64]) -> Vec<f64> {
-    let m = p.len();
-    let mut order: Vec<usize> = (0..m).collect();
-    order.sort_by(|&a, &b| p[a].total_cmp(&p[b]));
-    let mut out = vec![0.0; m];
-    let mut running: f64 = 0.0;
-    for (rank, &i) in order.iter().enumerate() {
-        running = running.max(((m - rank) as f64 * p[i]).min(1.0));
-        out[i] = running;
-    }
-    out
+    stat_core::multiplicity::holm(p)
 }
 
 fn pooled_mse<G: AsRef<[f64]>>(groups: &[G]) -> Result<(f64, f64)> {
@@ -229,15 +220,7 @@ fn pooled_mse<G: AsRef<[f64]>>(groups: &[G]) -> Result<(f64, f64)> {
     if df < 1.0 {
         return Err(invalid("no error degrees of freedom: every group has a single value"));
     }
-    let ss: f64 = groups
-        .iter()
-        .map(|g| {
-            let g = g.as_ref();
-            let (m, _) = mean_var(g);
-            g.iter().map(|v| (v - m).powi(2)).sum::<f64>()
-        })
-        .sum();
-    let mse = ss / df;
+    let mse = crate::common::within_mean_square(groups, df);
     if mse == 0.0 {
         return Err(invalid("the groups have no within-group variation"));
     }
@@ -257,11 +240,12 @@ pub fn tukey_kramer<G: AsRef<[f64]> + Sync>(groups: &[G], level: f64) -> Result<
     let crit = dist.quantile(level)? / std::f64::consts::SQRT_2;
     // Each p-value is a double integral; with hundreds of groups (tens of
     // thousands of pairs) they run in parallel.
+    let means: Vec<f64> = groups.iter().map(|g| mean_var(g.as_ref()).0).collect();
     let all: Vec<(usize, usize)> = pairs(k).collect();
     all.into_par_iter()
         .map(|(i, j)| {
             let (a, b) = (groups[i].as_ref(), groups[j].as_ref());
-            let diff = mean_var(a).0 - mean_var(b).0;
+            let diff = means[i] - means[j];
             let se = (mse * (1.0 / a.len() as f64 + 1.0 / b.len() as f64)).sqrt();
             let q = std::f64::consts::SQRT_2 * diff.abs() / se;
             Ok(PairwiseComparison {
@@ -283,14 +267,18 @@ pub fn tukey_kramer<G: AsRef<[f64]> + Sync>(groups: &[G], level: f64) -> Result<
 /// # Errors
 /// Fewer than two groups, a group with fewer than two values, or zero variance
 /// in both groups of a pair.
-pub fn games_howell<G: AsRef<[f64]>>(groups: &[G], level: f64) -> Result<Vec<PairwiseComparison>> {
+pub fn games_howell<G: AsRef<[f64]> + Sync>(groups: &[G], level: f64) -> Result<Vec<PairwiseComparison>> {
     check_groups(groups, 2)?;
     check_level(level)?;
     let k = groups.len();
-    pairs(k)
+    let moments: Vec<(f64, f64)> = groups.iter().map(|g| mean_var(g.as_ref())).collect();
+    // Each pair has its own df, so its own studentized-range quantile (a
+    // root find over a double integral): the pairs run in parallel.
+    let all: Vec<(usize, usize)> = pairs(k).collect();
+    all.into_par_iter()
         .map(|(i, j)| {
             let (a, b) = (groups[i].as_ref(), groups[j].as_ref());
-            let ((m1, v1), (m2, v2)) = (mean_var(a), mean_var(b));
+            let ((m1, v1), (m2, v2)) = (moments[i], moments[j]);
             let (q1, q2) = (v1 / a.len() as f64, v2 / b.len() as f64);
             if q1 + q2 == 0.0 {
                 return Err(invalid("two groups have no variation"));
@@ -321,36 +309,7 @@ pub fn games_howell<G: AsRef<[f64]>>(groups: &[G], level: f64) -> Result<Vec<Pai
 /// # Errors
 /// As [`tukey_kramer`].
 pub fn holm_t<G: AsRef<[f64]>>(groups: &[G], level: f64) -> Result<Vec<PairwiseComparison>> {
-    check_groups(groups, 1)?;
-    check_level(level)?;
-    let (mse, df) = pooled_mse(groups)?;
-    let k = groups.len();
-    let m = (k * (k - 1) / 2) as f64;
-    let t = StudentsT::new(df)?;
-    let crit = t.quantile(1.0 - (1.0 - level) / (2.0 * m))?;
-    let mut out: Vec<PairwiseComparison> = pairs(k)
-        .map(|(i, j)| {
-            let (a, b) = (groups[i].as_ref(), groups[j].as_ref());
-            let diff = mean_var(a).0 - mean_var(b).0;
-            let se = (mse * (1.0 / a.len() as f64 + 1.0 / b.len() as f64)).sqrt();
-            let stat = diff / se;
-            Ok(PairwiseComparison {
-                first: i,
-                second: j,
-                difference: diff,
-                std_error: se,
-                statistic: stat,
-                df,
-                p_value: t.two_sided_p_value(stat)?,
-                confidence_interval: (diff - crit * se, diff + crit * se),
-            })
-        })
-        .collect::<Result<_>>()?;
-    let adjusted = holm_adjust(&out.iter().map(|c| c.p_value).collect::<Vec<_>>());
-    for (c, p) in out.iter_mut().zip(adjusted) {
-        c.p_value = p;
-    }
-    Ok(out)
+    pooled_t(groups, level, PooledAdjust::Holm)
 }
 
 /// Dunn's rank-based comparisons with Holm-adjusted p-values.
@@ -437,6 +396,8 @@ fn sidak_alpha(level: f64, m: f64) -> f64 {
 enum PooledAdjust {
     None,
     Bonferroni,
+    /// Holm's step-down p-values with Bonferroni intervals.
+    Holm,
     Sidak,
     HolmSidak,
 }
@@ -452,14 +413,15 @@ fn pooled_t<G: AsRef<[f64]>>(groups: &[G], level: f64, adjust: PooledAdjust) -> 
     let alpha = 1.0 - level;
     let per_pair = match adjust {
         PooledAdjust::None => alpha,
-        PooledAdjust::Bonferroni => alpha / m,
+        PooledAdjust::Bonferroni | PooledAdjust::Holm => alpha / m,
         PooledAdjust::Sidak | PooledAdjust::HolmSidak => sidak_alpha(level, m),
     };
     let crit = t.quantile(1.0 - per_pair / 2.0)?;
+    let means: Vec<f64> = groups.iter().map(|g| mean_var(g.as_ref()).0).collect();
     let mut out: Vec<PairwiseComparison> = pairs(k)
         .map(|(i, j)| {
             let (a, b) = (groups[i].as_ref(), groups[j].as_ref());
-            let diff = mean_var(a).0 - mean_var(b).0;
+            let diff = means[i] - means[j];
             let se = (mse * (1.0 / a.len() as f64 + 1.0 / b.len() as f64)).sqrt();
             let stat = diff / se;
             Ok(PairwiseComparison {
@@ -477,6 +439,12 @@ fn pooled_t<G: AsRef<[f64]>>(groups: &[G], level: f64, adjust: PooledAdjust) -> 
     match adjust {
         PooledAdjust::None => {}
         PooledAdjust::Bonferroni => out.iter_mut().for_each(|c| c.p_value = (m * c.p_value).min(1.0)),
+        PooledAdjust::Holm => {
+            let adjusted = holm_adjust(&out.iter().map(|c| c.p_value).collect::<Vec<_>>());
+            for (c, p) in out.iter_mut().zip(adjusted) {
+                c.p_value = p;
+            }
+        }
         PooledAdjust::Sidak => out.iter_mut().for_each(|c| c.p_value = sidak(c.p_value, m)),
         PooledAdjust::HolmSidak => {
             let mut order: Vec<usize> = (0..out.len()).collect();
@@ -530,10 +498,28 @@ fn newman_keuls<G: AsRef<[f64]>>(groups: &[G]) -> Result<Vec<PairwiseComparison>
             confidence_interval: (f64::NAN, f64::NAN),
         });
     }
-    let raw: Vec<f64> = out.iter().map(|c| c.p_value).collect();
+    // Step-down: each pair takes the largest p of every span containing it.
+    // Spans are visited widest first, so the two spans one step wider
+    // already hold the maxima over everything containing them.
+    let mut best = vec![0.0_f64; k * k];
+    for (c, &(lo, hi)) in out.iter().zip(&spans) {
+        best[lo * k + hi] = c.p_value;
+    }
+    for width in (1..k).rev() {
+        for lo in 0..k - width {
+            let hi = lo + width;
+            let mut p = best[lo * k + hi];
+            if lo > 0 {
+                p = p.max(best[(lo - 1) * k + hi]);
+            }
+            if hi + 1 < k {
+                p = p.max(best[lo * k + hi + 1]);
+            }
+            best[lo * k + hi] = p;
+        }
+    }
     for (c, &(lo, hi)) in out.iter_mut().zip(&spans) {
-        c.p_value =
-            spans.iter().zip(&raw).filter(|((l, h), _)| *l <= lo && *h >= hi).map(|(_, &p)| p).fold(0.0_f64, f64::max);
+        c.p_value = best[lo * k + hi];
     }
     Ok(out)
 }
@@ -544,10 +530,11 @@ fn welch_pairs<G: AsRef<[f64]>>(groups: &[G], level: f64, smm: bool) -> Result<V
     check_level(level)?;
     let k = groups.len();
     let m = k * (k - 1) / 2;
+    let moments: Vec<(f64, f64)> = groups.iter().map(|g| mean_var(g.as_ref())).collect();
     pairs(k)
         .map(|(i, j)| {
             let (a, b) = (groups[i].as_ref(), groups[j].as_ref());
-            let ((m1, v1), (m2, v2)) = (mean_var(a), mean_var(b));
+            let ((m1, v1), (m2, v2)) = (moments[i], moments[j]);
             let (q1, q2) = (v1 / a.len() as f64, v2 / b.len() as f64);
             if q1 + q2 == 0.0 {
                 return Err(invalid("two groups have no variation"));
@@ -853,6 +840,33 @@ mod tests {
         let s = compare_all_pairs(&four(), ComparisonMethod::HolmSidak, 0.95).unwrap();
         close(s[0].confidence_interval.0, -8.255_089_188_724_654, 1e-10);
         close(s[0].confidence_interval.1, -1.371_577_477_942_019, 1e-10);
+    }
+
+    /// The step-down maxima propagated by span width equal the maximum
+    /// over every containing pair taken directly, here for 14 groups.
+    #[test]
+    fn newman_keuls_propagation_matches_the_direct_maximum() {
+        let mut rng = stat_core::rng::Rng::new(5);
+        let groups: Vec<Vec<f64>> =
+            (0..14).map(|g| (0..3 + g % 4).map(|_| 0.15 * g as f64 + rng.normal()).collect()).collect();
+        let nk = compare_all_pairs(&groups, ComparisonMethod::NewmanKeuls, 0.95).unwrap();
+        let means: Vec<f64> = groups.iter().map(|g| mean_var(g).0).collect();
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by(|&a, &b| means[a].total_cmp(&means[b]));
+        let mut rank = vec![0; groups.len()];
+        for (r, &g) in order.iter().enumerate() {
+            rank[g] = r;
+        }
+        let span = |c: &PairwiseComparison| (rank[c.first].min(rank[c.second]), rank[c.first].max(rank[c.second]));
+        // Raw p of each span, recomputed from the statistic.
+        let (_, df) = pooled_mse(&groups).unwrap();
+        let raw: Vec<f64> =
+            nk.iter().map(|c| { let (lo, hi) = span(c); StudentizedRange::new(hi - lo + 1, df).unwrap().sf(c.statistic).unwrap() }).collect();
+        for c in &nk {
+            let (lo, hi) = span(c);
+            let direct = nk.iter().zip(&raw).filter(|(d, _)| { let (l, h) = span(d); l <= lo && h >= hi }).map(|(_, &p)| p).fold(0.0_f64, f64::max);
+            assert_eq!(c.p_value, direct);
+        }
     }
 
     #[test]

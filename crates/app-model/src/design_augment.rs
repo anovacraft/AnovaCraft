@@ -18,7 +18,7 @@
 use crate::declared_design::DeclaredFactor;
 use crate::project::invalid;
 use stat_core::Result;
-use stat_data::{CellValue, Column, DataTable, MeasurementLevel, table_ops::natural_order};
+use stat_data::{CellValue, Column, DataTable, MeasurementLevel, RowStateManager, table_ops::natural_order};
 use stat_doe::{
     Augmented, ChangeLevel, Factor, ModelFormula, OptimalOptions, PointType, Region, Rng, SplitPlotAugmentOptions,
     add_axial_runs, add_center_runs, augment_optimal, augment_split_plot, fold_over,
@@ -109,6 +109,10 @@ pub struct AugmentOutcome {
     pub block_column: String,
     /// Notes for the preview and the user.
     pub notes: Vec<String>,
+    /// Rows of the original table that were excluded: they are copied to
+    /// the new table (at the same positions) but took no part in the
+    /// design, and should stay excluded there.
+    pub excluded: Vec<usize>,
 }
 
 /// How one factor column is coded.
@@ -130,7 +134,10 @@ enum Coding {
 /// a categorical factor, and any error of the method (a fold-over of a
 /// design that is not two-level, an invalid model or constraint, too few
 /// runs for the model…).
-pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<AugmentOutcome> {
+///
+/// Excluded rows of `states` take no part: not in the factor ranges, the
+/// levels of a categorical factor, the existing runs or the whole plots.
+pub fn augment_table(table: &DataTable, states: &RowStateManager, request: &AugmentRequest) -> Result<AugmentOutcome> {
     if request.factors.is_empty() {
         return Err(invalid("choose at least one factor column"));
     }
@@ -161,8 +168,9 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
             Some(v) => {
                 let (lo, hi) = v
                     .iter()
-                    .filter(|x| x.is_finite())
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+                    .enumerate()
+                    .filter(|(r, x)| x.is_finite() && !states.is_excluded(*r))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (_, &x)| (a.min(x), b.max(x)));
                 let (low, high) = (f.low.unwrap_or(lo), f.high.unwrap_or(hi));
                 if !(low.is_finite() && high.is_finite()) || low == high {
                     return Err(invalid(format!("{} needs different low and high settings (it may not vary)", c.name)));
@@ -172,7 +180,12 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
             }
             None => {
                 let text: Vec<String> = (0..n).map(|r| c.cell_text(r)).collect();
-                let mut distinct: Vec<&String> = text.iter().filter(|t| !t.is_empty()).collect();
+                let mut distinct: Vec<&String> = text
+                    .iter()
+                    .enumerate()
+                    .filter(|(r, t)| !t.is_empty() && !states.is_excluded(*r))
+                    .map(|(_, t)| t)
+                    .collect();
                 distinct.sort_by(|a, b| natural_order(a, b));
                 distinct.dedup();
                 if distinct.len() != 2 {
@@ -186,12 +199,12 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
                 coded_columns.push(
                     text.iter()
                         .map(|t| {
-                            if t.is_empty() {
-                                f64::NAN
-                            } else if *t == lo {
+                            if *t == lo {
                                 -1.0
-                            } else {
+                            } else if *t == hi {
                                 1.0
+                            } else {
+                                f64::NAN
                             }
                         })
                         .collect(),
@@ -213,7 +226,9 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
         }
         None => None,
     };
+    let excluded: Vec<usize> = (0..n).filter(|&r| states.is_excluded(r)).collect();
     let rows: Vec<usize> = (0..n)
+        .filter(|&r| !states.is_excluded(r))
         .filter(|&r| coded_columns.iter().all(|v| v[r].is_finite()))
         .filter(|&r| plot_labels.as_ref().is_none_or(|l| !l[r].is_empty()))
         .collect();
@@ -352,8 +367,12 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
                 break;
             }
         }
-        let numbers: Vec<f64> =
-            column.as_numeric().map(|v| v.iter().copied().filter(|x| x.is_finite()).collect()).unwrap_or_default();
+        // Numbers already used as labels, also in a text column ("2", "3"),
+        // so that a new whole plot never takes an existing plot's label.
+        let numbers: Vec<f64> = match column.as_numeric() {
+            Some(v) => v.iter().copied().filter(|x| x.is_finite()).collect(),
+            None => (0..n).filter_map(|r| column.cell_text(r).trim().parse::<f64>().ok()).filter(|x| x.is_finite()).collect(),
+        };
         let top = numbers.iter().copied().fold(*w0 as f64, f64::max);
         let id = top + seen.len() as f64;
         Some(if column.as_numeric().is_some() { CellValue::Number(id) } else { CellValue::Text(format!("{id}")) })
@@ -397,10 +416,13 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
     let table_out = DataTable::new(format!("{} (augmented)", table.name()), columns)?;
     let mut notes = vec![format!("{}: {} runs → {} runs.", design.description, rows.len(), rows.len() + added)];
     notes.extend(design.notes.iter().cloned());
-    if rows.len() < n {
+    if !excluded.is_empty() {
+        notes.push(format!("{} excluded row(s) were not part of the design.", excluded.len()));
+    }
+    if rows.len() + excluded.len() < n {
         notes.push(format!(
             "{} row(s) without every factor setting{} were not part of the design.",
-            n - rows.len(),
+            n - rows.len() - excluded.len(),
             if plot_column.is_some() { " or a whole plot" } else { "" }
         ));
     }
@@ -410,7 +432,7 @@ pub fn augment_table(table: &DataTable, request: &AugmentRequest) -> Result<Augm
         notes.push(format!("Responses to measure in the new runs: {}.", list.join(", ")));
     }
     notes.push(format!("{block_column} is 1 for the original runs and 2 for the added runs."));
-    Ok(AugmentOutcome { table: table_out, design, added, block_column, notes })
+    Ok(AugmentOutcome { table: table_out, design, added, block_column, notes, excluded })
 }
 
 /// A whole-plot augmentation from script settings (JSON): `factors` (column
@@ -547,7 +569,7 @@ mod tests {
             },
             randomize: Some(3),
         };
-        let out = augment_table(&t, &request).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &request).unwrap();
         assert_eq!(out.added, 6);
         assert_eq!(out.table.n_rows(), 18);
         assert!(out.notes.iter().any(|n| n == "Hard to change (constant within every existing whole plot): Oven."));
@@ -573,7 +595,76 @@ mod tests {
             starts: 5,
             seed: 1,
         };
-        assert!(augment_table(&t, &bad).is_err(), "every factor is constant within one-run plots");
+        assert!(augment_table(&t, &RowStateManager::new(t.n_rows()), &bad).is_err(), "every factor is constant within one-run plots");
+    }
+
+    /// New whole plots in a text column skip labels already used, which
+    /// need not start at 1 (fix-plan D27, 554).
+    #[test]
+    fn new_whole_plots_after_text_labels() {
+        let json = stat_data::parse_json(
+            r#"{"factors": [{"name": "Oven", "low": 150, "high": 190, "changes": "hard"},
+                            {"name": "Time", "low": 10, "high": 30}],
+                "runs": 8, "whole_plots": 4, "starts": 5}"#,
+        )
+        .unwrap();
+        let (project, _) =
+            crate::doe::design_project(&crate::doe::split_plot_request_from_json(&json).unwrap()).unwrap();
+        let t = project.table;
+        let wp = t.find("Whole Plot").unwrap();
+        // Labels "2" … "5" as text: counting the plots would start the new
+        // ones at "5", joining an existing plot.
+        let columns: Vec<Column> = (0..t.n_cols())
+            .map(|c| {
+                let col = t.column(c).unwrap();
+                if c == wp {
+                    let labels = col.as_numeric().unwrap().iter().map(|v| format!("{}", v + 1.0)).collect();
+                    Column::text(col.name.clone(), labels)
+                } else {
+                    col.clone()
+                }
+            })
+            .collect();
+        let t = DataTable::new("Split", columns).unwrap();
+        let request = AugmentRequest {
+            factors: ["Oven", "Time"]
+                .iter()
+                .map(|n| DeclaredFactor { column: t.find(n).unwrap(), low: None, high: None })
+                .collect(),
+            responses: vec![t.find("Y").unwrap()],
+            method: AugmentMethod::WholePlots {
+                whole_plot: wp,
+                formula: "interactions".into(),
+                count: 2,
+                runs: 2,
+                ratio: 1.0,
+                starts: 5,
+                seed: 1,
+            },
+            randomize: None,
+        };
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &request).unwrap();
+        let plots: Vec<String> = (8..12).map(|r| out.table.column(wp).unwrap().cell_text(r)).collect();
+        assert_eq!(plots, ["6", "6", "7", "7"]);
+    }
+
+    /// Excluded runs take no part in the design and are listed so the new
+    /// table keeps them excluded (fix-plan D27, 240).
+    #[test]
+    fn excluded_runs_take_no_part() {
+        let t = half_fraction();
+        let req = AugmentRequest {
+            factors: factors(),
+            responses: vec![5],
+            method: AugmentMethod::FoldOver { factor: None },
+            randomize: None,
+        };
+        let mut states = RowStateManager::new(t.n_rows());
+        states.set_excluded([0], true);
+        let out = augment_table(&t, &states, &req).unwrap();
+        assert_eq!((out.added, out.excluded.clone()), (3, vec![0]));
+        assert!(out.notes.iter().any(|n| n == "1 excluded row(s) were not part of the design."), "{:?}", out.notes);
+        assert_eq!(out.table.n_rows(), 7, "the excluded run is kept in the new table");
     }
 
     #[test]
@@ -585,7 +676,7 @@ mod tests {
             method: AugmentMethod::FoldOver { factor: None },
             randomize: None,
         };
-        let out = augment_table(&t, &req).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
         assert_eq!(out.added, 4);
         let a = &out.table;
         assert_eq!(a.name(), "Screening (augmented)");
@@ -606,7 +697,7 @@ mod tests {
         assert!(out.notes.iter().any(|n| n == "Responses to measure in the new runs: Yield."));
         // The original table is untouched; a taken name gets a number.
         assert_eq!(t.n_rows(), 4);
-        let again = augment_table(&out.table, &req).unwrap();
+        let again = augment_table(&out.table, &RowStateManager::new(out.table.n_rows()), &req).unwrap();
         assert_eq!(again.block_column, "Block 1");
     }
 
@@ -625,7 +716,7 @@ mod tests {
             },
             randomize: Some(7),
         };
-        let out = augment_table(&t, &req).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
         let a = &out.table;
         let mut combos: Vec<String> = (0..8)
             .map(|r| {
@@ -653,7 +744,7 @@ mod tests {
             factors: factors()[..2].to_vec(),
             ..req
         };
-        let out = augment_table(&t, &req).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
         for r in 4..7 {
             let (temp, time) = (
                 out.table.column(1).unwrap().as_numeric().unwrap()[r],
@@ -677,17 +768,17 @@ mod tests {
             method: AugmentMethod::Axial { alpha: 1.0, centers: 2 },
             randomize: None,
         };
-        let out = augment_table(&t, &req).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
         assert_eq!(out.added, 6);
         let temp = out.table.column(1).unwrap().as_numeric().unwrap();
         assert_eq!(temp[4..], [140.0, 200.0, 170.0, 170.0, 170.0, 170.0]);
         assert_eq!(added_type_labels(&out.design), ["Axial", "Axial", "Axial", "Axial", "Center", "Center"]);
         let req = AugmentRequest { method: AugmentMethod::CenterRuns { count: 3 }, ..req };
-        let out = augment_table(&t, &req).unwrap();
+        let out = augment_table(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
         assert_eq!(out.table.column(2).unwrap().as_numeric().unwrap()[4..], [20.0, 20.0, 20.0]);
         // Errors.
         let bad = |method: AugmentMethod, factors: Vec<DeclaredFactor>| {
-            augment_table(&t, &AugmentRequest { factors, responses: vec![], method, randomize: None })
+            augment_table(&t, &RowStateManager::new(t.n_rows()), &AugmentRequest { factors, responses: vec![], method, randomize: None })
                 .unwrap_err()
                 .to_string()
         };
@@ -703,8 +794,7 @@ mod tests {
             bad(AugmentMethod::FoldOver { factor: None }, vec![DeclaredFactor { column: 4, low: None, high: None }]);
         assert!(err.contains("1 levels"), "{err}");
         assert!(
-            augment_table(
-                &t,
+            augment_table(&t, &RowStateManager::new(t.n_rows()),
                 &AugmentRequest {
                     factors: numeric,
                     responses: vec![3],

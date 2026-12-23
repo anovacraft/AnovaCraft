@@ -7,11 +7,12 @@
 //! options menu a "Reset all plot views" item, and double-clicking a plot also
 //! re-fits it to its data.
 
-use crate::dialog_kit::ComboExt as _;
+use crate::menus::ContextMenuExt as _;
+use crate::dialog_kit::{ComboExt as _, Switch, switch};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use app_model::report::{SIGNIFICANCE_LEVEL, is_p_value_heading, is_significant};
+use app_model::report::{significance_columns, significance_key, significance_stars};
 use app_model::report_figure::FigureLayout;
 
 use app_model::brushing::{
@@ -78,6 +79,10 @@ use stat_viz::export::VectorFormat;
 /// Pixel radius within which a click selects the nearest point.
 const CLICK_RADIUS: f32 = 8.0;
 
+/// Radius of the points of report scatter plots drawn one by one (the
+/// selection ring and the rim on bands are a little larger).
+const POINT_RADIUS: f32 = 5.0;
+
 /// What a new report should analyse (with default display options).
 #[derive(Debug, Clone)]
 pub enum ReportRequest {
@@ -97,6 +102,9 @@ pub enum ReportRequest {
     Cluster(ClusterRequest),
     /// Generalized linear model.
     Glm(GlmRequest),
+    /// Further regression models: negative binomial, zero-inflated and
+    /// hurdle counts, beta, Tweedie, Firth logistic, quantile and robust.
+    RegressionModel(app_model::RegressionModelRequest),
     /// Linear or generalized linear mixed model.
     Mixed(Box<MixedRequest>),
     /// Penalized regression.
@@ -212,6 +220,91 @@ pub enum ReportRequest {
 
 /// `new` with the display options of `old` when both are reports of the
 /// same kind (an edited analysis keeps what its report showed).
+/// Dialog outputs that are one analysis of one kind, and the report kind
+/// each becomes: `$m!(type => variant, …)`.
+macro_rules! typed_outputs {
+    ($m:ident) => {
+        $m!(
+            ControlChartRequest => ControlChart,
+            GaugeStudyRequest => Gauge,
+            DistributionRequest => Distribution,
+            BivariateRequest => Bivariate,
+            TreeRequest => DecisionTree,
+            ForestRequest => RandomForest,
+            BoostRequest => BoostedTrees,
+            PlsRequest => PartialLeastSquares,
+            SvmRequest => SupportVectorMachine,
+            MarsRequest => Mars,
+            NeuralRequest => NeuralNetwork,
+            app_model::GaussianProcessRequest => GaussianProcess,
+            ModelSearchRequest => ModelSearch,
+            app_model::FunctionalRequest => FunctionalData,
+            ModelComparisonRequest => ModelComparison,
+            app_model::FactorRequest => FactorAnalysis,
+            app_model::DiscriminantRequest => DiscriminantAnalysis,
+            SurvivalRequest => Survival,
+            TimeWeightedRequest => TimeWeighted,
+            CapabilityRequest => Capability,
+            AttributeChartRequest => Attribute,
+            CauseEffectRequest => CauseEffect,
+            MultiVariRequest => MultiVari,
+            MultivariateChartRequest => MultivariateChart,
+            AnomRequest => Anom,
+            NonlinearRequest => Nonlinear,
+            DistributionFitRequest => DistributionFit,
+            MixtureRequest => Mixture,
+        )
+    };
+}
+
+impl ReportRequest {
+    /// Whether a dialog whose output has type `output` describes one
+    /// analysis, so it can show the script call its settings make.
+    pub fn is_dialog_output(output: std::any::TypeId) -> bool {
+        use std::any::TypeId;
+        macro_rules! any_of {
+            ($($ty:ty => $variant:ident),* $(,)?) => {
+                [$(TypeId::of::<$ty>()),*].contains(&output)
+            };
+        }
+        [
+            TypeId::of::<Self>(),
+            TypeId::of::<Box<Self>>(),
+            TypeId::of::<crate::compare_ui::CompareOutput>(),
+            TypeId::of::<MixedRequest>(),
+        ]
+        .contains(&output)
+            || typed_outputs!(any_of)
+    }
+
+    /// The report a dialog's output describes, when it describes one
+    /// analysis (for the dialog's script preview): a request, a boxed one,
+    /// or a typed request of one kind of analysis.
+    pub fn from_dialog_output(output: &dyn std::any::Any) -> Option<Self> {
+        if let Some(r) = output.downcast_ref::<Self>() {
+            return Some(r.clone());
+        }
+        if let Some(r) = output.downcast_ref::<Box<Self>>() {
+            return Some((**r).clone());
+        }
+        if let Some(crate::compare_ui::CompareOutput::Report(r)) = output.downcast_ref() {
+            return Some((**r).clone());
+        }
+        if let Some(r) = output.downcast_ref::<MixedRequest>() {
+            return Some(Self::Mixed(Box::new(r.clone())));
+        }
+        macro_rules! convert {
+            ($($ty:ty => $variant:ident),* $(,)?) => {
+                $(if let Some(r) = output.downcast_ref::<$ty>() {
+                    return Some(Self::$variant(r.clone()));
+                })*
+            };
+        }
+        typed_outputs!(convert);
+        None
+    }
+}
+
 pub fn keep_display_options(new: SavedReport, old: &SavedReport) -> SavedReport {
     use SavedReport as S;
     match (new, old) {
@@ -230,6 +323,9 @@ pub fn keep_display_options(new: SavedReport, old: &SavedReport) -> SavedReport 
         // its dialog, so an edited chart takes the dialog's.
         (S::MultiVari { request, .. }, S::MultiVari { options, .. }) => S::MultiVari { request, options: *options },
         (S::Glm { request, .. }, S::Glm { profilers, .. }) => S::Glm { request, profilers: *profilers },
+        (S::RegressionModel { request, .. }, S::RegressionModel { profilers, .. }) => {
+            S::RegressionModel { request, profilers: *profilers }
+        }
         (S::Mixed { request, .. }, S::Mixed { profilers, .. }) => S::Mixed { request, profilers: *profilers },
         (S::ProportionalHazards { request, .. }, S::ProportionalHazards { profilers, .. }) => {
             S::ProportionalHazards { request, profilers: *profilers }
@@ -296,6 +392,9 @@ impl From<ReportRequest> for SavedReport {
             ReportRequest::Pca(request) => Self::Pca { request },
             ReportRequest::Cluster(request) => Self::Cluster { request },
             ReportRequest::Glm(request) => Self::Glm { request, profilers: ProfilerOptions::default() },
+            ReportRequest::RegressionModel(request) => {
+                Self::RegressionModel { request, profilers: ProfilerOptions::default() }
+            }
             ReportRequest::Mixed(request) => Self::Mixed { request: *request, profilers: ProfilerOptions::default() },
             ReportRequest::Regularized(request) => Self::Regularized { request, profilers: ProfilerOptions::default() },
             ReportRequest::DecisionTree(request) => {
@@ -457,6 +556,14 @@ enum ReportBody {
         request: GlmRequest,
         profilers: ProfilerOptions,
         analysis: Result<GlmAnalysis, String>,
+        /// Profiler settings (one per factor).
+        settings: Vec<TermValue>,
+        surface: SurfaceProfilerState,
+    },
+    RegressionModel {
+        request: app_model::RegressionModelRequest,
+        profilers: ProfilerOptions,
+        analysis: Result<app_model::RegressionModelAnalysis, String>,
         /// Profiler settings (one per factor).
         settings: Vec<TermValue>,
         surface: SurfaceProfilerState,
@@ -877,6 +984,16 @@ impl ReportBody {
                     surface: SurfaceProfilerState::default(),
                 }
             }
+            SavedReport::RegressionModel { request, profilers } => {
+                let analysis = app_model::RegressionModelAnalysis::run(table, rows, &request).map_err(|e| e.to_string());
+                Self::RegressionModel {
+                    request,
+                    profilers,
+                    analysis,
+                    settings: Vec::new(),
+                    surface: SurfaceProfilerState::default(),
+                }
+            }
             SavedReport::Regularized { request, profilers } => {
                 let analysis = RegularizedAnalysis::run(table, rows, &request).map_err(|e| e.to_string());
                 Self::Regularized {
@@ -1261,6 +1378,9 @@ impl ReportBody {
             Self::Glm { request, profilers, .. } => {
                 SavedReport::Glm { request: request.clone(), profilers: *profilers }
             }
+            Self::RegressionModel { request, profilers, .. } => {
+                SavedReport::RegressionModel { request: request.clone(), profilers: *profilers }
+            }
             Self::ProportionalHazards { request, profilers, .. } => {
                 SavedReport::ProportionalHazards { request: request.clone(), profilers: *profilers }
             }
@@ -1365,6 +1485,7 @@ impl ReportBody {
     }
 
     fn recompute(&mut self, table: &DataTable, rows: &RowStateManager) {
+        RESULTS_INSTALLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self {
             Self::Waiting { saved } => *self = Self::compute((**saved).clone(), table, rows),
             Self::Failed { saved, .. } => *self = Self::compute(saved.clone(), table, rows),
@@ -1402,6 +1523,9 @@ impl ReportBody {
             }
             Self::Glm { request, analysis, .. } => {
                 *analysis = GlmAnalysis::run(table, rows, request).map_err(|e| e.to_string());
+            }
+            Self::RegressionModel { request, analysis, .. } => {
+                *analysis = app_model::RegressionModelAnalysis::run(table, rows, request).map_err(|e| e.to_string());
             }
             Self::ProportionalHazards { request, analysis, .. } => {
                 *analysis =
@@ -1587,13 +1711,13 @@ impl ReportBody {
         }
     }
 
-    /// `true` if a setting that changes the computation was edited.
     /// Take the results of `fresh` (the same request computed again, in the
     /// background) and keep this body's view state: the explorer and
     /// profiler settings, 3-D views and the several-responses view, as
     /// [`Self::recompute`] does. `at` is the (data, exclusion) revision
     /// `fresh` was computed at.
     fn adopt(&mut self, fresh: Self, at: (u64, u64)) {
+        RESULTS_INSTALLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match (self, fresh) {
             (Self::Linear { analysis, settings, .. }, Self::Linear { analysis: fresh_analysis, .. }) => {
                 *analysis = fresh_analysis;
@@ -1635,6 +1759,9 @@ impl ReportBody {
                 *analysis = fresh_analysis;
             }
             (Self::Glm { analysis, .. }, Self::Glm { analysis: fresh_analysis, .. }) => {
+                *analysis = fresh_analysis;
+            }
+            (Self::RegressionModel { analysis, .. }, Self::RegressionModel { analysis: fresh_analysis, .. }) => {
                 *analysis = fresh_analysis;
             }
             (Self::ProportionalHazards { analysis, .. }, Self::ProportionalHazards { analysis: fresh_analysis, .. }) => {
@@ -1804,6 +1931,7 @@ impl ReportBody {
         }
     }
 
+    /// `true` if a setting that changes the computation was edited.
     fn settings_changed(&self) -> bool {
         matches!(self, Self::Gauge { request, computed_with, .. } if request != computed_with)
             || matches!(self, Self::Chart { request, computed_with, .. } if request != computed_with)
@@ -1839,6 +1967,10 @@ impl ReportBody {
             Self::Mixed { analysis: Err(_), .. } => "Mixed Model (could not be computed)".to_owned(),
             Self::Glm { analysis: Ok(a), .. } => a.title(),
             Self::Glm { analysis: Err(_), .. } => "Generalized Linear Model (could not be computed)".to_owned(),
+            Self::RegressionModel { analysis: Ok(a), .. } => a.title(),
+            Self::RegressionModel { request, analysis: Err(_), .. } => {
+                format!("{} (could not be computed)", request.model.label())
+            }
             Self::ProportionalHazards { analysis: Ok(a), .. } => a.title(),
             Self::ProportionalHazards { analysis: Err(_), .. } => {
                 "Proportional Hazards (could not be computed)".to_owned()
@@ -2015,6 +2147,9 @@ impl ReportBody {
             Self::Pca { analysis, .. } => analysis.as_ref().map(PcaAnalysis::sections).map_err(Clone::clone),
             Self::Cluster { analysis, .. } => analysis.as_ref().map(ClusterAnalysis::sections).map_err(Clone::clone),
             Self::Glm { analysis, .. } => analysis.as_ref().map(GlmAnalysis::sections).map_err(Clone::clone),
+            Self::RegressionModel { analysis, .. } => {
+                analysis.as_ref().map(app_model::RegressionModelAnalysis::sections).map_err(Clone::clone)
+            }
             Self::ProportionalHazards { analysis, .. } => {
                 analysis.as_ref().map(app_model::ProportionalHazardsAnalysis::sections).map_err(Clone::clone)
             }
@@ -2022,25 +2157,17 @@ impl ReportBody {
                 analysis.as_ref().map(app_model::SurvivalRegressionAnalysis::sections).map_err(Clone::clone)
             }
             Self::Mixed { analysis, .. } => analysis.as_ref().map(MixedAnalysis::sections).map_err(Clone::clone),
-            Self::Regularized { analysis, .. } => {
-                analysis.as_ref().map(RegularizedAnalysis::sections).map_err(Clone::clone)
+            Self::Regularized { analysis, profilers, .. } => explained(analysis, profilers, RegularizedAnalysis::sections),
+            Self::DecisionTree { analysis, profilers, .. } => explained(analysis, profilers, TreeAnalysis::sections),
+            Self::RandomForest { analysis, profilers, .. } => explained(analysis, profilers, ForestAnalysis::sections),
+            Self::BoostedTrees { analysis, profilers, .. } => explained(analysis, profilers, BoostAnalysis::sections),
+            Self::PartialLeastSquares { analysis, profilers, .. } => explained(analysis, profilers, PlsAnalysis::sections),
+            Self::SupportVectorMachine { analysis, profilers, .. } => explained(analysis, profilers, SvmAnalysis::sections),
+            Self::Mars { analysis, profilers, .. } => explained(analysis, profilers, MarsAnalysis::sections),
+            Self::NeuralNetwork { analysis, profilers, .. } => explained(analysis, profilers, NeuralAnalysis::sections),
+            Self::GaussianProcess { analysis, profilers, .. } => {
+                analysis.as_ref().map(|a| explained_sections(a.as_ref(), a.sections(), profilers)).map_err(Clone::clone)
             }
-            Self::DecisionTree { analysis, .. } => analysis.as_ref().map(TreeAnalysis::sections).map_err(Clone::clone),
-            Self::RandomForest { analysis, .. } => {
-                analysis.as_ref().map(ForestAnalysis::sections).map_err(Clone::clone)
-            }
-            Self::BoostedTrees { analysis, .. } => analysis.as_ref().map(BoostAnalysis::sections).map_err(Clone::clone),
-            Self::PartialLeastSquares { analysis, .. } => {
-                analysis.as_ref().map(PlsAnalysis::sections).map_err(Clone::clone)
-            }
-            Self::SupportVectorMachine { analysis, .. } => {
-                analysis.as_ref().map(SvmAnalysis::sections).map_err(Clone::clone)
-            }
-            Self::Mars { analysis, .. } => analysis.as_ref().map(MarsAnalysis::sections).map_err(Clone::clone),
-            Self::NeuralNetwork { analysis, .. } => {
-                analysis.as_ref().map(NeuralAnalysis::sections).map_err(Clone::clone)
-            }
-            Self::GaussianProcess { analysis, .. } => analysis.as_ref().map(|a| a.sections()).map_err(Clone::clone),
             Self::FunctionalData { analysis, .. } => analysis.as_ref().map(|a| a.sections()).map_err(Clone::clone),
             Self::ModelComparison { analysis, .. } => {
                 analysis.as_ref().map(ModelComparison::sections).map_err(Clone::clone)
@@ -2199,6 +2326,9 @@ pub struct Report {
     pub runs_requested: bool,
     /// Reports this report asked to open (taken by the app).
     pub new_reports: Vec<ReportRequest>,
+    /// A new model search computed in the background: once its ranking is
+    /// in, the app opens the best model's full report below it.
+    pub open_best_model: bool,
     /// Tables this report asked to open (taken by the app), each with
     /// whether it joins the report's project (`true`) or opens as a
     /// separate document.
@@ -2210,7 +2340,7 @@ pub struct Report {
     /// The report is shown in a window of its own (set by the app each
     /// frame); the results pane then shows a placeholder in its place.
     pub in_own_window: bool,
-    /// "Open in new window" (or, in its own window, "Back to main window")
+    /// "Open in window" (or, in its own window, "Back to main window")
     /// was chosen (taken by the app).
     pub window_requested: bool,
     /// "Show window" was chosen on the placeholder (taken by the app, which
@@ -2246,6 +2376,9 @@ pub struct Report {
     /// Which rows enter the analysis: the table revision, filter and pooling
     /// it was worked out for, and the mask.
     filter_mask: Option<FilterMask>,
+    /// The row states the report draws with, narrowed by its mask, kept
+    /// while the mask and the table's row states stay the same.
+    scoped_rows: Option<ScopedRows>,
     /// Filter strip and switcher state on screen.
     scope_ui: crate::report_scope_ui::ScopeUi,
     /// The sections shown, built once per computation and display options
@@ -2273,12 +2406,41 @@ pub struct Report {
     options_hash: u64,
 }
 
+/// A predictive model's sections followed by the model explanations its
+/// display options ask for.
+fn explained<A: app_model::SurfaceModel>(
+    analysis: &Result<A, String>,
+    profilers: &ProfilerOptions,
+    sections: fn(&A) -> Vec<ReportSection>,
+) -> Result<Vec<ReportSection>, String> {
+    analysis.as_ref().map(|a| explained_sections(a, sections(a), profilers)).map_err(Clone::clone)
+}
+
+fn explained_sections(
+    model: &dyn app_model::SurfaceModel,
+    sections: Vec<ReportSection>,
+    profilers: &ProfilerOptions,
+) -> Vec<ReportSection> {
+    app_model::with_explanation(model, sections, &profilers.explain)
+}
+
 /// Built report sections and the request, display options and scope they
 /// were built from. Cleared whenever the analysis is computed again.
 struct SectionCache {
     saved: SavedReport,
     scope: ReportScope,
     sections: Arc<Result<Vec<ReportSection>, String>>,
+    /// The report with its scope, when its tables can be bootstrapped.
+    bootstrap: Option<SavedReport>,
+    /// For a several-responses report, the view's sections these were made
+    /// from (the request alone does not tell when they change).
+    source: Option<Arc<Vec<ReportSection>>>,
+}
+
+/// `saved` with `scope`, when its tables can be bootstrapped.
+fn bootstrap_source(saved: &SavedReport, scope: &ReportScope) -> Option<SavedReport> {
+    let saved = saved.clone().with_scope(scope.clone());
+    app_model::resampling::can_bootstrap(&saved).then_some(saved)
 }
 
 /// The sections a report shows: the pooled ones first, then the body's own,
@@ -2300,15 +2462,13 @@ fn assemble_sections(
 /// revision, filter and pooling column it was worked out for, and the mask.
 type FilterMask = (u64, Vec<app_model::FilterCondition>, Option<String>, Arc<Vec<bool>>);
 
-/// The dialog request of a predictive model's report (the kinds a model
-/// search fits).
 /// Most responses listed in a screening report's menu.
 const SCREENING_MENU_LIMIT: usize = 25;
 
 /// "Open a response's full report": the responses with the smallest
 /// q-values first.
 fn screening_menu(ui: &mut egui::Ui, a: &app_model::ScreeningAnalysis, new_reports: &mut Vec<ReportRequest>) {
-    ui.menu_button("Open a response's full report", |ui| {
+    crate::menus::submenu(ui, "Open a response's full report", |ui| {
         let ranked = a.ranked_responses();
         ui.label(RichText::new("Smallest q-value first").weak());
         egui::ScrollArea::vertical().max_height(crate::dialog_kit::em(ui) * 20.0).show(ui, |ui| {
@@ -2340,6 +2500,8 @@ fn screening_menu(ui: &mut egui::Ui, a: &app_model::ScreeningAnalysis, new_repor
     });
 }
 
+/// The dialog request of a predictive model's report (the kinds a model
+/// search fits).
 pub fn model_report_request(saved: SavedReport) -> Option<ReportRequest> {
     Some(match saved {
         SavedReport::DecisionTree { request, .. } => ReportRequest::DecisionTree(request),
@@ -2356,6 +2518,17 @@ pub fn model_report_request(saved: SavedReport) -> Option<ReportRequest> {
 }
 
 impl Report {
+    /// For a search waiting to open its best model (`open_best_model`):
+    /// the best model's report once the ranking is in, clearing the flag
+    /// (also when the search failed or ranked nothing).
+    pub fn take_best_model_report(&mut self) -> Option<ReportRequest> {
+        if !self.open_best_model || matches!(self.body, ReportBody::Waiting { .. }) {
+            return None;
+        }
+        self.open_best_model = false;
+        self.best_model_report()
+    }
+
     /// The full report of the best model, for a model search that ranked one.
     pub fn best_model_report(&self) -> Option<ReportRequest> {
         let ReportBody::ModelSearch { analysis: Ok(a), .. } = &self.body else { return None };
@@ -2469,6 +2642,7 @@ impl Report {
             export_requested: false,
             style_request: None,
             duplicate_requested: false,
+            open_best_model: false,
             in_dashboard: false,
             filtered_out: None,
             computed_filter: scope.filter.clone(),
@@ -2476,6 +2650,7 @@ impl Report {
             pooled,
             scope,
             filter_mask: None,
+            scoped_rows: None,
             scope_ui: crate::report_scope_ui::ScopeUi::default(),
             section_cache: None,
             drawn_size: None,
@@ -2518,6 +2693,7 @@ impl Report {
             export_requested: false,
             style_request: None,
             duplicate_requested: false,
+            open_best_model: false,
             in_dashboard: false,
             filtered_out: None,
             computed_filter: scope.filter.clone(),
@@ -2525,6 +2701,7 @@ impl Report {
             pooled: Vec::new(),
             scope,
             filter_mask: None,
+            scoped_rows: None,
             scope_ui: crate::report_scope_ui::ScopeUi::default(),
             section_cache: None,
             drawn_size: None,
@@ -2579,6 +2756,12 @@ impl Report {
         self.plots.get_mut(&(kind, 0))
     }
 
+    /// The size the report took when last drawn, for tests.
+    #[cfg(test)]
+    pub fn drawn_size(&self) -> Option<egui::Vec2> {
+        self.drawn_size
+    }
+
     /// The report's row filter and column picker.
     #[cfg(test)]
     pub fn scope(&self) -> &ReportScope {
@@ -2616,6 +2799,7 @@ impl Report {
         self.computed_pool = self.scope.pool.clone();
         self.pooled = self.scope.pooled_sections(&self.body.saved(), table, rows);
         self.section_cache = None;
+        self.rows_moved = false;
     }
 
     /// `true` when the filter or pooling changed since the last computation.
@@ -2636,8 +2820,25 @@ impl Report {
     fn cached_sections(&mut self) -> Arc<Result<Vec<ReportSection>, String>> {
         // The several-responses view builds its sections from view state
         // that changes while the explorer is dragged.
-        if matches!(self.body, ReportBody::MultipleResponses { .. }) {
-            return Arc::new(self.shown_sections());
+        // They are rebuilt only when the view made new sections.
+        if let ReportBody::MultipleResponses { view, .. } = &self.body {
+            let source = view.shared_sections();
+            if let (Some(source), Some(c)) = (&source, &self.section_cache)
+                && c.source.as_ref().is_some_and(|s| Arc::ptr_eq(s, source))
+                && c.scope == self.scope
+            {
+                return Arc::clone(&c.sections);
+            }
+            let sections = Arc::new(self.shown_sections());
+            let saved = self.body.saved();
+            self.section_cache = source.map(|source| SectionCache {
+                bootstrap: bootstrap_source(&saved, &self.scope),
+                saved,
+                scope: self.scope.clone(),
+                sections: Arc::clone(&sections),
+                source: Some(source),
+            });
+            return sections;
         }
         let saved = self.body.saved();
         if let Some(c) = &self.section_cache {
@@ -2646,7 +2847,9 @@ impl Report {
             }
         }
         let sections = Arc::new(self.shown_sections());
-        self.section_cache = Some(SectionCache { saved, scope: self.scope.clone(), sections: Arc::clone(&sections) });
+        let bootstrap = bootstrap_source(&saved, &self.scope);
+        self.section_cache =
+            Some(SectionCache { saved, scope: self.scope.clone(), sections: Arc::clone(&sections), bootstrap, source: None });
         sections
     }
 
@@ -2799,7 +3002,8 @@ impl Report {
                 let jobs::Computed { body, pooled, sections } = *computed;
                 self.body.adopt(body, at);
                 self.pooled = pooled;
-                self.section_cache = Some(SectionCache { saved, scope, sections });
+                let bootstrap = bootstrap_source(&saved, &scope);
+                self.section_cache = Some(SectionCache { saved, scope, sections, bootstrap, source: None });
                 self.job_error = None;
             }
             // A report with no result yet shows the error in its place;
@@ -2864,8 +3068,6 @@ impl Report {
         self.scope.rename(old, new);
     }
 
-    /// Follow columns that moved because one was inserted or removed, and
-    /// recompute. Plot view states are kept.
     /// Recompute the report from `saved` (an edited request), keeping its
     /// place, id, and plot sizes and axis settings; display options carry
     /// over when the analysis is of the same kind. Plot views re-fit to the
@@ -2914,6 +3116,8 @@ impl Report {
         }
     }
 
+    /// Follow columns that moved because one was inserted or removed, and
+    /// recompute. Plot view states are kept.
     pub fn remap_columns(&mut self, shift: ColumnShift, table: &DataTable, rows: &RowStateManager) {
         if matches!(self.body, ReportBody::Graph { .. }) {
             // Graphs refer to columns by name, so nothing moves.
@@ -2964,7 +3168,7 @@ fn stacked_table_item(
 }
 
 /// How to work a report plot, shown above the reports while the
-/// getting-started tips are on, and always on each plot's "?".
+/// getting-started tips are on, and always on each plot's help button.
 const PLOT_HINT: &str = "Plots: drag an axis end to rescale · drag the axis middle to shift · right-click an axis for \
                          its settings · drag in the plot to select · hover a point for its row";
 
@@ -3025,9 +3229,15 @@ fn go_to_menu(ui: &mut egui::Ui, reports: &mut [Report]) {
     let count = reports.len();
     crate::menus::menu_button(ui, "Go to ▾", |ui| {
         egui::ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
-            for report in reports.iter_mut() {
-                let title = report.title();
-                if ui.button(short_title(&title, 70)).on_hover_text(&title).clicked() {
+            let titles: Vec<String> = reports.iter().map(Report::title).collect();
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let room = 460.0 * theme::text_scale(ui);
+            for (report, title) in reports.iter_mut().zip(&titles) {
+                let shown = crate::dialog_kit::fit_distinct(ui, title, titles.iter().map(String::as_str), &font, room);
+                // Screen readers (and tests) read the whole title.
+                let entry = ui.button(shown).on_hover_text(title);
+                entry.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+                if entry.clicked() {
                     jump_to(ui, report);
                     ui.close_menu();
                 }
@@ -3062,87 +3272,114 @@ pub fn show_reports(ui: &mut egui::Ui, reports: &mut [Report], table: &DataTable
         });
         return export;
     }
-    ui.horizontal(|ui| {
-        let fold = |reports: &mut [Report], fold| reports.iter_mut().for_each(|r| r.fold = Some(fold));
-        if ui.small_button("Collapse all").on_hover_text("Close every report down to its title").clicked() {
-            fold(reports, Fold::CollapseReport);
-        }
-        if ui.small_button("Expand all").on_hover_text("Open every report and all of its sections").clicked() {
-            fold(reports, Fold::ExpandAll);
-        }
-        // Export works with every report collapsed, unlike each report's own button.
-        export = ui
-            .small_button("Export all…")
-            .on_hover_text(
-                "Save these reports, or some of them, as a PDF, Word, PowerPoint, HTML, Markdown or Excel file",
-            )
-            .clicked();
-        // A few reports are listed as links beside the buttons; more go in a
-        // drop-down list so the line never wraps into a paragraph.
-        if reports.len() > OUTLINE_LINKS {
-            go_to_menu(ui, reports);
-        }
-        if ui.ctx().data(|d| d.get_temp::<bool>(show_plot_hint_id())).unwrap_or(true) {
-            ui.add(egui::Label::new(RichText::new(PLOT_HINT).weak().small()).truncate());
-        }
-    });
-    // An outline of the reports (newest first), each title jumping to its report.
-    if (2..=OUTLINE_LINKS).contains(&reports.len()) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Go to").weak().small());
-            for report in reports.iter_mut() {
-                let title = report.title();
-                if ui.link(RichText::new(short_title(&title, 40)).small()).on_hover_text(title).clicked() {
-                    jump_to(ui, report);
-                }
+    // The reports read as a document: margins at the sides, and a row of
+    // commands for all of them above, set off from the scrolling reports by
+    // a rule so that nothing scrolled seems to run under it.
+    let margin = egui::Margin { left: 28, right: 20, top: 6, bottom: 0 };
+    let side = f32::from(margin.left) + f32::from(margin.right);
+    let bar = egui::Frame::NONE.inner_margin(egui::Margin { bottom: 6, ..margin }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let fold = |reports: &mut [Report], fold| reports.iter_mut().for_each(|r| r.fold = Some(fold));
+            if ui.button("Collapse all").on_hover_text("Close every report down to its title").clicked() {
+                fold(reports, Fold::CollapseReport);
+            }
+            if ui.button("Expand all").on_hover_text("Open every report and all of its sections").clicked() {
+                fold(reports, Fold::ExpandAll);
+            }
+            // Export works with every report collapsed, unlike each report's own button.
+            export = ui
+                .button("Export all…")
+                .on_hover_text(
+                    "Save these reports, or some of them, as a PDF, Word, PowerPoint, HTML, Markdown or Excel file",
+                )
+                .clicked();
+            // A few reports are listed as links beside the buttons; more go in a
+            // drop-down list so the line never wraps into a paragraph.
+            if reports.len() > OUTLINE_LINKS {
+                go_to_menu(ui, reports);
+            }
+            if ui.ctx().data(|d| d.get_temp::<bool>(show_plot_hint_id())).unwrap_or(true) {
+                ui.add(egui::Label::new(RichText::new(PLOT_HINT).weak().small()).truncate());
             }
         });
-    }
-    // Both directions: a report wider than the pane scrolls sideways instead of
-    // widening the pane.
-    egui::ScrollArea::both().id_salt("reports_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        // Where the scrolled content starts and how wide the viewport is, so
-        // plots size to the viewport whatever the horizontal scroll position.
-        let viewport_width = ui.clip_rect().width() - 2.0 * ui.visuals().clip_rect_margin;
-        let frame = (ui.max_rect().left(), viewport_width);
-        ui.ctx().data_mut(|d| d.insert_temp(report_frame_id(), frame));
-        // Reports well outside the visible part of the pane keep their
-        // place without being drawn (their tables and plots cost time every
-        // frame even when nothing of them is seen).
-        let visible = ui.clip_rect().expand2(egui::vec2(0.0, ui.clip_rect().height()));
-        let jump = ui.ctx().data(|d| d.get_temp::<u64>(jump_to_report_id()));
-        for report in reports.iter_mut() {
-            if report.in_own_window {
-                own_window_placeholder(ui, report);
-            } else {
-                let skip = report.drawn_size.filter(|&size| {
-                    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
-                    !visible.intersects(rect) && report.fold.is_none() && !report.reset_all_views && jump != Some(report.id)
-                });
-                if let Some(size) = skip {
-                    ui.allocate_space(size);
-                } else {
-                    let started = std::time::Instant::now();
-                    let drawn = ui.scope(|ui| show_report(ui, report, table, rows)).response.rect;
-                    note_report_time(ui.ctx(), report, started.elapsed());
-                    report.drawn_size = Some(drawn.size());
+        // An outline of the reports (newest first), each title jumping to its
+        // report, cut so that reports of one kind stay told apart.
+        if (2..=OUTLINE_LINKS).contains(&reports.len()) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Go to").weak().small());
+                let titles: Vec<String> = reports.iter().map(Report::title).collect();
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let gaps = ui.spacing().item_spacing.x * titles.len() as f32;
+                let room = ((ui.available_width() - gaps) / titles.len() as f32).max(60.0);
+                for (report, title) in reports.iter_mut().zip(&titles) {
+                    let shown = crate::dialog_kit::fit_distinct(ui, title, titles.iter().map(String::as_str), &font, room);
+                    let link = ui.link(RichText::new(shown).small()).on_hover_text(title);
+                    link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, title));
+                    if link.clicked() {
+                        jump_to(ui, report);
+                    }
                 }
-            }
-            ui.add_space(10.0);
+            });
         }
+    });
+    let rule = bar.response.rect;
+    ui.painter().hline(ui.max_rect().x_range(), rule.bottom(), egui::Stroke::new(1.0_f32, theme::Chrome::of(ui).separator));
+    // Up and down only: the reports fit the pane's width. Each section keeps
+    // to it (see [`fit_width`]), and the few contents that cannot (a table
+    // of many columns) scroll sideways inside their own section.
+    egui::ScrollArea::vertical().id_salt("reports_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { top: 10, bottom: 28, ..margin }).show(ui, |ui| {
+            // Where the scrolled content starts and how wide the viewport is, so
+            // plots size to the viewport whatever the horizontal scroll position.
+            let viewport_width = ui.clip_rect().width() - 2.0 * ui.visuals().clip_rect_margin - side;
+            let frame = (ui.max_rect().left(), viewport_width);
+            ui.ctx().data_mut(|d| d.insert_temp(report_frame_id(), frame));
+            // Reports well outside the visible part of the pane keep their
+            // place without being drawn (their tables and plots cost time every
+            // frame even when nothing of them is seen).
+            let visible = ui.clip_rect().expand2(egui::vec2(0.0, ui.clip_rect().height()));
+            let jump = ui.ctx().data(|d| d.get_temp::<u64>(jump_to_report_id()));
+            for report in reports.iter_mut() {
+                if report.in_own_window {
+                    own_window_placeholder(ui, report);
+                } else {
+                    let skip = report.drawn_size.filter(|&size| {
+                        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+                        !visible.intersects(rect) && report.fold.is_none() && !report.reset_all_views && jump != Some(report.id)
+                    });
+                    if let Some(size) = skip {
+                        ui.allocate_space(size);
+                    } else {
+                        let started = std::time::Instant::now();
+                        // Each report under its own id, so the state its views keep
+                        // (by their place in the layout) is its own.
+                        let drawn = ui
+                            .push_id(report.id, |ui| fit_width_as(ui, ("report", report.id), |ui| show_report(ui, report, table, rows)))
+                            .response
+                            .rect;
+                        note_report_time(ui.ctx(), report, started.elapsed());
+                        report.drawn_size = Some(drawn.size());
+                    }
+                }
+                // Reports are parted by space and a hairline, like chapters.
+                ui.add_space(14.0);
+                ui.separator();
+                ui.add_space(10.0);
+            }
+        });
     });
     export
 }
 
 /// One report in a window of its own: the report in a scroll area that
-/// fills the window, its plots sized to the window.
+/// fills the window and scrolls up and down, its plots sized to the window.
 pub fn show_single_report(ui: &mut egui::Ui, report: &mut Report, table: &DataTable, rows: &mut RowStateManager) {
-    egui::ScrollArea::both().id_salt(("report_window_scroll", report.id)).auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("report_window_scroll", report.id)).auto_shrink([false, false]).show(ui, |ui| {
         let viewport_width = ui.clip_rect().width() - 2.0 * ui.visuals().clip_rect_margin;
         let frame = (ui.max_rect().left(), viewport_width);
         ui.ctx().data_mut(|d| d.insert_temp(report_frame_id(), frame));
         let started = std::time::Instant::now();
-        show_report(ui, report, table, rows);
+        ui.push_id(report.id, |ui| fit_width_as(ui, ("report", report.id), |ui| show_report(ui, report, table, rows)));
         note_report_time(ui.ctx(), report, started.elapsed());
     });
 }
@@ -3197,8 +3434,33 @@ fn own_window_placeholder(ui: &mut egui::Ui, report: &mut Report) {
     });
 }
 
-pub(crate) fn figure_status_id(report: u64) -> egui::Id {
+fn figure_status_id(report: u64) -> egui::Id {
     egui::Id::new(("figure_status", report))
+}
+
+/// How long the line under a report saying what Copy or Save did stays:
+/// a done message briefly, a failure longer.
+const STATUS_SECONDS: (f64, f64) = (6.0, 20.0);
+
+/// Show `(ok, message)` under report `report`'s header for a few seconds.
+pub(crate) fn set_figure_status(ctx: &egui::Context, report: u64, status: (bool, String)) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(figure_status_id(report), (status.0, status.1, now)));
+}
+
+/// The status line of report `report`, if it is still shown; drops it once
+/// its time is up.
+pub(crate) fn figure_status(ctx: &egui::Context, report: u64) -> Option<(bool, String)> {
+    let id = figure_status_id(report);
+    let (ok, message, at) = ctx.data(|d| d.get_temp::<(bool, String, f64)>(id))?;
+    let shown_for = if ok { STATUS_SECONDS.0 } else { STATUS_SECONDS.1 };
+    let left = at + shown_for - ctx.input(|i| i.time);
+    if left <= 0.0 {
+        ctx.data_mut(|d| d.remove::<(bool, String, f64)>(id));
+        return None;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    Some((ok, message))
 }
 
 /// "Save plot as PNG/SVG/PDF/EPS…" items for a plot's and its section
@@ -3302,10 +3564,10 @@ pub(crate) fn save_figure_items_styled(
 ) {
     let source = crate::plot_export::FigureSource { report, name, make, maker };
     if let Some(status) = crate::plot_export::figure_items(ui, &source, "Save plot as", about, look, target) {
-        ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), status));
+        set_figure_status(ui.ctx(), report, status);
     }
     if let Some(status) = crate::figure_page_window::add_item(ui, name, make, maker) {
-        ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), status));
+        set_figure_status(ui.ctx(), report, status);
     }
 }
 
@@ -3340,6 +3602,17 @@ fn saved_form_hash(saved: &SavedReport) -> u64 {
     feed.0.finish()
 }
 
+/// A report's row states narrowed by its mask (and a dashboard's), for the
+/// masks and row-state revision they were made from: making them copies
+/// every row state and scans every row.
+struct ScopedRows {
+    mask: Arc<Vec<bool>>,
+    dashboard: Option<Arc<Vec<bool>>>,
+    revision: u64,
+    local: RowStateManager,
+    filtered_out: Arc<Vec<bool>>,
+}
+
 /// [`show_report`] without the axis drops.
 fn show_scoped_report(ui: &mut egui::Ui, report: &mut Report, table: &DataTable, rows: &mut RowStateManager) {
     let dashboard_out = report.filtered_out.clone();
@@ -3348,19 +3621,52 @@ fn show_scoped_report(ui: &mut egui::Ui, report: &mut Report, table: &DataTable,
         apply_scope_changes(ui.ctx(), report, table, rows);
         return;
     };
-    let mut local = app_model::report_scope::apply_mask(&mask, rows);
-    // "Filtered out": outside the report's (or a dashboard's) filter and not
-    // excluded by the table itself.
-    let filtered_out: Vec<bool> = (0..rows.len())
-        .map(|r| {
-            dashboard_out.as_ref().is_some_and(|m| m.get(r).copied().unwrap_or(false))
-                || (!mask.get(r).copied().unwrap_or(true) && !rows.is_excluded(r))
-        })
-        .collect();
+    let same = |a: &Option<Arc<Vec<bool>>>, b: &Option<Arc<Vec<bool>>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let scoped = match report.scoped_rows.take() {
+        Some(s)
+            if Arc::ptr_eq(&s.mask, &mask)
+                && same(&s.dashboard, &dashboard_out)
+                && s.revision == rows.revision()
+                && s.local.len() == rows.len() =>
+        {
+            s
+        }
+        _ => {
+            // "Filtered out": outside the report's (or a dashboard's) filter
+            // and not excluded by the table itself.
+            let filtered_out: Vec<bool> = (0..rows.len())
+                .map(|r| {
+                    dashboard_out.as_ref().is_some_and(|m| m.get(r).copied().unwrap_or(false))
+                        || (!mask.get(r).copied().unwrap_or(true) && !rows.is_excluded(r))
+                })
+                .collect();
+            ScopedRows {
+                local: app_model::report_scope::apply_mask(&mask, rows),
+                mask: Arc::clone(&mask),
+                dashboard: dashboard_out.clone(),
+                revision: rows.revision(),
+                filtered_out: Arc::new(filtered_out),
+            }
+        }
+    };
+    let ScopedRows { mut local, filtered_out, .. } = scoped;
     let before = local.revision();
-    show_report_contents(ui, report, table, &mut local, Some(Arc::new(filtered_out)));
+    show_report_contents(ui, report, table, &mut local, Some(Arc::clone(&filtered_out)));
     if local.revision() != before {
+        // Made again next frame from the table's row states.
         rows.select(local.selected_rows(), SelectionMode::Replace);
+    } else {
+        report.scoped_rows = Some(ScopedRows {
+            mask,
+            dashboard: dashboard_out,
+            revision: rows.revision(),
+            local,
+            filtered_out,
+        });
     }
     apply_scope_changes(ui.ctx(), report, table, rows);
 }
@@ -3446,114 +3752,218 @@ fn show_report_contents(
         rows_moved,
         job_error,
         cancelled,
+        section_cache,
         ..
     } = report;
     let updating = pending.is_some();
-    // A result whose rows moved would brush the wrong rows: hide it until
-    // the new one is ready.
-    let hide_stale = (updating || cancelled.is_some()) && *rows_moved;
+    // A result whose rows moved would brush the wrong rows, or index rows
+    // the table no longer has: hide it until the new one is ready. This holds
+    // from the moment the rows move, not only once a computation is queued:
+    // a dialog or script that removes rows runs after this frame's reports
+    // were brought up to date and before they are drawn.
+    let hide_stale = *rows_moved;
     let window = (*in_own_window, window_requested);
     let in_dashboard = *in_dashboard;
     let id = *id;
     // The report as a bootstrap source, when its tables can be bootstrapped.
-    let bootstrap: Option<(SavedReport, String)> = {
-        let saved = body.saved().with_scope(scope.clone());
-        app_model::resampling::can_bootstrap(&saved).then(|| (saved, title.clone()))
+    // Worked out with the sections (a report without cached sections works
+    // it out each time).
+    let uncached;
+    let bootstrap: Option<(&SavedReport, &str)> = match &*section_cache {
+        Some(c) => c.bootstrap.as_ref(),
+        None => {
+            uncached = bootstrap_source(&body.saved(), scope);
+            uncached.as_ref()
+        }
+    }
+    .map(|saved| (saved, title.as_str()));
+    // The report's header, like a document's: a row with a small kicker
+    // naming the kind of report and the report's commands, over the title. Screen readers (and tests) see the title as one control named
+    // by the full title, which folds the report.
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("report", id)), true);
+    match fold {
+        Some(Fold::CollapseReport) => state.set_open(false),
+        Some(Fold::ExpandAll | Fold::OpenReport) => state.set_open(true),
+        _ => {}
+    }
+    let read_only = ui.ctx().data(|d| d.get_temp::<bool>(read_only_id())).unwrap_or(false);
+    // The report's commands: on a row of their own above an open report's
+    // title, and at the right of a folded report's line.
+    let mut commands = |ui: &mut egui::Ui| {
+        // A dashboard tile has its own × (removing the tile), and a window
+        // its own close button: a second × beside either would read as the
+        // same command. There, Remove report stays in the Options menu.
+        if !read_only && !in_dashboard && !window.0 && ui.button("×").on_hover_text("Remove this report").clicked() {
+            *remove_requested = true;
+        }
+        if !in_dashboard
+            && ui
+                .button("Export…")
+                .on_hover_text("Save this report as a PDF, Word, PowerPoint, HTML, Markdown or Excel file")
+                .clicked()
+        {
+            *export_requested = true;
+        }
+        // The report's switches and settings first, then what can be
+        // done with it, then the views, and removing it last.
+        crate::menus::menu_button(ui, "⋯ Options", |ui| {
+            let top = ui.cursor().min.y;
+            options_menu(ui, body, new_columns, runs_requested, new_reports, rows);
+            if matches!(body, ReportBody::Graph { .. }) {
+                separator_after(ui, top);
+                crate::plot_style_menu::menu_items(ui, None, style_request);
+            }
+            stacked_table_item(ui, body, table, new_derived);
+            separator_after(ui, top);
+            if !in_dashboard {
+                edit_item(ui, body, edit_requested, (window.0, &mut *window.1), dashboard_requested);
+                if ui
+                    .button("Duplicate on another table…")
+                    .on_hover_text(
+                        "The same analysis or graph, with its options and plot styles, on another open \
+                         table; columns are matched by name, or chosen when names differ",
+                    )
+                    .clicked()
+                {
+                    *duplicate_requested = true;
+                    ui.close_menu();
+                }
+            }
+            // Graphs have a row filter and column pickers of their own.
+            if !matches!(body, ReportBody::Graph { .. }) {
+                crate::report_scope_ui::menu_items(ui, &body.saved(), table, scope, scope_ui);
+            }
+            ui.separator();
+            if !in_dashboard {
+                export_item(ui, export_requested);
+            }
+            if ui
+                .button("Copy as script")
+                .on_hover_text(
+                    "Copy the script call that makes this report, settings and display options included \
+                     (paste it into the Script window to run it again)",
+                )
+                .clicked()
+            {
+                let saved = body.saved().with_scope(scope.clone());
+                let call = app_model::action::analysis_call("t", &saved, table);
+                ui.ctx().copy_text(format!("let t = current_table();\n{call}\n"));
+                ui.close_menu();
+            }
+            forecast_save_item(ui, id, &body.saved(), table, rows, new_tables);
+            limits_save_item(ui, id, &body.saved(), table, rows, new_tables);
+            if let (Some((saved, report_title)), Ok(sections)) = (bootstrap, &*sections) {
+                let tables: Vec<(&str, &TextTable)> = sections
+                    .iter()
+                    .filter(|s| !is_pooled_section(s.kind))
+                    .filter_map(|s| match &s.content {
+                        SectionContent::Table(t) => Some((s.title.as_str(), t)),
+                        _ => None,
+                    })
+                    .collect();
+                if !tables.is_empty() {
+                    crate::menus::submenu(ui, "Bootstrap a table", |ui| {
+                        for (section, t) in tables {
+                            bootstrap_item(ui, &format!("{section}…"), saved, report_title, section, t);
+                        }
+                    });
+                }
+            }
+            ui.separator();
+            if ui.button("Collapse all sections").clicked() {
+                fold_next = Some(Fold::CollapseSections);
+                ui.close_menu();
+            }
+            if ui.button("Expand all sections").clicked() {
+                fold_next = Some(Fold::ExpandAll);
+                ui.close_menu();
+            }
+            view_and_remove_items(ui, reset_all_views, remove_requested);
+        });
     };
-    let root = egui::CollapsingHeader::new(RichText::new(title).strong().size(15.0 * theme::text_scale(ui)))
-        .id_salt(("report", id))
-        .default_open(true)
-        .open(match fold {
-            Some(Fold::CollapseReport) => Some(false),
-            Some(Fold::ExpandAll | Fold::OpenReport) => Some(true),
-            _ => None,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                crate::menus::menu_button(ui, "⋯ Options", |ui| {
-                    if !in_dashboard {
-                        edit_item(ui, body, edit_requested, (window.0, &mut *window.1), dashboard_requested);
-                        if ui
-                            .button("Duplicate on another table…")
-                            .on_hover_text(
-                                "The same analysis or graph, with its options and plot styles, on another open \
-                                 table; columns are matched by name, or chosen when names differ",
+    let open = state.is_open();
+    let full = title.clone();
+    let (kicker, main) = split_title(&full);
+    let header = if open {
+        // Open, the commands take a row of their own above the title, the
+        // kind of report at its left, so the title has the pane's whole
+        // width and long model formulas do not break inside words.
+        let indent = ui.spacing().indent + ui.spacing().item_spacing.x;
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                commands(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if let Some(kicker) = kicker {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(kicker.to_uppercase())
+                                    .font(theme::strong_font(ui, theme::kicker_size(ui)))
+                                    .color(theme::Chrome::of(ui).accent),
                             )
-                            .clicked()
-                        {
-                            *duplicate_requested = true;
-                            ui.close_menu();
-                        }
-                    }
-                    options_menu(ui, body, reset_all_views, remove_requested, new_columns, runs_requested, new_reports, rows);
-                    if matches!(body, ReportBody::Graph { .. }) {
-                        ui.separator();
-                        crate::plot_style_menu::menu_items(ui, None, style_request);
-                    }
-                    stacked_table_item(ui, body, table, new_derived);
-                    ui.separator();
-                    // Graphs have a row filter and column pickers of their own.
-                    if !matches!(body, ReportBody::Graph { .. }) {
-                        crate::report_scope_ui::menu_items(ui, &body.saved(), table, scope, scope_ui);
-                        ui.separator();
-                    }
-                    if !in_dashboard {
-                        export_item(ui, export_requested);
-                    }
-                    if ui
-                        .button("Copy as script")
-                        .on_hover_text(
-                            "Copy the script call that makes this report, settings and display options included \
-                             (paste it into the Script window to run it again)",
-                        )
-                        .clicked()
-                    {
-                        let saved = body.saved().with_scope(scope.clone());
-                        let call = app_model::action::analysis_call("t", &saved, table);
-                        ui.ctx().copy_text(format!("let t = current_table();\n{call}\n"));
-                        ui.close_menu();
-                    }
-                    forecast_save_item(ui, id, &body.saved(), table, rows, new_tables);
-                    limits_save_item(ui, id, &body.saved(), table, rows, new_tables);
-                    if let (Some((saved, report_title)), Ok(sections)) = (&bootstrap, &*sections) {
-                        let tables: Vec<(&str, &TextTable)> = sections
-                            .iter()
-                            .filter(|s| !is_pooled_section(s.kind))
-                            .filter_map(|s| match &s.content {
-                                SectionContent::Table(t) => Some((s.title.as_str(), t)),
-                                _ => None,
-                            })
-                            .collect();
-                        if !tables.is_empty() {
-                            ui.menu_button("Bootstrap a table", |ui| {
-                                for (section, t) in tables {
-                                    bootstrap_item(ui, &format!("{section}…"), saved, report_title, section, t);
-                                }
-                            });
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Collapse all sections").clicked() {
-                        fold_next = Some(Fold::CollapseSections);
-                        ui.close_menu();
-                    }
-                    if ui.button("Expand all sections").clicked() {
-                        fold_next = Some(Fold::ExpandAll);
-                        ui.close_menu();
+                            .truncate(),
+                        );
                     }
                 });
-                if !in_dashboard
-                    && ui
-                        .small_button("Export…")
-                        .on_hover_text("Save this report as a PDF, Word, PowerPoint, HTML, Markdown or Excel file")
-                        .clicked()
-                {
-                    *export_requested = true;
+            });
+        });
+        ui.horizontal(|ui| {
+            state.show_toggle_button(ui, chevron_icon);
+            let title = ui.add(egui::Label::new(theme::title_text(ui, main)).wrap().sense(egui::Sense::click()));
+            title.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, full.as_str()));
+            title
+        })
+    } else {
+        // Folded, a report is one line, its kind first: reports of one
+        // table often share their subject (the same columns), so a big
+        // subject under a small kicker reads alike for all of them.
+        let folded_line = |ui: &mut egui::Ui| {
+            let c = theme::Chrome::of(ui);
+            let size = theme::SECTION_SIZE * theme::text_scale(ui);
+            let mut job = egui::text::LayoutJob::default();
+            let strong = egui::TextFormat::simple(theme::strong_font(ui, size), c.text);
+            let quiet = egui::TextFormat::simple(egui::FontId::proportional(size), c.secondary);
+            match kicker {
+                Some(kind) => {
+                    job.append(kind, 0.0, strong);
+                    job.append(main, 10.0, quiet);
                 }
-                let read_only = ui.ctx().data(|d| d.get_temp::<bool>(read_only_id())).unwrap_or(false);
-                if !read_only && ui.small_button("×").on_hover_text("Remove this report").clicked() {
-                    *remove_requested = true;
-                }
+                None => job.append(main, 0.0, strong),
+            }
+            let line = ui.add(egui::Label::new(job).truncate().sense(egui::Sense::click()));
+            line.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, full.as_str()));
+            line
+        };
+        // In a narrow pane in the touch layout the commands go on a line
+        // under it; otherwise they sit at its right.
+        if theme::is_touch(ui.ctx()) && ui.available_width() < NARROW_HEADER_WIDTH {
+            let line = ui.horizontal(|ui| {
+                state.show_toggle_button(ui, chevron_icon);
+                folded_line(ui)
+            });
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| commands(ui));
+            line
+        } else {
+            ui.horizontal(|ui| {
+                state.show_toggle_button(ui, chevron_icon);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    commands(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), folded_line).inner
+                })
+                .inner
+            })
+        }
+    };
+    let title_response = header.inner;
+    if title_response.clicked() {
+        state.toggle(ui);
+    }
+    state.store(ui.ctx());
+    state.show_body_unindented(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
                 let counts = rows.counts();
                 // On a dashboard, rows its filters leave out are "filtered out", not "excluded".
                 let filtered = |r: usize| filtered_out.as_ref().is_some_and(|m| m.get(r).copied().unwrap_or(false));
@@ -3623,7 +4033,7 @@ fn show_report_contents(
                     crate::report_scope_ui::limits_editor(ui, &mut request.limits, &column, id);
                 }
             }
-            if let Some((ok, message)) = ui.ctx().data(|d| d.get_temp::<(bool, String)>(figure_status_id(id))) {
+            if let Some((ok, message)) = figure_status(ui.ctx(), id) {
                 if ok {
                     ui.label(RichText::new(message).weak());
                 } else {
@@ -3631,11 +4041,11 @@ fn show_report_contents(
                 }
             }
             if let (false, ReportBody::Scatter3d { analysis: Ok(a), options, view, .. }) = (hide_stale, &mut *body) {
-                egui::CollapsingHeader::new(RichText::new("3-D Scatter Plot").strong())
+                section_header(ui, theme::section_text(ui, "3-D Scatter Plot"))
                     .id_salt(("section", id, "scatter3d"))
                     .default_open(true)
                     .open(section_open)
-                    .show(ui, |ui| crate::scatter3d_view::show(ui, a, options, view, rows, id));
+                    .show_fitted(ui, |ui| crate::scatter3d_view::show(ui, a, options, view, rows, id));
             }
             if updating {
                 ui.multiply_opacity(0.55);
@@ -3676,14 +4086,14 @@ fn show_report_contents(
                             if let ReportBody::MultipleResponses { request, analysis: Ok(a), view, .. } = &mut *body {
                                 several_responses_view::before_section(ui, kind, request, a, view, id);
                             }
-                            let shown = egui::CollapsingHeader::new(RichText::new(&section.title).strong())
+                            let shown = section_header(ui, theme::section_text(ui, &section.title))
                                 .id_salt(("section", id, kind))
                                 .default_open(!kind.starts_closed())
                                 .open(section_open)
-                                .show(ui, |ui| match &section.content {
+                                .show_fitted(ui, |ui| match &section.content {
                                     SectionContent::Table(t) => {
-                                        text_table(ui, t, ("table", id, kind)).context_menu(|ui| {
-                                            table_menu_items(ui, t, &section.title, id, new_tables, bootstrap.as_ref());
+                                        text_table(ui, t, ("table", id, kind)).styled_context_menu(|ui| {
+                                            table_menu_items(ui, t, &section.title, id, new_tables, bootstrap);
                                         });
                                     }
                                     SectionContent::Plot(p) => {
@@ -3799,6 +4209,8 @@ fn show_report_contents(
                                     .is_none_or(|state| state.is_open());
                             if open {
                                 closed_sections.remove(&key);
+                                // Open sections are parted by space, like paragraphs.
+                                ui.add_space(10.0);
                             } else {
                                 closed_sections.insert(key);
                             }
@@ -3821,11 +4233,10 @@ fn show_report_contents(
                                 let mut zoom = None;
                                 let mut lasso = plots.get(&key).is_some_and(|s| s.lasso);
                                 let mut open_reference = false;
-                                area.context_menu(|ui| {
+                                area.styled_context_menu(|ui| {
                                     if let SectionContent::Plot(p) = &section.content {
                                         zoom = zoom_to_selection_item(ui, p, rows);
-                                        if ui
-                                            .checkbox(&mut lasso, "Lasso selection")
+                                        if crate::dialog_kit::checkbox(ui, &mut lasso, "Lasso selection")
                                             .on_hover_text("Drag a freehand outline instead of a box to select points")
                                             .clicked()
                                         {
@@ -3857,7 +4268,7 @@ fn show_report_contents(
                                     state.lasso = lasso;
                                 }
                             }
-                            shown.header_response.context_menu(|ui| {
+                            shown.header_response.styled_context_menu(|ui| {
                                 if app_model::report_figure::is_plot(&section.content) {
                                     save_figure_menu(ui, section, rows, id, layout, figure_look.as_ref(), &reference);
                                     ui.separator();
@@ -3867,19 +4278,13 @@ fn show_report_contents(
                                     }
                                 }
                                 if let SectionContent::Table(t) = &section.content {
-                                    table_menu_items(ui, t, &section.title, id, new_tables, bootstrap.as_ref());
+                                    table_menu_items(ui, t, &section.title, id, new_tables, bootstrap);
                                     ui.separator();
                                 }
-                                options_menu(
-                                    ui,
-                                    body,
-                                    reset_all_views,
-                                    remove_requested,
-                                    new_columns,
-                                    runs_requested,
-                                    new_reports,
-                                    rows,
-                                );
+                                let top = ui.cursor().min.y;
+                                options_menu(ui, body, new_columns, runs_requested, new_reports, rows);
+                                separator_after(ui, top);
+                                view_and_remove_items(ui, reset_all_views, remove_requested);
                             });
                             if let ReportBody::MultipleResponses { request, analysis: Ok(a), view, .. } = &mut *body {
                                 several_responses_view::after_section(ui, kind, request, a, view, new_tables);
@@ -3891,17 +4296,19 @@ fn show_report_contents(
             profiler_sections(ui, body, rows, id);
             if let ReportBody::DataSurface { analysis: Ok(a), options, surface, .. } = body {
                 if options.surface {
-                    egui::CollapsingHeader::new(RichText::new("3-D Surface").strong())
+                    section_header(ui, theme::section_text(ui, "3-D Surface"))
                         .id_salt(("section", id, "data_surface"))
                         .default_open(true)
                         .open(section_open)
-                        .show(ui, |ui| {
+                        .show_fitted(ui, |ui| {
                             crate::surface_view::show(ui, a, options, surface, rows, id, scope.contour.as_ref())
                         });
                 }
             }
             if let ReportBody::Graph { spec, view } = body {
-                graph_view::show(ui, spec, view, table, rows, id, reset_all);
+                // Like a section: a graph too wide for a narrow pane scrolls
+                // sideways by itself, under the report's title.
+                fit_width(ui, |ui| graph_view::show(ui, spec, view, table, rows, id, reset_all));
                 if let Some(r) = crate::plot_style_menu::take_canvas_request(ui.ctx(), id) {
                     *style_request = Some(r);
                 }
@@ -3945,39 +4352,150 @@ fn show_report_contents(
         });
     if ui.ctx().data(|d| d.get_temp::<u64>(jump_to_report_id())) == Some(id) {
         ui.ctx().data_mut(|d| d.remove::<u64>(jump_to_report_id()));
-        root.header_response.scroll_to_me(Some(egui::Align::TOP));
+        header.response.scroll_to_me(Some(egui::Align::TOP));
     }
-    *collapsed = egui::collapsing_header::CollapsingState::load(ui.ctx(), root.header_response.id)
-        .is_some_and(|state| !state.is_open());
-    root.header_response.context_menu(|ui| {
+    *collapsed = !state.is_open();
+    title_response.styled_context_menu(|ui| {
+        let top = ui.cursor().min.y;
+        options_menu(ui, body, new_columns, runs_requested, new_reports, rows);
+        separator_after(ui, top);
         if !in_dashboard {
             edit_item(ui, body, edit_requested, (window.0, &mut *window.1), dashboard_requested);
-        }
-        options_menu(ui, body, reset_all_views, remove_requested, new_columns, runs_requested, new_reports, rows);
-        if !in_dashboard {
             ui.separator();
             export_item(ui, export_requested);
+            ui.separator();
         }
+        view_and_remove_items(ui, reset_all_views, remove_requested);
     });
     if fold_next.is_some() {
         *fold_slot = fold_next;
     }
 }
 
+/// Below this width (points) a folded report's line in the touch layout puts
+/// its commands (Options, Export, ×) on a line under it.
+pub(crate) const NARROW_HEADER_WIDTH: f32 = 600.0;
+
+/// A report title split into its kind and the rest at the first ": "
+/// ("Linear Model: Employed ~ GNP" → "Linear Model", "Employed ~ GNP"), or
+/// at " of " after a chart's or capability study's kind ("Xbar Chart of
+/// Diameter" → "Xbar Chart", "Diameter"), for a kicker over the title;
+/// titles without a short kind are kept whole.
+fn split_title(title: &str) -> (Option<&str>, &str) {
+    let short = |kind: &str, rest: &str| !kind.is_empty() && kind.chars().count() <= 48 && !rest.is_empty();
+    if let Some((kind, rest)) = title.split_once(": ") {
+        if short(kind, rest) {
+            return (Some(kind), rest);
+        }
+    }
+    match title.split_once(" of ") {
+        Some((kind, rest))
+            if short(kind, rest) && ["Chart", "Capability", "Summary"].iter().any(|k| kind.ends_with(k)) =>
+        {
+            (Some(kind), rest)
+        }
+        _ => (None, title),
+    }
+}
+
+/// Show a report section's contents within the width of the pane, so the
+/// results scroll up and down only. Contents that fit are laid out as
+/// usual; anything wider than the pane (a table of many columns, a long row
+/// of panels) scrolls sideways inside this section, with its own scroll bar
+/// under it, instead of widening the whole page. Dragging is left to the
+/// contents (box selection, resize grips): the section scrolls with its
+/// bar, a sideways swipe or Shift with the wheel.
+pub(crate) fn fit_width<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    fit_width_as(ui, "section", add)
+}
+
+/// Contents wider than their [`fit_width`] box, as (what, content width,
+/// box width), noted for tests under [`OVERFLOWS`].
+#[cfg(test)]
+pub(crate) type WidthOverflow = (String, f32, f32);
+
+/// Where tests find the [`WidthOverflow`]s noted so far.
+#[cfg(test)]
+pub(crate) const OVERFLOWS: &str = "fit_width_overflows";
+
+/// [`fit_width`] under the scroll state's id `salt` (unique among the
+/// boxes of one parent).
+fn fit_width_as<R>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + Copy + std::fmt::Debug,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let shown = egui::ScrollArea::horizontal()
+        .id_salt(salt)
+        .auto_shrink([false, true])
+        .drag_to_scroll(false)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, |ui| {
+            let inner = add(ui);
+            // Contents cut off at the pane's edge fade there, with a ▸.
+            crate::dialog_kit::horizontal_overflow_cues(ui);
+            inner
+        });
+    #[cfg(test)]
+    if shown.content_size.x > shown.inner_rect.width() + 0.5 {
+        let overflow = (format!("{salt:?}"), shown.content_size.x, shown.inner_rect.width());
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<WidthOverflow>>(egui::Id::new(OVERFLOWS)).push(overflow));
+    }
+    shown.inner
+}
+
+/// A report section whose contents keep to the pane's width ([`fit_width`]).
+pub(crate) trait FittedSection {
+    /// [`egui::CollapsingHeader::show`] with the body inside [`fit_width`].
+    fn show_fitted<R>(
+        self,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::CollapsingResponse<R>;
+}
+
+impl FittedSection for egui::CollapsingHeader {
+    fn show_fitted<R>(
+        self,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::CollapsingResponse<R> {
+        self.show(ui, |ui| fit_width(ui, add))
+    }
+}
+
+/// A report section's fold header with `title` in the section style. The
+/// title wraps onto more lines when it is wider than the pane (egui lays a
+/// header's text out on one line, so a long title would widen the report).
+pub(crate) fn section_header(ui: &egui::Ui, title: impl Into<egui::WidgetText>) -> egui::CollapsingHeader {
+    let wrap_width = ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x;
+    let galley =
+        title.into().into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap_width.max(80.0), egui::TextStyle::Button);
+    egui::CollapsingHeader::new(galley).icon(chevron_icon)
+}
+
+/// Fold icon of reports and sections: a chevron pointing right when folded
+/// and down when open, turning as it opens.
+pub fn chevron_icon(ui: &mut egui::Ui, openness: f32, response: &egui::Response) {
+    let color = ui.style().interact(response).fg_stroke.color;
+    theme::paint_chevron(ui.painter(), response.rect, openness, color);
+}
+
 /// The interactive profilers below a report's sections: the Response Explorer
 /// and 3-D surface profiler of a linear model or of a stepwise search's
 /// selected model, and the 3-D profiler of a response surface.
 fn profiler_sections(ui: &mut egui::Ui, body: &mut ReportBody, rows: &mut RowStateManager, id: u64) {
-    let header = |title: &str| egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(true);
+    let font = theme::strong_font(ui, theme::SECTION_SIZE * theme::text_scale(ui));
+    let header = |ui: &egui::Ui, title: &str| section_header(ui, RichText::new(title).font(font.clone())).default_open(true);
     match body {
         ReportBody::Linear { options, analysis: Ok(analysis), settings, surface, .. } => {
             if options.show_profiler {
-                header("Response Explorer")
+                header(ui, "Response Explorer")
                     .id_salt(("section", id, "response_explorer"))
-                    .show(ui, |ui| response_explorer::show(ui, analysis, settings, id));
+                    .show_fitted(ui, |ui| response_explorer::show(ui, analysis, settings, id));
             }
             if options.show_surface_profiler {
-                header("3-D Response Surface").id_salt(("section", id, "surface_profiler")).show(ui, |ui| {
+                header(ui, "3-D Response Surface").id_salt(("section", id, "surface_profiler")).show_fitted(ui, |ui| {
                     surface_profiler::show(
                         ui,
                         analysis,
@@ -3993,26 +4511,26 @@ fn profiler_sections(ui: &mut egui::Ui, body: &mut ReportBody, rows: &mut RowSta
         ReportBody::Stepwise { options, analysis: Ok(a), settings, surface, .. } => {
             let Some(model) = a.selected() else { return };
             if options.show_profiler {
-                header("Selected Model: Response Explorer")
+                header(ui, "Selected Model: Response Explorer")
                     .id_salt(("section", id, "response_explorer"))
-                    .show(ui, |ui| response_explorer::show(ui, model, settings, id));
+                    .show_fitted(ui, |ui| response_explorer::show(ui, model, settings, id));
             }
             if options.show_surface_profiler {
-                header("Selected Model: 3-D Response Surface")
+                header(ui, "Selected Model: 3-D Response Surface")
                     .id_salt(("section", id, "surface_profiler"))
-                    .show(ui, |ui| {
+                    .show_fitted(ui, |ui| {
                         surface_profiler::show(ui, model, settings, &mut options.show_observed, surface, rows, id)
                     });
             }
         }
         ReportBody::Surface { options, analysis: Ok(a), profile_settings, surface, .. } => {
             if options.show_profiler {
-                header("Response Explorer")
+                header(ui, "Response Explorer")
                     .id_salt(("section", id, "response_explorer"))
-                    .show(ui, |ui| response_explorer::show(ui, a, profile_settings, id));
+                    .show_fitted(ui, |ui| response_explorer::show(ui, a, profile_settings, id));
             }
             if options.show_surface_profiler {
-                header("3-D Response Surface").id_salt(("section", id, "surface_profiler")).show(ui, |ui| {
+                header(ui, "3-D Response Surface").id_salt(("section", id, "surface_profiler")).show_fitted(ui, |ui| {
                     surface_profiler::show(
                         ui,
                         a,
@@ -4031,6 +4549,9 @@ fn profiler_sections(ui: &mut egui::Ui, body: &mut ReportBody, rows: &mut RowSta
             model_profilers(ui, a, profilers, settings, surface, rows, id);
         }
         ReportBody::Glm { profilers, analysis: Ok(a), settings, surface, .. } => {
+            model_profilers(ui, a, profilers, settings, surface, rows, id);
+        }
+        ReportBody::RegressionModel { profilers, analysis: Ok(a), settings, surface, .. } => {
             model_profilers(ui, a, profilers, settings, surface, rows, id);
         }
         ReportBody::ProportionalHazards { profilers, analysis: Ok(a), settings, surface, .. } => {
@@ -4075,16 +4596,16 @@ fn profiler_sections(ui: &mut egui::Ui, body: &mut ReportBody, rows: &mut RowSta
         }
         ReportBody::FunctionalData { profilers, analysis: Ok(a), settings, surface, .. } if a.has_model() => {
             if profilers.show_profiler {
-                egui::CollapsingHeader::new(RichText::new("Curve Explorer").strong())
+                section_header(ui, theme::section_text(ui, "Curve Explorer"))
                     .id_salt(("section", id, "response_explorer"))
                     .default_open(true)
-                    .show(ui, |ui| response_explorer::show(ui, a.as_ref(), settings, id));
+                    .show_fitted(ui, |ui| response_explorer::show(ui, a.as_ref(), settings, id));
             }
             if profilers.show_surface_profiler {
-                egui::CollapsingHeader::new(RichText::new("3-D Response Surface").strong())
+                section_header(ui, theme::section_text(ui, "3-D Response Surface"))
                     .id_salt(("section", id, "surface_profiler"))
                     .default_open(true)
-                    .show(ui, |ui| {
+                    .show_fitted(ui, |ui| {
                         surface_profiler::show(
                             ui,
                             a.as_ref(),
@@ -4098,9 +4619,9 @@ fn profiler_sections(ui: &mut egui::Ui, body: &mut ReportBody, rows: &mut RowSta
             }
         }
         ReportBody::Mixture { profilers, analysis: Ok(a), settings, .. } if profilers.show_profiler => {
-            header("Response Explorer (mixture)")
+            header(ui, "Response Explorer (mixture)")
                 .id_salt(("section", id, "response_explorer"))
-                .show(ui, |ui| response_explorer::show(ui, a, settings, id));
+                .show_fitted(ui, |ui| response_explorer::show(ui, a, settings, id));
         }
         _ => {}
     }
@@ -4117,16 +4638,16 @@ fn model_profilers(
     id: u64,
 ) {
     if profilers.show_profiler {
-        egui::CollapsingHeader::new(RichText::new("Response Explorer").strong())
+        section_header(ui, theme::section_text(ui, "Response Explorer"))
             .id_salt(("section", id, "response_explorer"))
             .default_open(true)
-            .show(ui, |ui| response_explorer::show(ui, model, settings, id));
+            .show_fitted(ui, |ui| response_explorer::show(ui, model, settings, id));
     }
     if profilers.show_surface_profiler {
-        egui::CollapsingHeader::new(RichText::new("3-D Response Surface").strong())
+        section_header(ui, theme::section_text(ui, "3-D Response Surface"))
             .id_salt(("section", id, "surface_profiler"))
             .default_open(true)
-            .show(ui, |ui| {
+            .show_fitted(ui, |ui| {
                 surface_profiler::show(ui, model, settings, &mut profilers.show_observed, surface, rows, id)
             });
     }
@@ -4172,7 +4693,7 @@ fn plot_toolbar_with(
         })
         .response
         .on_hover_text("Title, ticks, grid lines, ranges, number format and axis titles (or right-click an axis)");
-        ui.label(RichText::new("?").weak()).on_hover_text(PLOT_HINT);
+        crate::dialog_kit::help_button(ui, "Plot tips", PLOT_HINT);
         let window = ui.make_persistent_id("reference_lines_window");
         crate::reference_lines_ui::window(
             ui.ctx(),
@@ -4234,13 +4755,80 @@ fn formula_block(ui: &mut egui::Ui, formula: &str, id: impl std::hash::Hash) {
         });
 }
 
-/// A button per column the report can add to the table.
-fn save_column_buttons(ui: &mut egui::Ui, columns: Vec<app_model::ReportColumn>, new_columns: &mut Vec<NewColumn>) {
-    for c in columns {
-        if ui.button(&c.label).clicked() {
-            new_columns.push(NewColumn(c));
+/// The ⋯ Options menu of a predictive model report: the profilers, the
+/// model explanations (partial dependence, Shapley values and the row whose
+/// values are broken down) and the columns it can save.
+fn predictive_options(
+    ui: &mut egui::Ui,
+    o: &mut ProfilerOptions,
+    model: Option<&dyn app_model::SurfaceModel>,
+    columns: Saveable<'_>,
+    new_columns: &mut Vec<NewColumn>,
+    rows: &RowStateManager,
+) {
+    switch(ui, &mut o.show_profiler, "Response Explorer");
+    switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
+    ui.separator();
+    switch(ui, &mut o.explain.partial_dependence, "Partial dependence with ICE curves")
+        .on_hover_text("For each predictor, the average prediction as it moves over its range, with each row's own curve");
+    ui.add_enabled(
+        o.explain.partial_dependence,
+        Switch::new(&mut o.explain.centred, "Centre the curves at the first value"),
+    );
+    switch(ui, &mut o.explain.shapley, "Shapley values")
+        .on_hover_text("How much each predictor moved each row's prediction away from the average prediction");
+    if o.explain.shapley {
+        let selected = rows.selected_rows();
+        let label = match o.explain.row {
+            Some(r) => format!("Explain the selected row (now row {})", r + 1),
+            None => "Explain the selected row".to_owned(),
+        };
+        let button = ui
+            .add_enabled(!selected.is_empty(), egui::Button::new(label))
+            .on_hover_text("Break down the first selected row's prediction")
+            .on_disabled_hover_text("Select a row in the data or a plot first");
+        if button.clicked() {
+            o.explain.row = selected.first().copied();
             ui.close_menu();
         }
+    }
+    if let (true, Some(model)) = (o.explain.shapley, model) {
+        if !columns.is_empty() {
+            ui.separator();
+        }
+        if ui
+            .button("Save Shapley values")
+            .on_hover_text("One column per predictor; rows that were not explained stay empty")
+            .clicked()
+        {
+            new_columns.extend(app_model::shapley_columns(model, &o.explain, rows.len()).into_iter().map(NewColumn));
+            ui.close_menu();
+        }
+    }
+    if !columns.is_empty() {
+        ui.separator();
+        save_column_buttons(ui, columns, new_columns);
+    }
+}
+
+/// The columns the report can add to the table, a button each in a "Save to
+/// the table" submenu (no submenu when there are none).
+fn save_column_buttons(ui: &mut egui::Ui, columns: Saveable<'_>, new_columns: &mut Vec<NewColumn>) {
+    if columns.is_empty() {
+        return;
+    }
+    let Saveable { labels, compute } = columns;
+    let mut chosen = None;
+    crate::menus::submenu(ui, "Save to the table", |ui| {
+        for label in &labels {
+            if ui.button(label).clicked() {
+                chosen = Some(label.clone());
+                ui.close_menu();
+            }
+        }
+    });
+    if let Some(label) = chosen {
+        new_columns.extend(compute().into_iter().filter(|c| c.label == label).take(1).map(NewColumn));
     }
 }
 
@@ -4248,7 +4836,7 @@ fn save_column_buttons(ui: &mut egui::Ui, columns: Vec<app_model::ReportColumn>,
 fn rule_checkboxes(ui: &mut egui::Ui, rules: &mut app_model::RuleSet) {
     for rule in RunRule::ALL {
         let mut on = rules.contains(rule);
-        if ui.checkbox(&mut on, format!("{}. {}", rule.number(), rule.description())).changed() {
+        if switch(ui, &mut on, format!("{}. {}", rule.number(), rule.description())).changed() {
             rules.set(rule, on);
         }
     }
@@ -4270,7 +4858,7 @@ pub fn dashboard_choices_id() -> egui::Id {
 
 /// "Edit analysis…": reopen the report's dialog filled from its settings.
 ///
-/// Also "Open in new window" (or, for a report already in its own window,
+/// Also "Open in window" (or, for a report already in its own window,
 /// "Back to main window"): `window` is whether it is in its own window, and
 /// the flag that asks the app to move it; and "Add to dashboard", which
 /// sets `dashboard` to the dashboard chosen (`Some(None)`: a new one).
@@ -4300,7 +4888,7 @@ fn edit_item(
     let (label, tip) = if in_own_window {
         ("Back to main window", "Close this window and show the report in the main window's results again")
     } else {
-        ("Open in new window", "Show this report in a window of its own, which can go on another screen")
+        ("Open in window", "Show this report in a window of its own, which can go on another screen")
     };
     if ui.button(label).on_hover_text(tip).clicked() {
         *requested = true;
@@ -4310,7 +4898,7 @@ fn edit_item(
         .ctx()
         .data(|d| d.get_temp::<Arc<Vec<(u64, String)>>>(dashboard_choices_id()))
         .map_or_else(Vec::new, |c| (*c).clone());
-    ui.menu_button("Add to dashboard", |ui| {
+    crate::menus::submenu(ui, "Add to dashboard", |ui| {
         for (id, name) in &choices {
             if ui.button(name).on_hover_text("A copy of this report as a tile of this dashboard").clicked() {
                 *dashboard = Some(Some(*id));
@@ -4329,16 +4917,84 @@ fn edit_item(
             ui.close_menu();
         }
     });
-    ui.separator();
 }
 
-/// Report options, shown from the "⋯" button and from right-clicking any heading.
-#[allow(clippy::too_many_arguments)]
+/// Report options, shown from the "⋯" button and from right-clicking any
+/// heading: the report's own options, its switches under a "Show in report"
+/// heading.
 fn options_menu(
     ui: &mut egui::Ui,
     body: &mut ReportBody,
-    reset_views: &mut bool,
-    remove: &mut bool,
+    new_columns: &mut Vec<NewColumn>,
+    runs_requested: &mut bool,
+    new_reports: &mut Vec<ReportRequest>,
+    rows: &mut RowStateManager,
+) {
+    crate::dialog_kit::with_switch_heading(ui, "Show in report", |ui| {
+        report_options(ui, body, new_columns, runs_requested, new_reports, rows);
+    });
+}
+
+/// Counts the results put into reports, so that cached menu labels are
+/// dropped when a report is re-run, even if its new analysis sits at the
+/// same address as the old one.
+static RESULTS_INSTALLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many results have been put into reports so far: part of the key of a
+/// cache that knows a section's content by its address, which a re-run can
+/// reuse.
+pub(crate) fn results_installed() -> u64 {
+    RESULTS_INSTALLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The columns a report offers to save. The menu shows their labels, which
+/// are computed once while the options menu stays open (the copy is kept only
+/// while the menu is drawn on consecutive frames for the same analysis and no
+/// report has been re-run); the
+/// values are computed afresh when one is chosen, so a report re-run while
+/// the menu is open saves its current values.
+struct Saveable<'a> {
+    labels: Vec<String>,
+    compute: Box<dyn FnOnce() -> Vec<app_model::ReportColumn> + 'a>,
+}
+
+impl Default for Saveable<'_> {
+    fn default() -> Self {
+        Self { labels: Vec::new(), compute: Box::new(Vec::new) }
+    }
+}
+
+impl Saveable<'_> {
+    fn is_empty(&self) -> bool {
+        self.labels.is_empty()
+    }
+}
+
+/// [`Saveable`] columns of `analysis`.
+fn saveable<'a, T: ?Sized>(
+    ui: &egui::Ui,
+    analysis: &'a T,
+    compute: impl Fn(&T) -> Vec<app_model::ReportColumn> + 'a,
+) -> Saveable<'a> {
+    type Cached = ((usize, u64), u64, std::sync::Arc<Vec<String>>);
+    let id = ui.id().with("saveable columns");
+    let key = (
+        std::ptr::from_ref(analysis).cast::<()>() as usize,
+        RESULTS_INSTALLED.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let pass = ui.ctx().cumulative_pass_nr();
+    let labels = match ui.ctx().data(|d| d.get_temp::<Cached>(id)) {
+        Some((k, p, labels)) if k == key && p + 2 >= pass => labels,
+        _ => std::sync::Arc::new(compute(analysis).into_iter().map(|c| c.label).collect()),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp::<Cached>(id, (key, pass, labels.clone())));
+    Saveable { labels: labels.as_ref().clone(), compute: Box::new(move || compute(analysis)) }
+}
+
+/// The options of each kind of report, for [`options_menu`].
+fn report_options(
+    ui: &mut egui::Ui,
+    body: &mut ReportBody,
     new_columns: &mut Vec<NewColumn>,
     runs_requested: &mut bool,
     new_reports: &mut Vec<ReportRequest>,
@@ -4346,32 +5002,35 @@ fn options_menu(
 ) {
     match body {
         ReportBody::Linear { options: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_anova, "Analysis of variance");
+            switch(ui, &mut o.show_anova, "Analysis of variance");
             let one_way = analysis.as_ref().is_ok_and(LinearModelAnalysis::is_one_way);
             let levels = analysis.as_ref().ok().and_then(LinearModelAnalysis::one_way_levels).unwrap_or_default();
-            ui.add_enabled_ui(one_way, |ui| one_way_options(ui, o, levels))
-                .response
-                .on_disabled_hover_text("Available when the model has one categorical factor only (one-way ANOVA)");
-            ui.checkbox(&mut o.show_effect_sizes, "Effect sizes (η², partial η², ω², Cohen's f)")
+            // One-way options appear only for a model with one categorical factor.
+            if one_way {
+                one_way_options(ui, o, levels);
+            }
+            switch(ui, &mut o.show_effect_sizes, "Effect sizes (η², partial η², ω², Cohen's f)")
                 .on_hover_text("For every effect, with intervals from the noncentral F distribution");
-            ui.menu_button("Comparisons within slices", |ui| {
+            crate::menus::submenu(ui, "Comparisons within slices", |ui| {
                 ui.label(RichText::new("Each factor of a two-factor interaction at every level of the other").weak());
                 crate::model_terms_ui::adjust_radios(ui, &mut o.slices);
             });
-            ui.menu_button("Slopes by group", |ui| {
+            crate::menus::submenu(ui, "Slopes by group", |ui| {
                 ui.label(RichText::new("Each group's slope for a factor × continuous effect").weak());
                 crate::model_terms_ui::adjust_radios(ui, &mut o.slopes);
             });
-            ui.checkbox(&mut o.show_confidence_limits, "Confidence limits for parameters");
-            ui.checkbox(&mut o.show_fit_plot, "Fit plot");
-            ui.add_enabled(o.show_fit_plot, egui::Checkbox::new(&mut o.show_confidence_band, "Confidence band"));
-            ui.checkbox(&mut o.show_residual_plot, "Residual plot");
-            ui.checkbox(&mut o.show_diagnostics, "Influence diagnostics (leverage, Cook's distance)");
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+            switch(ui, &mut o.show_confidence_limits, "Confidence limits for parameters");
+            switch(ui, &mut o.show_fit_plot, "Fit plot");
+            ui.add_enabled(o.show_fit_plot, Switch::new(&mut o.show_confidence_band, "Confidence band"));
+            switch(ui, &mut o.show_residual_plot, "Residual plot");
+            switch(ui, &mut o.show_diagnostics, "Influence diagnostics (leverage, Cook's distance)");
+            switch(ui, &mut o.show_residual_tests, "Residual tests (Durbin–Watson, Breusch–Pagan)")
+                .on_hover_text("Autocorrelation of the residuals in table order, and constant variance");
+            switch(ui, &mut o.show_profiler, "Response Explorer");
+            switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             if let Ok(a) = analysis {
                 ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::ModelSearch { analysis: Ok(a), .. } => {
@@ -4387,8 +5046,8 @@ fn options_menu(
         ReportBody::Stepwise { options: o, analysis, .. } => {
             let selected = analysis.as_ref().ok().and_then(StepwiseAnalysis::selected);
             ui.add_enabled_ui(selected.is_some(), |ui| {
-                ui.checkbox(&mut o.show_profiler, "Response Explorer for the selected model");
-                ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler for the selected model");
+                switch(ui, &mut o.show_profiler, "Response Explorer for the selected model");
+                switch(ui, &mut o.show_surface_profiler, "3-D surface profiler for the selected model");
             });
             if let Some(model) = selected {
                 if ui.button("Open selected model as a linear model report").clicked() {
@@ -4398,12 +5057,12 @@ fn options_menu(
             }
         }
         ReportBody::Chart { options: o, request, analysis, .. } => {
-            ui.menu_button("Chart type", |ui| {
+            crate::menus::submenu(ui, "Chart type", |ui| {
                 for kind in ChartKind::ALL {
                     let enabled = kind != ChartKind::ShortRun || request.part.is_some();
                     let button = ui
                         .add_enabled(enabled, egui::RadioButton::new(request.kind == kind, kind.label()))
-                        .on_disabled_hover_text("Needs a part-number column: create it from Quality ▸ Control chart");
+                        .on_disabled_hover_text("Needs a part-number column: create it from Quality ▸ Control charts ▸ Control chart");
                     if button.clicked() {
                         request.kind = kind;
                         if kind.subgroup_use() == SubgroupUse::Subgroups && request.subgroup_size < 2 {
@@ -4444,10 +5103,10 @@ fn options_menu(
             } else {
                 "Dispersion chart"
             };
-            ui.checkbox(&mut o.show_dispersion_chart, dispersion_label);
-            ui.checkbox(&mut o.show_zones, "1σ and 2σ zone lines");
-            ui.checkbox(&mut o.show_violation_table, "Table of flagged points");
-            ui.checkbox(&mut o.show_run_chart, "Run chart of every value");
+            switch(ui, &mut o.show_dispersion_chart, dispersion_label);
+            switch(ui, &mut o.show_zones, "1σ and 2σ zone lines");
+            switch(ui, &mut o.show_violation_table, "Table of flagged points");
+            switch(ui, &mut o.show_run_chart, "Run chart of every value");
             if o.show_run_chart {
                 ui.horizontal(|ui| {
                     ui.label("Join and center on:");
@@ -4466,7 +5125,7 @@ fn options_menu(
                     )
                 });
             if request.kind.pattern_rules_apply() {
-                ui.menu_button(format!("Run rules: {location} chart"), |ui| {
+                crate::menus::submenu(ui, format!("Run rules: {location} chart"), |ui| {
                     rule_checkboxes(ui, &mut o.location_rules);
                 });
             } else {
@@ -4476,21 +5135,21 @@ fn options_menu(
                 } else {
                     "Moving averages are correlated, so only rule 1 applies"
                 };
-                if ui.checkbox(&mut on, "Rule 1: point beyond a limit").on_hover_text(hint).changed() {
+                if switch(ui, &mut on, "Rule 1: point beyond a limit").on_hover_text(hint).changed() {
                     o.location_rules.set(RunRule::BeyondLimits, on);
                 }
             }
-            ui.menu_button(format!("Run rules: {dispersion} chart"), |ui| {
+            crate::menus::submenu(ui, format!("Run rules: {dispersion} chart"), |ui| {
                 rule_checkboxes(ui, &mut o.dispersion_rules);
             });
             if let Some(within) = within {
-                ui.menu_button(format!("Run rules: within-subgroup {within} chart"), |ui| {
+                crate::menus::submenu(ui, format!("Run rules: within-subgroup {within} chart"), |ui| {
                     rule_checkboxes(ui, &mut o.within_rules);
                 });
             }
         }
         ReportBody::Attribute { request, .. } => {
-            ui.menu_button("Chart type", |ui| {
+            crate::menus::submenu(ui, "Chart type", |ui| {
                 let has_size = request.size != app_model::SubgroupSize::None;
                 for kind in app_model::AttributeChartKind::ALL {
                     let enabled = has_size || !kind.needs_size();
@@ -4503,20 +5162,20 @@ fn options_menu(
                     }
                 }
             });
-            ui.menu_button("Run rules", |ui| rule_checkboxes(ui, &mut request.rules));
+            crate::menus::submenu(ui, "Run rules", |ui| rule_checkboxes(ui, &mut request.rules));
         }
         ReportBody::Capability { request, analysis, .. } => {
             if let Ok(a) = analysis {
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
                 ui.separator();
             }
-            ui.checkbox(&mut request.summary, "Summary page layout")
+            switch(ui, &mut request.summary, "Summary page layout")
                 .on_hover_text("Indices, control charts, last subgroups, histogram and probability plot on one page");
             crate::capability_dialog::report_options(ui, request);
             let percentile = request.model != app_model::CapabilityModel::Normal;
             let mut on = request.bootstrap.is_some();
             if ui
-                .add_enabled(percentile, egui::Checkbox::new(&mut on, "Bootstrap intervals for percentile indices"))
+                .add_enabled(percentile, Switch::new(&mut on, "Bootstrap intervals for percentile indices"))
                 .on_disabled_hover_text("Available with a non-normal distribution model")
                 .changed()
             {
@@ -4533,33 +5192,34 @@ fn options_menu(
         }
         ReportBody::Gauge { options: o, request, .. } => {
             if request.design.kind != app_model::GaugeStudyKind::Expanded {
-                ui.checkbox(&mut o.show_anova, "Analysis of variance");
+                switch(ui, &mut o.show_anova, "Analysis of variance");
             }
-            ui.checkbox(&mut o.show_part_plot, "Measurements by part");
-            ui.checkbox(&mut o.show_operator_plot, "Measurements by operator");
-            ui.checkbox(&mut o.show_run_chart, "Gauge run chart");
+            switch(ui, &mut o.show_part_plot, "Measurements by part");
+            switch(ui, &mut o.show_operator_plot, "Measurements by operator");
+            switch(ui, &mut o.show_run_chart, "Gauge run chart");
             if request.design.kind == app_model::GaugeStudyKind::Crossed {
                 ui.separator();
-                ui.checkbox(
+                switch(ui, 
                     &mut request.pool_interaction,
                     format!("Pool interaction into error when p > {POOLING_LEVEL}"),
                 );
             } else if request.design.kind == app_model::GaugeStudyKind::Expanded {
                 ui.separator();
-                ui.checkbox(&mut request.design.interactions, "Two-factor interactions");
+                switch(ui, &mut request.design.interactions, "Two-factor interactions");
             }
         }
         ReportBody::Distribution { options: o, analysis, .. } => {
             if matches!(analysis, Ok(a) if a.censored().is_some()) {
-                ui.checkbox(&mut o.show_chart, "Distribution function plot");
+                switch(ui, &mut o.show_chart, "Distribution function plot");
             } else if matches!(analysis, Ok(a) if a.is_continuous()) {
-                ui.checkbox(&mut o.show_quantiles, "Quantiles");
-                ui.checkbox(&mut o.show_robust, "Robust estimates");
-                ui.checkbox(&mut o.show_chart, "Histogram");
-                ui.checkbox(&mut o.show_box_plot, "Box plot");
-                ui.checkbox(&mut o.show_normal_fit, "Normal fit and normality tests");
-                ui.checkbox(&mut o.show_quantile_plot, "Normal quantile plot");
-                ui.checkbox(&mut o.show_box_cox, "Box–Cox transformation (positive data)");
+                switch(ui, &mut o.show_quantiles, "Quantiles");
+                switch(ui, &mut o.show_robust, "Robust estimates");
+                switch(ui, &mut o.show_chart, "Histogram");
+                switch(ui, &mut o.show_box_plot, "Box plot");
+                switch(ui, &mut o.show_normal_fit, "Normal fit and normality tests");
+                switch(ui, &mut o.show_quantile_plot, "Normal quantile plot");
+                switch(ui, &mut o.show_box_cox, "Box–Cox transformation (positive data)");
+                switch(ui, &mut o.show_stem_leaf, "Stem and leaf");
                 ui.separator();
                 distribution_test_options(ui, o);
                 if let Ok(a) = analysis {
@@ -4576,10 +5236,10 @@ fn options_menu(
                         }
                     }
                     ui.separator();
-                    save_column_buttons(ui, a.saveable_columns(), new_columns);
+                    save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
                 }
             } else {
-                ui.checkbox(&mut o.show_chart, "Frequency chart");
+                switch(ui, &mut o.show_chart, "Frequency chart");
             }
         }
         ReportBody::Bivariate { request, analysis } => {
@@ -4612,12 +5272,12 @@ fn options_menu(
                 ui.add(egui::DragValue::new(&mut o.other_percent).range(0.0..=50.0).speed(0.5).suffix(" %"));
                 ui.label("into \"Other\" (0 = off)");
             });
-            ui.checkbox(&mut o.percent_scale, "Bar heights as percentages of the total");
+            switch(ui, &mut o.percent_scale, "Bar heights as percentages of the total");
         }
         ReportBody::MultiVari { options: o, .. } => {
-            ui.checkbox(&mut o.show_values, "Individual values");
-            ui.checkbox(&mut o.show_ranges, "Ranges view (range within each cell, with limits)");
-            ui.checkbox(&mut o.show_cells, "Cell summary table");
+            switch(ui, &mut o.show_values, "Individual values");
+            switch(ui, &mut o.show_ranges, "Ranges view (range within each cell, with limits)");
+            switch(ui, &mut o.show_cells, "Cell summary table");
             ui.add_enabled_ui(o.show_values, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Replicates:");
@@ -4630,7 +5290,7 @@ fn options_menu(
             });
         }
         ReportBody::Survival { options: o, .. } => {
-            ui.checkbox(&mut o.show_band, "Confidence bands");
+            switch(ui, &mut o.show_band, "Confidence bands");
             ui.add_enabled_ui(o.show_band || o.show_table, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Band scale:");
@@ -4639,21 +5299,21 @@ fn options_menu(
                     }
                 });
             });
-            ui.checkbox(&mut o.show_weibull, "Weibull fit (dashed)");
-            ui.checkbox(&mut o.show_lognormal, "Lognormal fit (dotted)");
-            ui.checkbox(&mut o.show_table, "Product-limit table");
-            ui.checkbox(&mut o.risk_table, "Number at risk under the curves");
+            switch(ui, &mut o.show_weibull, "Weibull fit (dashed)");
+            switch(ui, &mut o.show_lognormal, "Lognormal fit (dotted)");
+            switch(ui, &mut o.show_table, "Product-limit table");
+            switch(ui, &mut o.risk_table, "Number at risk under the curves");
             ui.add_enabled_ui(o.risk_table, |ui| {
-                ui.checkbox(&mut o.risk_censored, "Also count censored rows");
+                switch(ui, &mut o.risk_censored, "Also count censored rows");
             });
-            ui.checkbox(&mut o.trend, "Log-rank test for trend (groups in order)")
+            switch(ui, &mut o.trend, "Log-rank test for trend (groups in order)")
                 .on_hover_text("Scores are the group labels when they are numbers, else 1, 2, 3, …");
         }
         ReportBody::Surface { options: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_coefficients, "Coefficient table");
-            ui.checkbox(&mut o.show_ridge, "Ridge tables (maximum and minimum response)");
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+            switch(ui, &mut o.show_coefficients, "Coefficient table");
+            switch(ui, &mut o.show_ridge, "Ridge tables (maximum and minimum response)");
+            switch(ui, &mut o.show_profiler, "Response Explorer");
+            switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             if let Ok(a) = analysis {
                 let names = a.factor_names();
                 if names.len() >= 2 {
@@ -4670,133 +5330,114 @@ fn options_menu(
         ReportBody::Mixed { profilers: o, analysis, .. } => {
             let has_predictors = matches!(analysis, Ok(a) if !a.request().predictors.is_empty());
             ui.add_enabled_ui(has_predictors, |ui| {
-                ui.checkbox(&mut o.show_profiler, "Response Explorer (population level)");
-                ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler (population level)");
+                switch(ui, &mut o.show_profiler, "Response Explorer (population level)");
+                switch(ui, &mut o.show_surface_profiler, "3-D surface profiler (population level)");
             });
             if let Ok(a) = analysis {
                 ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::Nonlinear { profilers: o, analysis: Ok(a), .. } => {
             ui.add_enabled_ui(a.surface_model().is_some(), |ui| {
-                ui.checkbox(&mut o.show_profiler, "Response Explorer");
-                ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+                switch(ui, &mut o.show_profiler, "Response Explorer");
+                switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             });
             ui.separator();
-            save_column_buttons(ui, a.saveable_columns(), new_columns);
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
         }
         ReportBody::Glm { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+            switch(ui, &mut o.show_profiler, "Response Explorer");
+            switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             if let Ok(a) = analysis {
                 ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
+            }
+        }
+        ReportBody::RegressionModel { profilers: o, analysis, .. } => {
+            switch(ui, &mut o.show_profiler, "Response Explorer");
+            switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
+            if let Ok(a) = analysis {
+                ui.separator();
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::ProportionalHazards { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+            switch(ui, &mut o.show_profiler, "Response Explorer");
+            switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             if let Ok(a) = analysis {
                 ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::SurvivalRegression { profilers: o, analysis, .. } => {
             let has_predictors = matches!(analysis, Ok(a) if !a.request().predictors.is_empty());
             ui.add_enabled_ui(has_predictors, |ui| {
-                ui.checkbox(&mut o.show_profiler, "Response Explorer");
-                ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+                switch(ui, &mut o.show_profiler, "Response Explorer");
+                switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
             });
             if let Ok(a) = analysis {
                 ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::Regularized { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::DecisionTree { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::PartialLeastSquares { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::FunctionalData { profilers: o, analysis, .. } => {
             if analysis.as_ref().is_ok_and(|a| a.has_model()) {
-                ui.checkbox(&mut o.show_profiler, "Curve Explorer");
-                ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
+                switch(ui, &mut o.show_profiler, "Curve Explorer");
+                switch(ui, &mut o.show_surface_profiler, "3-D surface profiler");
                 ui.separator();
             }
             if let Ok(a) = analysis {
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
+                save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
             }
         }
         ReportBody::Mars { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::NeuralNetwork { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::GaussianProcess { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a.as_ref() });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::SupportVectorMachine { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::BoostedTrees { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::RandomForest { profilers: o, analysis, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer");
-            ui.checkbox(&mut o.show_surface_profiler, "3-D surface profiler");
-            if let Ok(a) = analysis {
-                ui.separator();
-                save_column_buttons(ui, a.saveable_columns(), new_columns);
-            }
+            let model = analysis.as_ref().ok().map(|a| -> &dyn app_model::SurfaceModel { a });
+            let columns = analysis.as_ref().map(|a| saveable(ui, a, |a| a.saveable_columns())).unwrap_or_default();
+            predictive_options(ui, o, model, columns, new_columns, rows);
         }
         ReportBody::Mixture { profilers: o, .. } => {
-            ui.checkbox(&mut o.show_profiler, "Response Explorer (moving one component rescales the others)");
+            switch(ui, &mut o.show_profiler, "Response Explorer (moving one component rescales the others)");
         }
         ReportBody::Comparison { current, analysis, .. } => {
             ui.label(RichText::new("Settings (the report updates as you change them)").strong());
@@ -4810,11 +5451,11 @@ fn options_menu(
             match analysis {
                 Ok(ComparisonReport::PValues(a)) => {
                     ui.separator();
-                    save_column_buttons(ui, a.saveable_columns(), new_columns);
+                    save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
                 }
                 Ok(ComparisonReport::Area(a)) => {
                     ui.separator();
-                    save_column_buttons(ui, a.saveable_columns(), new_columns);
+                    save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
                 }
                 Ok(ComparisonReport::Screening(a)) => {
                     ui.separator();
@@ -4836,28 +5477,31 @@ fn options_menu(
                 }
                 Ok(ComparisonReport::Signal(a)) => {
                     ui.separator();
-                    save_column_buttons(ui, a.saveable_columns(), new_columns);
+                    save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
                 }
                 _ => {}
             }
         }
         ReportBody::Pca { analysis: Ok(a), .. } => {
             // The first three components; scripts can save any.
-            let mut columns = a.saveable_columns();
-            columns.truncate(3);
+            let columns = saveable(ui, a, |a| {
+                let mut c = a.saveable_columns();
+                c.truncate(3);
+                c
+            });
             save_column_buttons(ui, columns, new_columns);
         }
         ReportBody::Graph { spec, view } => graph_view::output::options_menu(ui, spec, view),
         ReportBody::Scatter3d { options: o, .. } => {
-            ui.checkbox(&mut o.drop_lines, "Drop lines");
+            switch(ui, &mut o.drop_lines, "Drop lines");
             if ui.button("Reset view").clicked() {
                 o.camera = app_model::Camera::default();
                 ui.close_menu();
             }
         }
         ReportBody::DataSurface { request, options: o, .. } => {
-            ui.checkbox(&mut o.contour_plot, "Contour plot");
-            ui.checkbox(&mut o.surface, "3-D surface");
+            switch(ui, &mut o.contour_plot, "Contour plot");
+            switch(ui, &mut o.surface, "3-D surface");
             ui.separator();
             ui.label("Surface through the data:");
             for m in app_model::SurfaceFit::ALL {
@@ -4877,32 +5521,32 @@ fn options_menu(
                 ui.close_menu();
             }
         }
-        ReportBody::Cluster { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
+        ReportBody::Cluster { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
         ReportBody::OutlierDistances { analysis: Ok(a), .. } => {
-            save_column_buttons(ui, a.saveable_columns(), new_columns);
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
         }
-        ReportBody::ItemAnalysis { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
+        ReportBody::ItemAnalysis { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
         ReportBody::FactorAnalysis { analysis: Ok(a), .. } => {
-            save_column_buttons(ui, a.saveable_columns(), new_columns);
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
         }
         ReportBody::DiscriminantAnalysis { analysis: Ok(a), .. } => {
-            save_column_buttons(ui, a.saveable_columns(), new_columns);
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
         }
         ReportBody::GaussianMixture { analysis: Ok(a), .. } => {
-            save_column_buttons(ui, a.saveable_columns(), new_columns);
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns);
         }
-        ReportBody::LatentClass { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
+        ReportBody::LatentClass { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
         ReportBody::TextExploration { analysis: Ok(a), .. } => {
-            save_column_buttons(ui, a.saveable_columns(), new_columns)
+            save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns)
         }
-        ReportBody::TopicModel { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
-        ReportBody::Sentiment { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
-        ReportBody::Embedding { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
-        ReportBody::Imputation { analysis: Ok(a), .. } => save_column_buttons(ui, a.saveable_columns(), new_columns),
+        ReportBody::TopicModel { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
+        ReportBody::Sentiment { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
+        ReportBody::Embedding { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
+        ReportBody::Imputation { analysis: Ok(a), .. } => save_column_buttons(ui, saveable(ui, a, |a| a.saveable_columns()), new_columns),
         ReportBody::ImageAnalysis { request, analysis, .. } => {
             crate::image_analysis_dialog::options_menu(ui, request);
             if let Ok(a) = analysis {
-                let columns = a.saveable_columns();
+                let columns = saveable(ui, a, |a| a.saveable_columns());
                 if !columns.is_empty() {
                     ui.separator();
                     save_column_buttons(ui, columns, new_columns);
@@ -4912,7 +5556,7 @@ fn options_menu(
         ReportBody::SignalProcessing { request, analysis, .. } => {
             crate::signal_processing_dialog::options_menu(ui, request);
             if let Ok(a) = analysis {
-                let columns = a.saveable_columns();
+                let columns = saveable(ui, a, |a| a.saveable_columns());
                 if !columns.is_empty() {
                     ui.separator();
                     save_column_buttons(ui, columns, new_columns);
@@ -4922,7 +5566,7 @@ fn options_menu(
         ReportBody::SeriesExplore { request, analysis, .. } => {
             crate::series_explore_dialog::options_menu(ui, request);
             if let Ok(a) = analysis {
-                let columns = a.saveable_columns();
+                let columns = saveable(ui, a, |a| a.saveable_columns());
                 if !columns.is_empty() {
                     ui.separator();
                     save_column_buttons(ui, columns, new_columns);
@@ -4931,14 +5575,31 @@ fn options_menu(
         }
         _ => {}
     }
-    ui.separator();
-    if ui.button("Reset all plot views").clicked() {
+}
+
+/// The end of every report menu: fitting its plots to their data again, and
+/// removing the report (in red, and not in the read-only dashboard viewer).
+fn view_and_remove_items(ui: &mut egui::Ui, reset_views: &mut bool, remove: &mut bool) {
+    if ui.button("Reset all plot views").on_hover_text("Fit every plot of this report to its data again").clicked() {
         *reset_views = true;
         ui.close_menu();
     }
-    if ui.button("Remove report").clicked() {
+    if ui.ctx().data(|d| d.get_temp::<bool>(read_only_id())).unwrap_or(false) {
+        return;
+    }
+    ui.separator();
+    let remove_item = crate::menus::MenuRow::new("Remove report").destructive();
+    if ui.add(remove_item).on_hover_text("Close this report; the status bar offers to undo it for 30 seconds").clicked() {
         *remove = true;
         ui.close_menu();
+    }
+}
+
+/// A separator, unless nothing has been added to the menu since `top` (the
+/// cursor's height before), so a menu never starts with a rule.
+fn separator_after(ui: &mut egui::Ui, top: f32) {
+    if ui.cursor().min.y > top + 1.0 {
+        ui.separator();
     }
 }
 
@@ -4959,19 +5620,19 @@ fn contour_axis_choice(ui: &mut egui::Ui, label: &str, axis: &mut usize, other: 
     });
 }
 
-/// A report table. Tables wider than the pane scroll horizontally on their own,
-/// so they never spill into neighbouring panes.
 /// Width of the bar column of an effect Pareto chart.
 const PARETO_BAR_WIDTH: f32 = 260.0;
 
 /// Effects as horizontal bars of `−log₁₀ p`, most significant first, with
 /// dashed guides at p = 0.05 and p = 0.01 and the p-value and significance
 /// stars beside each bar (so significance never rests on the bar shading).
+/// The chart sits on a card of the plot canvas's tint, its bars thick with
+/// rounded corners.
 fn effect_pareto(ui: &mut egui::Ui, e: &app_model::EffectPareto, id: impl std::hash::Hash + Copy) {
     let pal = theme::plot_palette(ui);
     let values: Vec<f64> = e.effects.iter().map(app_model::EffectSource::neg_log10_p).collect();
     let top = values.iter().copied().filter(|v| v.is_finite()).fold(2.5_f64, f64::max).ceil();
-    let row_h = ui.text_style_height(&egui::TextStyle::Body).max(14.0);
+    let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(18.0);
     let guides = [(0.05_f64, "p=.05"), (0.01, "p=.01")];
     let visuals = ui.visuals().clone();
     let guide_color = visuals.weak_text_color();
@@ -4986,8 +5647,12 @@ fn effect_pareto(ui: &mut egui::Ui, e: &app_model::EffectPareto, id: impl std::h
             y += 6.0;
         }
     };
-    egui::ScrollArea::horizontal().id_salt(("pareto_scroll", id)).show(ui, |ui| {
-        egui::Grid::new(id).striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+    let card = egui::Frame::new()
+        .fill(pal.plot_bg)
+        .corner_radius(theme::PLOT_RADIUS)
+        .inner_margin(egui::Margin::symmetric(14, 10));
+    card.show(ui, |ui| egui::ScrollArea::horizontal().id_salt(("pareto_scroll", id)).show(ui, |ui| {
+        egui::Grid::new(id).spacing([14.0, 2.0]).show(ui, |ui| {
             ui.strong("Effect");
             // Axis: guide labels above the bars.
             let (rect, _) = ui.allocate_exact_size(egui::vec2(PARETO_BAR_WIDTH, row_h), egui::Sense::hover());
@@ -5018,11 +5683,13 @@ fn effect_pareto(ui: &mut egui::Ui, e: &app_model::EffectPareto, id: impl std::h
                 let painter = ui.painter();
                 if v.is_finite() {
                     let fill = if effect.p_value < 0.05 { pal.point } else { pal.bar_fill };
+                    let thick = 14.0_f32.min(row_h - 4.0);
+                    let (top, bottom) = (rect.center().y - thick / 2.0, rect.center().y + thick / 2.0);
                     let bar = egui::Rect::from_min_max(
-                        egui::pos2(rect.left(), rect.top() + 2.0),
-                        egui::pos2(x_of(rect, v).max(rect.left() + 1.0), rect.bottom() - 2.0),
+                        egui::pos2(rect.left(), top),
+                        egui::pos2(x_of(rect, v).max(rect.left() + 8.0), bottom),
                     );
-                    painter.rect_filled(bar, 1.0, fill);
+                    painter.rect_filled(bar, 4.0, fill);
                 }
                 for (p, _) in guides {
                     dashed(painter, x_of(rect, -p.log10()), rect.top(), rect.bottom());
@@ -5039,7 +5706,7 @@ fn effect_pareto(ui: &mut egui::Ui, e: &app_model::EffectPareto, id: impl std::h
                 ui.end_row();
             }
         });
-    });
+    }));
     ui.label(
         RichText::new(format!(
             "Tests: {}. Bars past a dashed line are significant at that level; *** p < 0.001, ** p < 0.01, * p < 0.05, \
@@ -5082,7 +5749,7 @@ pub fn number_format_id() -> egui::Id {
 /// `cell` with commas between groups of three digits before the decimal
 /// point, when it is a plain number (no exponent) with at least five such
 /// digits; anything else unchanged.
-fn group_thousands(cell: &str) -> String {
+pub(crate) fn group_thousands(cell: &str) -> String {
     let t = cell.trim();
     let start = t.find(|c: char| c.is_ascii_digit());
     let Some(start) = start else { return cell.to_owned() };
@@ -5111,67 +5778,122 @@ fn fraction_chars(cell: &str) -> usize {
     cell.find('.').map_or(0, |k| cell[k..].chars().count())
 }
 
-/// A report table. Numeric columns are right-aligned in the monospaced face
-/// so digits line up (with decimal points lined up too when the setting is
-/// on); words use the text face. Returns the table's area, for its
-/// right-click menu.
-fn text_table(ui: &mut egui::Ui, table: &TextTable, id: impl std::hash::Hash + Copy) -> egui::Response {
-    let n = table.columns.len();
-    // A column is numeric when every filled cell in it is a number (the first
-    // column names rows).
-    let numeric: Vec<bool> = (0..n)
-        .map(|j| {
-            let filled = || table.rows.iter().map(|r| r[j].trim()).filter(|c| !c.is_empty());
-            j > 0 && filled().next().is_some() && filled().all(is_numeric_cell)
-        })
-        .collect();
-    // p-value columns, when the setting to mark significant ones is on.
-    let mark = ui.ctx().data(|d| d.get_temp::<bool>(mark_significant_id())).unwrap_or(true);
-    let p_columns: Vec<bool> = table.columns.iter().map(|h| mark && is_p_value_heading(h)).collect();
-    let format = ui.ctx().data(|d| d.get_temp::<NumberFormat>(number_format_id())).unwrap_or_default();
-    // The text each numeric cell shows: marked when significant, grouped
-    // when the setting is on.
-    let shown: Vec<Vec<String>> = table
+/// The significance stars of each cell of a report table: `*` to `***` in
+/// the marked p-value columns (`p_columns`, from [`significance_columns`]
+/// and the setting), empty elsewhere.
+pub(crate) fn table_stars(table: &TextTable, p_columns: &[bool]) -> Vec<Vec<&'static str>> {
+    table
         .rows
         .iter()
-        .map(|row| {
-            row.iter()
-                .enumerate()
-                .map(|(j, cell)| {
-                    if !numeric[j] {
-                        return cell.clone();
-                    }
-                    let text = if format.group_thousands { group_thousands(cell) } else { cell.trim().to_owned() };
-                    if p_columns[j] && is_significant(cell, SIGNIFICANCE_LEVEL) { format!("★ {text}") } else { text }
-                })
-                .collect()
-        })
-        .collect();
+        .map(|row| row.iter().enumerate().map(|(j, c)| if p_columns[j] { significance_stars(c) } else { "" }).collect())
+        .collect()
+}
+
+/// What [`text_table`] works out from a table's cells before drawing it:
+/// which columns are numbers, the text each cell shows, stars, decimal
+/// padding and column widths.
+struct TableLayout {
+    numeric: Vec<bool>,
+    p_columns: Vec<bool>,
+    shown: Vec<Vec<String>>,
+    stars: Vec<Vec<&'static str>>,
+    fractions: Vec<usize>,
+    star_slot: Vec<f32>,
+    widths: Vec<f32>,
+    digit: f32,
+    space: f32,
+}
+
+/// A report table. Numeric columns are right-aligned in the monospaced face
+/// so digits line up (with decimal points lined up too when the setting is
+/// on); words use the text face. Tables wider than the pane scroll
+/// horizontally on their own, so they never spill into neighbouring panes.
+/// Returns the table's area, for its right-click menu.
+fn text_table(ui: &mut egui::Ui, table: &TextTable, id: impl std::hash::Hash + Copy) -> egui::Response {
+    let n = table.columns.len();
+    // p-value columns, when the setting to mark significant ones is on (the
+    // adjusted ones where the table has them).
+    let mark = ui.ctx().data(|d| d.get_temp::<bool>(mark_significant_id())).unwrap_or(true);
+    let format = ui.ctx().data(|d| d.get_temp::<NumberFormat>(number_format_id())).unwrap_or_default();
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let text_font = egui::TextStyle::Body.resolve(ui.style());
-    let measure = |text: &str, font: &egui::FontId| {
-        ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x)
+    let heading_font = theme::strong_font(ui, text_font.size * 0.92);
+    // The layout is worked out once per table and settings, not every frame
+    // (it measures every cell). The table is known by its cells: hashing them
+    // costs far less than measuring them.
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&table.columns, &table.rows).hash(&mut h);
+        (mark, format.group_thousands, format.align_decimals).hash(&mut h);
+        (mono.size.to_bits(), text_font.size.to_bits(), heading_font.size.to_bits()).hash(&mut h);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut h);
+        h.finish()
     };
-    let digit = measure("0", &mono);
-    // Per numeric column, the longest fraction: shorter ones are padded on
-    // the right by the difference, so decimal points share one position.
-    let fractions: Vec<usize> = (0..n)
-        .map(|j| {
-            if numeric[j] && format.align_decimals {
-                shown.iter().map(|r| fraction_chars(&r[j])).max().unwrap_or(0)
-            } else {
-                0
-            }
-        })
-        .collect();
+    let layout = crate::dialog_kit::cached(ui.ctx(), egui::Id::new(("text_table_layout", id)), key, || {
+        // A column is numeric when every filled cell in it is a number (the
+        // first column names rows).
+        let numeric: Vec<bool> = (0..n)
+            .map(|j| {
+                let filled = || table.rows.iter().map(|r| r[j].trim()).filter(|c| !c.is_empty());
+                j > 0 && filled().next().is_some() && filled().all(is_numeric_cell)
+            })
+            .collect();
+        let p_columns: Vec<bool> = significance_columns(&table.columns).into_iter().map(|p| mark && p).collect();
+        // The text each numeric cell shows: grouped when the setting is on.
+        let shown: Vec<Vec<String>> = table
+            .rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(j, cell)| {
+                        if !numeric[j] {
+                            return cell.clone();
+                        }
+                        if format.group_thousands { group_thousands(cell) } else { cell.trim().to_owned() }
+                    })
+                    .collect()
+            })
+            .collect();
+        let stars = table_stars(table, &p_columns);
+        let measure = |text: &str, font: &egui::FontId| {
+            ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x)
+        };
+        let digit = measure("0", &mono);
+        // Per numeric column, the longest fraction: shorter ones are padded
+        // on the right by the difference, so decimal points share one
+        // position.
+        let fractions: Vec<usize> = (0..n)
+            .map(|j| {
+                if numeric[j] && format.align_decimals {
+                    shown.iter().map(|r| fraction_chars(&r[j])).max().unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let pad = |j: usize, text: &str| (fractions[j] - fraction_chars(text).min(fractions[j])) as f32 * digit;
+        // A p-value column with stars keeps a slot for them after its values
+        // (a space and three stars wide), so the values stay lined up whether
+        // or not they carry stars.
+        let star_slot: Vec<f32> = (0..n)
+            .map(|j| if stars.iter().any(|r| !r[j].is_empty()) { measure(" ***", &mono) } else { 0.0 })
+            .collect();
+        let space = measure(" ", &mono);
+        let widths: Vec<f32> = (0..n)
+            .map(|j| {
+                let font = if numeric[j] { &mono } else { &text_font };
+                let cells =
+                    shown.iter().map(|r| measure(&r[j], font) + pad(j, &r[j])).fold(0.0_f32, f32::max) + star_slot[j];
+                cells.max(measure(&table.columns[j], &heading_font))
+            })
+            .collect();
+        TableLayout { numeric, p_columns, shown, stars, fractions, star_slot, widths, digit, space }
+    });
+    let TableLayout { numeric, p_columns, shown, stars, fractions, star_slot, widths, digit, space } = &*layout;
+    let (digit, space) = (*digit, *space);
     let pad = |j: usize, text: &str| (fractions[j] - fraction_chars(text).min(fractions[j])) as f32 * digit;
-    let widths: Vec<f32> = (0..n)
-        .map(|j| {
-            let font = if numeric[j] { &mono } else { &text_font };
-            let cells = shown.iter().map(|r| measure(&r[j], font) + pad(j, &r[j])).fold(0.0_f32, f32::max);
-            cells.max(measure(&table.columns[j], &text_font))
-        })
-        .collect();
     let height = ui.text_style_height(&egui::TextStyle::Body);
     let right_aligned = |ui: &mut egui::Ui, text: &str, width: f32, font: &egui::FontId, color: egui::Color32| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -5182,6 +5904,7 @@ fn text_table(ui: &mut egui::Ui, table: &TextTable, id: impl std::hash::Hash + C
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
             let at = rect.right_center() - egui::vec2(pad, 0.0);
             ui.painter().text(at, egui::Align2::RIGHT_CENTER, text, font.clone(), color);
+            rect
         };
     let area = egui::ScrollArea::horizontal()
         .id_salt(("table_scroll", id))
@@ -5189,46 +5912,69 @@ fn text_table(ui: &mut egui::Ui, table: &TextTable, id: impl std::hash::Hash + C
         // columns are not mistaken for the whole table.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
-            egui::Grid::new(id)
-                .striped(true)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    let strong = ui.visuals().strong_text_color();
-                    for (j, heading) in table.columns.iter().enumerate() {
+            // Rows are parted by hairlines (no stripes), under a heading row
+            // in semibold secondary text with a firmer rule.
+            let spacing = egui::vec2(20.0, 9.0);
+            let grid = egui::Grid::new(id).spacing(spacing).show(ui, |ui| {
+                let chrome = theme::Chrome::of(ui);
+                // Where the rules go: drawn once the grid is laid out, across
+                // its whole width (egui can widen narrow columns past the
+                // widths measured here).
+                let mut rules: Vec<(f32, egui::Color32)> = Vec::new();
+                let rule_at = |ui: &egui::Ui| ui.cursor().min.y - spacing.y / 2.0;
+                let strong = ui.visuals().strong_text_color();
+                for (j, heading) in table.columns.iter().enumerate() {
+                    if numeric[j] {
+                        right_aligned(ui, heading, widths[j], &heading_font, chrome.secondary);
+                    } else {
+                        ui.label(RichText::new(heading).font(heading_font.clone()).color(chrome.secondary));
+                    }
+                }
+                ui.end_row();
+                rules.push((rule_at(ui), chrome.control_edge));
+                let color = ui.visuals().text_color();
+                for (r, (row, shown)) in table.rows.iter().zip(shown.iter()).enumerate() {
+                    for (j, cell) in row.iter().enumerate() {
                         if numeric[j] {
-                            right_aligned(ui, heading, widths[j], &text_font, strong);
+                            // A significant p-value gets stars and strong
+                            // text, so the cue never rests on colour alone.
+                            let mark = stars[r][j];
+                            // Cells flagged with a sign glyph (e.g. adjusted
+                            // residuals) are emphasized too.
+                            let flagged = cell.trim_end().ends_with(['▲', '▼']);
+                            let text = &shown[j];
+                            let ink = if !mark.is_empty() || flagged { strong } else { color };
+                            let rect = right_padded(ui, text, widths[j], pad(j, text) + star_slot[j], &mono, ink);
+                            if !mark.is_empty() {
+                                let at = rect.right_center() - egui::vec2(star_slot[j] - space, 0.0);
+                                ui.painter().text(at, egui::Align2::LEFT_CENTER, mark, mono.clone(), ink);
+                            }
+                        } else if j > 0 && is_numeric_cell(cell) {
+                            ui.monospace(cell);
                         } else {
-                            ui.strong(heading);
+                            // Text cells keep their whole text on one line; a
+                            // table wider than the pane scrolls.
+                            ui.add(egui::Label::new(cell).extend());
                         }
                     }
                     ui.end_row();
-                    let color = ui.visuals().text_color();
-                    for (row, shown) in table.rows.iter().zip(&shown) {
-                        for (j, cell) in row.iter().enumerate() {
-                            if numeric[j] {
-                                // A significant p-value gets a mark and strong
-                                // text, so the cue never rests on colour alone.
-                                let significant = p_columns[j] && is_significant(cell, SIGNIFICANCE_LEVEL);
-                                // Cells flagged with a sign glyph (e.g. adjusted
-                                // residuals) are emphasized too.
-                                let flagged = cell.trim_end().ends_with(['▲', '▼']);
-                                let text = &shown[j];
-                                let ink = if significant || flagged { strong } else { color };
-                                right_padded(ui, text, widths[j], pad(j, text), &mono, ink);
-                            } else if j > 0 && is_numeric_cell(cell) {
-                                ui.monospace(cell);
-                            } else {
-                                // Text cells keep their whole text on one line; a
-                                // table wider than the pane scrolls.
-                                ui.add(egui::Label::new(cell).extend());
-                            }
-                        }
-                        ui.end_row();
-                    }
-                })
-                .response
-                .rect
+                    rules.push((rule_at(ui), chrome.separator));
+                }
+                rules
+            });
+            let rect = grid.response.rect;
+            for (y, color) in grid.inner {
+                ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0_f32, color));
+            }
+            // A table cut off at the pane's edge fades there, with a ▸.
+            crate::dialog_kit::horizontal_overflow_cues(ui);
+            rect
         });
+    // A key under a table that shows stars, naming what they mean there.
+    if stars.iter().any(|r| r.iter().any(|s| !s.is_empty())) {
+        let adjusted = table.columns.iter().zip(p_columns.iter()).any(|(h, p)| *p && app_model::report::is_adjusted_p_heading(h));
+        ui.label(RichText::new(significance_key(adjusted)).small().color(theme::Chrome::of(ui).secondary));
+    }
     ui.interact(area.inner, ui.make_persistent_id(("table_menu", id)), egui::Sense::click())
 }
 
@@ -5258,7 +6004,7 @@ fn forecast_save_item(
             Some(Ok(t)) => new_tables.push((t, true)),
             Some(Err(e)) => {
                 let message = format!("Could not save the forecasts: {e}");
-                ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), (false, message)));
+                set_figure_status(ui.ctx(), report, (false, message));
             }
             None => {}
         }
@@ -5292,7 +6038,7 @@ fn limits_save_item(
             Some(Ok(t)) => new_tables.push((t, true)),
             Some(Err(e)) => {
                 let message = format!("Could not save the limits: {e}");
-                ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), (false, message)));
+                set_figure_status(ui.ctx(), report, (false, message));
             }
             None => {}
         }
@@ -5308,7 +6054,7 @@ fn table_menu_items(
     title: &str,
     report: u64,
     new_tables: &mut Vec<(DataTable, bool)>,
-    bootstrap: Option<&(SavedReport, String)>,
+    bootstrap: Option<(&SavedReport, &str)>,
 ) {
     if ui
         .button("Copy table")
@@ -5317,7 +6063,7 @@ fn table_menu_items(
     {
         ui.ctx().copy_text(table.to_tsv());
         let message = format!("Copied the {title} table ({} rows)", table.rows.len());
-        ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), (true, message)));
+        set_figure_status(ui.ctx(), report, (true, message));
         ui.close_menu();
     }
     for (label, tip, keep) in [
@@ -5333,7 +6079,7 @@ fn table_menu_items(
                 Ok(t) => new_tables.push((t, keep)),
                 Err(e) => {
                     let message = format!("Could not make a data table: {e}");
-                    ui.ctx().data_mut(|d| d.insert_temp(figure_status_id(report), (false, message)));
+                    set_figure_status(ui.ctx(), report, (false, message));
                 }
             }
             ui.close_menu();
@@ -5399,6 +6145,9 @@ fn plot_sections(sections: &[ReportSection]) -> Vec<((SectionKind, usize), Strin
 pub struct PlotState {
     /// Plot-coordinate start of an in-progress box selection.
     brush_start: Option<[f64; 2]>,
+    /// The plot is round or a triangle (a pie, wind rose or ternary plot)
+    /// with no straight axes, so the axis rulers' end marks are not drawn.
+    pub(crate) round: bool,
     /// Limits set by axis dragging; `None` means fit to the data.
     bounds: Option<ViewBounds>,
     /// Axis drag in progress.
@@ -5455,6 +6204,9 @@ pub struct PlotState {
     /// The axis breaks the view was fitted for (`[x, y]`); new breaks
     /// change the drawn units, so the view is fitted again.
     drawn_breaks: [stat_viz::AxisBreaks; 2],
+    /// The room the axes took last frame (the plot's size less its canvas),
+    /// from which an equal-scale plot's canvas is shaped like its data.
+    axis_room: Option<egui::Vec2>,
 }
 
 impl PlotState {
@@ -5516,6 +6268,49 @@ impl PlotState {
         };
     }
 
+    /// The size to draw a plot at whose default size is `size` and whose
+    /// plot widget is `height` tall (with room for category labels): at
+    /// equal scale, until the user picks a width with the grip, narrowed so
+    /// that the canvas inside the axes takes the shape of `view` at the
+    /// plot's scale ratio, with `beside` (a colour bar) next to it. The
+    /// shared scale then frames the data, instead of widening the shorter
+    /// axis across a wide pane and leaving the data in a narrow band. Never
+    /// narrower than the narrowest plot; other plots keep `size`.
+    fn fitted_to_scale(
+        &self,
+        axes: &PlotAxes,
+        size: egui::Vec2,
+        height: f32,
+        view: Option<ViewBounds>,
+        beside: f32,
+    ) -> egui::Vec2 {
+        let (Some(aspect), None, Some(v)) = (axes.data_aspect(), self.size.width, view) else {
+            return size;
+        };
+        let (w, h) = (v.x_max - v.x_min, v.y_max - v.y_min);
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && aspect > 0.0) {
+            return size;
+        }
+        // Until the plot has been drawn once, room for typical axes.
+        let room = self.axis_room.unwrap_or(egui::vec2(56.0, 44.0));
+        let canvas_height = f64::from((height - room.y).max(1.0));
+        let canvas_width = (canvas_height * w / (h * aspect)) as f32;
+        let width = (canvas_width + room.x + beside).min(size.x).max(crate::plot_size::MIN_PLOT_WIDTH.min(size.x));
+        egui::vec2(width, size.y)
+    }
+
+    /// Note the room the axes took around the canvas of a plot drawn
+    /// `drawn` big (see [`PlotState::fitted_to_scale`]); asks for another
+    /// frame while it changes, so the canvas settles on the data's shape.
+    fn keep_axis_room(&mut self, ui: &egui::Ui, axes: &PlotAxes, drawn: egui::Vec2, canvas: egui::Rect) {
+        let room = drawn - canvas.size();
+        let fitted = axes.data_aspect().is_some() && self.size.width.is_none();
+        if fitted && self.axis_room.is_none_or(|r| (r - room).length() > 0.5) {
+            ui.ctx().request_repaint();
+        }
+        self.axis_room = Some(room);
+    }
+
     /// A fresh state for the plot of `section`.
     fn for_section(section: &ReportSection) -> Self {
         match &section.content {
@@ -5538,7 +6333,19 @@ impl PlotState {
         let mut state = Self::default();
         let identity = spec.line_name.as_deref().is_some_and(|n| n.contains("y = x") || n == "Observed = predicted");
         state.axes.equal_scale = identity || title.starts_with("Score Plot");
+        // Lags and other counts tick at whole numbers only.
+        state.axes.x.whole_numbers |= spec.x_whole_numbers;
         state
+    }
+}
+
+/// The title above a report section's plot: only one typed in Plot
+/// settings. The default title is the section heading, which already sits
+/// right above the plot, so on screen it is left out; saved figures, which
+/// have no heading, keep it.
+fn section_plot_title(ui: &mut egui::Ui, axes: &PlotAxes, heading: &str, width: f32) {
+    if axes.title.is_some() {
+        plot_title(ui, axes, heading, width);
     }
 }
 
@@ -5577,6 +6384,9 @@ enum Glyph {
     Marker(MarkerShape, bool),
     /// A filled area with an outline.
     Area(egui::Color32),
+    /// A marked point (a class mean, a stationary point): a ring around a
+    /// small solid marker, unlike the rows' solid markers.
+    Target(MarkerShape),
 }
 
 /// One entry of a plot's key.
@@ -5620,6 +6430,10 @@ impl PlotKey {
         self.0.push(KeyItem { label: label.into(), color, glyph: Glyph::Marker(shape, filled) });
     }
 
+    fn target(&mut self, label: impl Into<String>, color: egui::Color32, shape: MarkerShape) {
+        self.0.push(KeyItem { label: label.into(), color, glyph: Glyph::Target(shape) });
+    }
+
     fn area(&mut self, label: impl Into<String>, fill: egui::Color32, stroke: egui::Color32) {
         self.0.push(KeyItem { label: label.into(), color: stroke, glyph: Glyph::Area(fill) });
     }
@@ -5639,17 +6453,20 @@ impl PlotKey {
         if self.0.is_empty() {
             return;
         }
+        // Entries wrap onto more lines as wholes, each glyph with its label.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for item in &self.0 {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 12.0), egui::Sense::hover());
-                paint_glyph(ui.painter(), rect, item);
-                if self.1 {
-                    self.label(ui, &item.label);
-                } else {
-                    ui.label(RichText::new(&item.label).small());
-                }
-                ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 14.0;
+            for (k, item) in self.0.iter().enumerate() {
+                crate::dialog_kit::unbroken(ui, ("key_entry", k, item.label.as_str()), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 12.0), egui::Sense::hover());
+                    paint_glyph(ui.painter(), rect, item);
+                    if self.1 {
+                        self.label(ui, &item.label);
+                    } else {
+                        ui.label(RichText::new(&item.label).small());
+                    }
+                });
             }
         });
     }
@@ -5676,7 +6493,31 @@ fn paint_glyph(painter: &egui::Painter, rect: egui::Rect, item: &KeyItem) {
             painter.rect(rect.shrink2(egui::vec2(2.0, 1.0)), 2.0_f32, fill, stroke, egui::StrokeKind::Inside);
         }
         Glyph::Marker(shape, filled) => paint_marker(painter, c, 4.0, shape, item.color, filled),
+        Glyph::Target(shape) => {
+            paint_marker(painter, c, 6.0, shape, item.color, false);
+            paint_marker(painter, c, 2.5, shape, item.color, true);
+        }
     }
+}
+
+/// Radius of the ring of a marked point (see [`draw_target_marks`]).
+const TARGET_RADIUS: f32 = 8.0;
+
+/// Marked points among a plot's rows (class means, stationary points): a
+/// patch of canvas, a ring and a small solid marker in the group's colour
+/// and shape, so they read apart from the solid row markers around them.
+fn draw_target_marks(
+    plot: &mut egui_plot::PlotUi,
+    points: &[[f64; 2]],
+    shape: MarkerShape,
+    color: egui::Color32,
+    pal: &theme::PlotPalette,
+    name: &str,
+) {
+    let pts = || PlotPoints::from(points.to_vec());
+    plot.points(Points::new(pts()).shape(shape).radius(TARGET_RADIUS).color(pal.plot_bg.gamma_multiply(0.9)));
+    plot.points(Points::new(pts()).shape(shape).radius(TARGET_RADIUS).filled(false).color(color));
+    plot.points(Points::new(pts()).shape(shape).radius(3.0_f32).color(color).name(name));
 }
 
 pub(crate) fn paint_marker(
@@ -5814,7 +6655,9 @@ macro_rules! with_x_ticks {
                     if turned {
                         return String::new();
                     }
-                    labels.iter().find(|t| (t.0 - mark.value).abs() < 1e-9).map(|t| t.1.clone()).unwrap_or_default()
+                    let text = labels.iter().find(|t| (t.0 - mark.value).abs() < 1e-9).map(|t| t.1.clone());
+                    // A space on the plot's side leaves room for the labels' gap from the axis.
+                    text.filter(|t| !t.is_empty()).map(|t| t + " ").unwrap_or_default()
                 })
             }
             None => plot,
@@ -5831,11 +6674,23 @@ macro_rules! with_y_ticks {
             Some(ticks) => {
                 let positions: Vec<f64> = ticks.iter().map(|t| t.0).collect();
                 let labels = ticks.clone();
-                plot.y_grid_spacer(move |_input| {
+                // Labels closer than a line of text to the one below are
+                // left out (a probability scale's crowded tails), so they
+                // never print over each other; their grid lines stay.
+                let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::<f64>::new()));
+                let shown_for_spacer = std::rc::Rc::clone(&shown);
+                plot.y_grid_spacer(move |input: egui_plot::GridInput| {
+                    let units_per_point = input.base_step_size / 8.0;
+                    *shown_for_spacer.borrow_mut() = crate::plot_axes::spaced_labels(&positions, units_per_point, 14.0);
                     positions.iter().map(|&value| GridMark { value, step_size: 1e6 }).collect()
                 })
                 .y_axis_formatter(move |mark, _range| {
-                    labels.iter().find(|t| (t.0 - mark.value).abs() < 1e-9).map(|t| t.1.clone()).unwrap_or_default()
+                    if !shown.borrow().iter().any(|v| (v - mark.value).abs() < 1e-9) {
+                        return String::new();
+                    }
+                    let text = labels.iter().find(|t| (t.0 - mark.value).abs() < 1e-9).map(|t| t.1.clone());
+                    // A space on the plot's side leaves room for the labels' gap from the axis.
+                    text.filter(|t| !t.is_empty()).map(|t| t + " ").unwrap_or_default()
                 })
             }
             None => plot,
@@ -5849,6 +6704,8 @@ mod graph_view;
 pub use graph_view::ColumnDrag;
 pub(crate) use graph_view::condition_editor;
 pub use graph_view::output::open_pipeline;
+#[cfg(target_os = "ios")]
+pub use graph_view::output::PIPELINE_TITLE;
 
 /// A soft halo under points in the dark appearance (nothing in the light one):
 /// a wider, translucent disc of the point color.
@@ -5894,6 +6751,31 @@ fn dense_points_note(n: usize) -> String {
     )
 }
 
+/// How the points of a report plot are drawn for their number: full size up
+/// to [`DensePoints::FEW`] points, then smaller (by the square root of the
+/// crowding, so the ink stays about the same), and fainter when curves are
+/// drawn over them, so the curves stay readable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DensePoints {
+    radius: f32,
+    alpha: f32,
+}
+
+impl DensePoints {
+    /// Points drawn at full size.
+    const FEW: usize = 120;
+    /// The smallest radius, in points.
+    const MIN_RADIUS: f32 = 2.5;
+
+    fn look(n: usize, curves: bool) -> Self {
+        if n <= Self::FEW {
+            return Self { radius: POINT_RADIUS, alpha: 1.0 };
+        }
+        let radius = (POINT_RADIUS * (Self::FEW as f32 / n as f32).sqrt()).max(Self::MIN_RADIUS);
+        Self { radius, alpha: if curves { 0.55 } else { 1.0 } }
+    }
+}
+
 fn glow(
     plot: &mut egui_plot::PlotUi,
     points: &[[f64; 2]],
@@ -5913,13 +6795,13 @@ fn glow(
 fn pairwise_menu(ui: &mut egui::Ui, pairwise: &mut Option<app_model::ComparisonMethod>) {
     use app_model::ComparisonMethod;
     let current = pairwise.map_or("None", ComparisonMethod::label);
-    ui.menu_button(format!("Pairwise comparisons: {current}"), |ui| {
+    crate::menus::submenu(ui, format!("Pairwise comparisons: {current}"), |ui| {
         for method in ComparisonMethod::MEANS {
-            if ui.radio_value(pairwise, Some(method), method.label()).on_hover_text(pairwise_hint(method)).clicked() {
+            if crate::dialog_kit::radio_value(ui, pairwise, Some(method), method.label()).on_hover_text(pairwise_hint(method)).clicked() {
                 ui.close_menu();
             }
         }
-        if ui.radio_value(pairwise, None, "None").on_hover_text("No pairwise comparisons").clicked() {
+        if crate::dialog_kit::radio_value(ui, pairwise, None, "None").on_hover_text("No pairwise comparisons").clicked() {
             ui.close_menu();
         }
     });
@@ -5946,19 +6828,19 @@ pub fn pairwise_hint(method: app_model::ComparisonMethod) -> &'static str {
 /// Options of one-way models: tests of equal variances and the pairwise
 /// comparison method (a submenu, so choosing keeps the options menu open).
 fn one_way_options(ui: &mut egui::Ui, o: &mut app_model::ReportOptions, levels: &[String]) {
-    ui.checkbox(&mut o.show_equal_variances, "Tests of equal variances (Levene, Brown–Forsythe, Bartlett)");
+    switch(ui, &mut o.show_equal_variances, "Tests of equal variances (Levene, Brown–Forsythe, Bartlett)");
     pairwise_menu(ui, &mut o.pairwise);
-    ui.add_enabled(levels.len() >= 3, egui::Checkbox::new(&mut o.linear_trend, "Linear trend across ordered levels"))
+    ui.add_enabled(levels.len() >= 3, Switch::new(&mut o.linear_trend, "Linear trend across ordered levels"))
         .on_hover_text("Tests a straight-line trend in the means across the levels in their order (three or more)");
     let current = o.control_level.and_then(|c| levels.get(c)).map_or("off", String::as_str);
-    ui.menu_button(format!("Comparisons with a control (Dunnett): {current}"), |ui| {
+    crate::menus::submenu(ui, format!("Comparisons with a control (Dunnett): {current}"), |ui| {
         ui.label(RichText::new("Compare every other level with:").weak());
         for (i, level) in levels.iter().enumerate() {
-            if ui.radio_value(&mut o.control_level, Some(i), level).clicked() {
+            if crate::dialog_kit::radio_value(ui, &mut o.control_level, Some(i), level).clicked() {
                 ui.close_menu();
             }
         }
-        if ui.radio_value(&mut o.control_level, None, "Off").clicked() {
+        if crate::dialog_kit::radio_value(ui, &mut o.control_level, None, "Off").clicked() {
             ui.close_menu();
         }
     })
@@ -5969,13 +6851,13 @@ fn one_way_options(ui: &mut egui::Ui, o: &mut app_model::ReportOptions, levels: 
         Some(app_model::BestDirection::Largest) => "larger is better",
         Some(app_model::BestDirection::Smallest) => "smaller is better",
     };
-    ui.menu_button(format!("Comparisons with the best (Hsu): {current}"), |ui| {
+    crate::menus::submenu(ui, format!("Comparisons with the best (Hsu): {current}"), |ui| {
         for (choice, label) in [
             (Some(app_model::BestDirection::Largest), "Larger is better"),
             (Some(app_model::BestDirection::Smallest), "Smaller is better"),
             (None, "Off"),
         ] {
-            if ui.radio_value(&mut o.best, choice, label).clicked() {
+            if crate::dialog_kit::radio_value(ui, &mut o.best, choice, label).clicked() {
                 ui.close_menu();
             }
         }
@@ -5995,7 +6877,7 @@ fn distribution_test_options(ui: &mut egui::Ui, o: &mut DistributionOptions) {
     };
     let mut on = o.tolerance.is_some();
     if ui
-        .checkbox(&mut on, "Tolerance interval")
+        .add(crate::dialog_kit::CheckBox::new(&mut on, "Tolerance interval"))
         .on_hover_text("Limits that contain a stated proportion of the population with stated confidence")
         .changed()
     {
@@ -6031,7 +6913,7 @@ fn distribution_test_options(ui: &mut egui::Ui, o: &mut DistributionOptions) {
     }
     let mut on = o.outliers.is_some();
     if ui
-        .checkbox(&mut on, "Outlier tests")
+        .add(crate::dialog_kit::CheckBox::new(&mut on, "Outlier tests"))
         .on_hover_text("Test whether the most extreme values are unusually far from the rest (assumes normal data)")
         .changed()
     {
@@ -6070,7 +6952,7 @@ fn distribution_test_options(ui: &mut egui::Ui, o: &mut DistributionOptions) {
                 ui.horizontal(|ui| {
                     let mut set = t.max_outliers.is_some();
                     if ui
-                        .checkbox(&mut set, "Most outliers:")
+                        .add(crate::dialog_kit::CheckBox::new(&mut set, "Most outliers:"))
                         .on_hover_text("Default: a tenth of the values, at least 1")
                         .changed()
                     {
@@ -6085,7 +6967,7 @@ fn distribution_test_options(ui: &mut egui::Ui, o: &mut DistributionOptions) {
     }
     let mut on = o.runs.is_some();
     if ui
-        .checkbox(&mut on, "Runs tests for randomness")
+        .add(crate::dialog_kit::CheckBox::new(&mut on, "Runs tests for randomness"))
         .on_hover_text("Runs above and below the median, and runs up and down, in row order")
         .changed()
     {
@@ -6095,7 +6977,7 @@ fn distribution_test_options(ui: &mut egui::Ui, o: &mut DistributionOptions) {
         ui.indent("runs_settings", |ui| {
             ui.horizontal(|ui| {
                 let mut fixed = r.reference.is_some();
-                if ui.checkbox(&mut fixed, "Runs about a value instead of the median:").changed() {
+                if switch(ui, &mut fixed, "Runs about a value instead of the median:").changed() {
                     r.reference = fixed.then_some(0.0);
                 }
                 if let Some(v) = &mut r.reference {
@@ -6190,7 +7072,7 @@ fn axis_controls(ui: &egui::Ui, response: &PlotResponse<()>, state: &mut PlotSta
                 }
             }
             let mut edit_label = false;
-            resp.context_menu(|ui| {
+            resp.styled_context_menu(|ui| {
                 if !categorical
                     && ui
                         .button("Edit tick label…")
@@ -6251,7 +7133,11 @@ fn axis_controls(ui: &egui::Ui, response: &PlotResponse<()>, state: &mut PlotSta
             Axis::X => state.axes.x.side == AxisSide::Opposite,
             Axis::Y => state.axes.y.side == AxisSide::Opposite,
         };
-        paint_axis_handles(ui, strip, axis, shown, opposite);
+        // The end marks are a hint for the ruler under the pointer: shown
+        // only while it is hovered or dragged, and never on round charts.
+        if shown.is_some() && !state.round {
+            paint_axis_handles(ui, strip, axis, shown, opposite);
+        }
     }
     if let Some(edit) = &mut state.tick_edit {
         if !plot_axes::tick_label_editor(ui, id, edit, &mut state.axes) {
@@ -6261,7 +7147,7 @@ fn axis_controls(ui: &egui::Ui, response: &PlotResponse<()>, state: &mut PlotSta
 }
 
 /// Small marks at both ends of an axis strip showing where the limit handles
-/// are; brighter while the axis is hovered or dragged.
+/// are, while the axis is hovered or dragged.
 fn paint_axis_handles(ui: &egui::Ui, strip: egui::Rect, axis: Axis, active: Option<AxisHandle>, opposite: bool) {
     let pal = theme::plot_palette(ui);
     let painter = ui.painter_at(strip.expand(2.0));
@@ -6587,8 +7473,16 @@ fn scatter_plot(
         + by_style.iter().map(|(_, p)| p.len()).sum::<usize>()
         + excluded.len();
     let rastered = shown_points > stat_viz::point_raster::POINT_BUDGET;
+    let has_curves = spec.line.is_some()
+        || spec.band.is_some()
+        || !spec.segments.is_empty()
+        || spec.groups.as_ref().is_some_and(|g| g.lines.iter().any(|l| !l.is_empty()));
+    let look = DensePoints::look(shown_points, has_curves);
+    let radius = look.radius;
+    let segments_on_top = look.alpha < 1.0;
     let revision = rows.revision();
     let mut key = PlotKey::default();
+    let special_marks = !spec.points.is_empty() && spec.annotations.as_ref().is_some_and(|n| !n.items.is_empty());
     if let Some(notes) = &spec.annotations {
         // An annotation group named like a point group (a tuning plot's chosen
         // setting) is already in the key.
@@ -6599,7 +7493,11 @@ fn scatter_plot(
                 continue;
             }
             let (color, shape) = pal.group_style(g + spec.annotation_style_offset);
-            key.marker(legend.clone(), color, shape, true);
+            if special_marks {
+                key.target(legend.clone(), color, shape);
+            } else {
+                key.marker(legend.clone(), color, shape, true);
+            }
         }
     }
     if spec.band.is_some() {
@@ -6651,24 +7549,11 @@ fn scatter_plot(
     if !selected.is_empty() {
         key.marker("Selected", pal.selected, MarkerShape::Circle, false);
     }
-    let size = state.size.capped(ui, 300.0);
-    plot_title(ui, &axes, title, size.x);
-    // The colour bar takes its room from the plot's width.
-    let bar_width = contours.as_ref().map_or(0.0, |c| c.bar_width(ui)).min(size.x / 3.0);
-    let start = if state.lasso { None } else { state.brush_start };
-    let outline = state.lasso_path.clone();
     let refs = std::mem::take(&mut state.reference_marks);
-    let (reset, bounds) = prepare_view(state, reset);
-    let plot = interactive_plot!(("plot", id.0, id.1), reset);
     let category = &spec.x_ticks.as_ref().map(|t| {
         let key = ui.make_persistent_id(("category_labels", "plot", id.0, id.1));
         plot_axes::CategoryAxis::new(ui, key, t, axes.category_labels)
     });
-    let plot = with_x_ticks!(ui, plot, &spec.x_ticks, category.as_ref());
-    let plot = with_axes!(plot, &axes, spec.x_ticks.is_some());
-    let plot = with_y_ticks!(plot, &spec.y_ticks);
-    let plot = plot_axes::with_broken_axes(plot, &breaks, &axes);
-    let label_backing = pal.plot_bg.gamma_multiply(0.85);
     // Pane headings sit just above the highest visible point; leave headroom so
     // they are not clipped.
     let (low_y, heading_y) = spec
@@ -6707,12 +7592,33 @@ fn scatter_plot(
         ],
         [0.0, headroom],
     );
+    // An equal-scale plot opens a little taller, with a canvas shaped like
+    // its data.
+    let size = state.size.capped(ui, if axes.data_aspect().is_some() { 360.0 } else { 300.0 });
+    let plot_height = size.y + category.as_ref().map_or(0.0, plot_axes::CategoryAxis::extra_height);
+    let full_bar = contours.as_ref().map_or(0.0, |c| c.bar_width(ui));
+    let canvas = state.last_frame.map_or(size, |f| f.size());
+    let fit_view =
+        plot_axes::view_to_show(None, reference_view(default_view, &refs), &axes, canvas, spec.x_ticks.is_some());
+    let size = state.fitted_to_scale(&axes, size, plot_height, fit_view, full_bar.min(size.x / 3.0));
+    section_plot_title(ui, &axes, title, size.x);
+    // The colour bar takes its room from the plot's width.
+    let bar_width = full_bar.min(size.x / 3.0);
+    let start = if state.lasso { None } else { state.brush_start };
+    let outline = state.lasso_path.clone();
+    let (reset, bounds) = prepare_view(state, reset);
+    let plot = interactive_plot!(("plot", id.0, id.1), reset);
+    let plot = with_x_ticks!(ui, plot, &spec.x_ticks, category.as_ref());
+    let plot = with_axes!(plot, &axes, spec.x_ticks.is_some());
+    let plot = with_y_ticks!(plot, &spec.y_ticks);
+    let plot = plot_axes::with_broken_axes(plot, &breaks, &axes);
+    state.round = spec.simplex;
     let chrome = if spec.simplex { PlotChrome::begin(ui).without_axes() } else { PlotChrome::begin(ui) };
     let response = plot
         .width(size.x - bar_width)
-        .height(size.y + category.as_ref().map_or(0.0, plot_axes::CategoryAxis::extra_height))
+        .height(plot_height)
         .x_axis_label(chrome.axis_title(&axes.x, &spec.x_label))
-        .y_axis_label(chrome.axis_title(&axes.y, &spec.y_label))
+        .y_axis_label(chrome.vertical_title(&axes.y, &spec.y_label, plot_height - 50.0))
         .show(ui, |plot| {
             let frame_size = plot.transform().frame().size();
             apply_bounds(plot, plot_axes::view_to_show(bounds, reference_view(default_view, &refs), &axes, frame_size, spec.x_ticks.is_some()));
@@ -6721,34 +7627,130 @@ fn scatter_plot(
                 c.draw_under(plot, &pal);
             }
             draw_panes(plot, &spec.panes, heading_y);
-            for segment in &spec.segments {
-                plot.line(Line::new(PlotPoints::from(segment.clone())).color(pal.chart_trace).width(1.2_f32));
+            // Line work not tied to rows (needles, branches, arrows) sits
+            // under the points, unless they are many: then it goes on top.
+            if !segments_on_top {
+                for segment in &spec.segments {
+                    plot.line(Line::new(PlotPoints::from(segment.clone())).color(pal.chart_trace).width(1.2_f32));
+                }
             }
             for run in &spec.point_runs {
                 plot.line(Line::new(PlotPoints::from(run.clone())).color(pal.point.gamma_multiply(0.6)).width(1.0_f32));
             }
             if let Some(notes) = &spec.annotations {
-                for (g, legend) in notes.groups.iter().enumerate() {
-                    let (color, shape) = pal.group_style(g + spec.annotation_style_offset);
-                    let pts: Vec<[f64; 2]> = notes.items.iter().filter(|it| it.3 == g).map(|it| [it.0, it.1]).collect();
-                    plot.points(
-                        Points::new(PlotPoints::from(pts)).shape(shape).radius(5.0_f32).color(color).name(legend),
-                    );
-                }
-                // Marker-free labels (e.g. contour values), on a backing so the line under them stays readable.
-                for (x, y, text) in &notes.labels {
-                    plot.text(
-                        Text::new(
-                            PlotPoint::new(*x, *y),
-                            RichText::new(text.as_str()).small().background_color(label_backing),
-                        )
-                        .color(pal.chart_trace)
-                        .anchor(egui::Align2::CENTER_CENTER),
-                    );
+                // Marked points among the rows' points (class means,
+                // stationary points) are drawn above them, as targets.
+                if !special_marks {
+                    for (g, legend) in notes.groups.iter().enumerate() {
+                        let (color, shape) = pal.group_style(g + spec.annotation_style_offset);
+                        let pts: Vec<[f64; 2]> =
+                            notes.items.iter().filter(|it| it.3 == g).map(|it| [it.0, it.1]).collect();
+                        plot.points(
+                            Points::new(PlotPoints::from(pts)).shape(shape).radius(5.0_f32).color(color).name(legend),
+                        );
+                    }
                 }
             }
             if let Some(c) = &contours {
                 c.draw_labels(plot, &pal);
+            }
+            if rastered {
+                let groups = spec.groups.is_some();
+                plot.add(point_picture(&pal, revision, (by_group, groups), by_style, excluded, selected));
+            } else {
+                match &spec.groups {
+                    Some(groups) => {
+                        for (g, points) in by_group.into_iter().enumerate() {
+                            let (color, shape) = pal.group_style(g);
+                            let color = color.gamma_multiply(look.alpha);
+                            let name = groups.key_label(g);
+                            glow(plot, &points, radius, color, &pal);
+                            if rim {
+                                plot.points(
+                                    Points::new(PlotPoints::from(points.clone()))
+                                        .shape(shape)
+                                        .radius(radius + 1.6)
+                                        .color(pal.plot_bg),
+                                );
+                            }
+                            plot.points(
+                                Points::new(PlotPoints::from(points))
+                                    .shape(shape)
+                                    .radius(radius)
+                                    .color(color)
+                                    .name(&name),
+                            );
+                        }
+                    }
+                    None => {
+                        for ((color, marker), points) in by_style {
+                            let color = color.map_or(pal.point, |c| theme::row_color(c, pal.dark)).gamma_multiply(look.alpha);
+                            let shape = marker.map_or(MarkerShape::Circle, theme::row_marker);
+                            glow(plot, &points, radius, color, &pal);
+                            if rim {
+                                plot.points(
+                                    Points::new(PlotPoints::from(points.clone()))
+                                        .shape(shape)
+                                        .radius(radius + 1.6)
+                                        .color(pal.plot_bg),
+                                );
+                            }
+                            plot.points(
+                                Points::new(PlotPoints::from(points)).shape(shape).radius(radius).color(color),
+                            );
+                        }
+                        let points = by_group.into_iter().next().unwrap_or_default();
+                        let point_color = pal.point.gamma_multiply(look.alpha);
+                        glow(plot, &points, radius, point_color, &pal);
+                        if rim {
+                            // A rim in the canvas colour keeps points visible on any band.
+                            plot.points(
+                                Points::new(PlotPoints::from(points.clone()))
+                                    .radius(radius + 1.6)
+                                    .color(pal.plot_bg),
+                            );
+                        }
+                        plot.points(
+                            Points::new(PlotPoints::from(points))
+                                .radius(radius)
+                                .color(point_color)
+                                .name(spec.point_label()),
+                        );
+                    }
+                }
+                if !excluded.is_empty() {
+                    plot.points(
+                        Points::new(PlotPoints::from(excluded))
+                            .shape(MarkerShape::Cross)
+                            .radius(radius)
+                            .color(pal.excluded)
+                            .name("Excluded"),
+                    );
+                }
+                if !selected.is_empty() {
+                    plot.points(
+                        Points::new(PlotPoints::from(selected))
+                            .shape(MarkerShape::Circle)
+                            .filled(false)
+                            .radius(radius + 3.0)
+                            .color(pal.selected)
+                            .name("Selected"),
+                    );
+                }
+            }
+            // Curves go above the points, so many points never bury them:
+            // per-row curves among many points first, then each group's
+            // line, then the band and the fit.
+            if segments_on_top {
+                for segment in &spec.segments {
+                    plot.line(Line::new(PlotPoints::from(segment.clone())).color(pal.chart_trace).width(1.2_f32));
+                }
+            }
+            if let Some(groups) = &spec.groups {
+                for (g, line) in groups.lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+                    let name = groups.key_label(g);
+                    plot.line(Line::new(PlotPoints::from(line.clone())).color(pal.group_style(g).0).width(1.5_f32).name(&name));
+                }
             }
             if let Some((lower, upper)) = &spec.band {
                 for curve in [lower, upper] {
@@ -6770,86 +7772,11 @@ fn scatter_plot(
                         .name(spec.line_label()),
                 );
             }
-            if rastered {
-                if let Some(groups) = &spec.groups {
-                    for (g, line) in groups.lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
-                        let name = groups.key_label(g);
-                        plot.line(
-                            Line::new(PlotPoints::from(line.clone())).color(pal.group_style(g).0).width(1.5_f32).name(&name),
-                        );
-                    }
-                }
-                let groups = spec.groups.is_some();
-                plot.add(point_picture(&pal, revision, (by_group, groups), by_style, excluded, selected));
-            } else {
-                match &spec.groups {
-                    Some(groups) => {
-                        for (g, points) in by_group.into_iter().enumerate() {
-                            let (color, shape) = pal.group_style(g);
-                            let name = groups.key_label(g);
-                            if let Some(line) = groups.lines.get(g).filter(|l| !l.is_empty()) {
-                                plot.line(
-                                    Line::new(PlotPoints::from(line.clone())).color(color).width(1.5_f32).name(&name),
-                                );
-                            }
-                            glow(plot, &points, 4.0, color, &pal);
-                            if rim {
-                                plot.points(
-                                    Points::new(PlotPoints::from(points.clone()))
-                                        .shape(shape)
-                                        .radius(5.6_f32)
-                                        .color(pal.plot_bg),
-                                );
-                            }
-                            plot.points(
-                                Points::new(PlotPoints::from(points)).shape(shape).radius(4.0_f32).color(color).name(&name),
-                            );
-                        }
-                    }
-                    None => {
-                        for ((color, marker), points) in by_style {
-                            let color = color.map_or(pal.point, |c| theme::row_color(c, pal.dark));
-                            let shape = marker.map_or(MarkerShape::Circle, theme::row_marker);
-                            glow(plot, &points, 4.0, color, &pal);
-                            if rim {
-                                plot.points(
-                                    Points::new(PlotPoints::from(points.clone()))
-                                        .shape(shape)
-                                        .radius(5.6_f32)
-                                        .color(pal.plot_bg),
-                                );
-                            }
-                            plot.points(Points::new(PlotPoints::from(points)).shape(shape).radius(4.0_f32).color(color));
-                        }
-                        let points = by_group.into_iter().next().unwrap_or_default();
-                        glow(plot, &points, 4.0, pal.point, &pal);
-                        if rim {
-                            // A rim in the canvas colour keeps points visible on any band.
-                            plot.points(Points::new(PlotPoints::from(points.clone())).radius(5.6_f32).color(pal.plot_bg));
-                        }
-                        plot.points(
-                            Points::new(PlotPoints::from(points)).radius(4.0_f32).color(pal.point).name(spec.point_label()),
-                        );
-                    }
-                }
-                if !excluded.is_empty() {
-                    plot.points(
-                        Points::new(PlotPoints::from(excluded))
-                            .shape(MarkerShape::Cross)
-                            .radius(4.0_f32)
-                            .color(pal.excluded)
-                            .name("Excluded"),
-                    );
-                }
-                if !selected.is_empty() {
-                    plot.points(
-                        Points::new(PlotPoints::from(selected))
-                            .shape(MarkerShape::Circle)
-                            .filled(false)
-                            .radius(7.0_f32)
-                            .color(pal.selected)
-                            .name("Selected"),
-                    );
+            if let (true, Some(notes)) = (special_marks, &spec.annotations) {
+                for (g, legend) in notes.groups.iter().enumerate() {
+                    let (color, shape) = pal.group_style(g + spec.annotation_style_offset);
+                    let pts: Vec<[f64; 2]> = notes.items.iter().filter(|it| it.3 == g).map(|it| [it.0, it.1]).collect();
+                    draw_target_marks(plot, &pts, shape, color, &pal, legend);
                 }
             }
             draw_rubber_band(plot, start);
@@ -6861,6 +7788,7 @@ fn scatter_plot(
             }
             stat_viz::render::draw_layer_in(plot, &refs.front, pal.dark);
         });
+    state.keep_axis_room(ui, &axes, egui::vec2(size.x - bar_width, plot_height), *response.transform.frame());
 
     // Labelled vertical ticks (a probability scale) rule at their own positions.
     let y_spacer: Option<plot_axes::Spacer> = spec.y_ticks.as_ref().map(|ticks| {
@@ -6882,19 +7810,32 @@ fn scatter_plot(
         c.paint_bar(ui, *response.transform.frame());
     }
     if let Some(notes) = &spec.annotations {
-        // Labelled markers (categories on a correspondence map, say): each
-        // name just right of its marker, moved off other markers and names.
-        let mut labels = plot_axes::LabelLayer::new(response.transform.frame().shrink(2.0));
+        // Marker-free labels (contour values, limit names) first, on halos,
+        // then labelled markers (categories on a correspondence map, say):
+        // each name just right of its marker, moved off other markers,
+        // names and the rows' points.
+        let mut labels = plot_axes::LabelLayer::new(response.transform.frame().shrink(2.0)).with_halo(&pal);
         let at = |x: f64, y: f64| response.transform.position_from_point(&PlotPoint::new(x, y));
         // Unlabelled markers (a Shepard diagram's pairs, say) get no text.
         let labelled = || notes.items.iter().filter(|it| !it.2.is_empty());
         for it in labelled() {
-            labels.avoid(egui::Rect::from_center_size(at(it.0, it.1), egui::vec2(10.0, 10.0)));
+            labels.avoid_point(at(it.0, it.1), if special_marks { TARGET_RADIUS } else { 5.0 });
+        }
+        // Names stay off the rows' points too (up to a few thousand).
+        if labelled().next().is_some() && spec.points.len() <= 3000 {
+            for p in spec.points.iter().filter(|p| !rows.is_hidden(p.row)) {
+                labels.avoid_point(at(p.x, p.y), radius);
+            }
+        }
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        for (x, y, text) in &notes.labels {
+            labels.text(ui, at(*x, *y), egui::Align2::CENTER_CENTER, text.as_str(), small.clone(), pal.chart_trace);
         }
         let font = egui::TextStyle::Body.resolve(ui.style());
         for it in labelled() {
             let color = pal.group_style(it.3).0;
-            let pos = at(it.0, it.1) + egui::vec2(7.0, 0.0);
+            let gap = if special_marks { TARGET_RADIUS + 3.0 } else { 7.0 };
+            let pos = at(it.0, it.1) + egui::vec2(gap, 0.0);
             labels.text(ui, pos, egui::Align2::LEFT_CENTER, it.2.as_str(), font.clone(), color);
         }
         labels.paint(ui);
@@ -7109,13 +8050,35 @@ fn survival_plot(
     // markers are ends of observation rather than censored lifetimes.
     let estimate = spec.estimate.as_deref().unwrap_or("Kaplan–Meier");
     let hollow = if spec.estimate.is_some() { "end of observation" } else { "censored" };
+    // Each curve's colour, marker and line pattern: its own colour, solid,
+    // unless the spec splits curves two ways (colour by one, pattern by
+    // the other).
+    let styled = spec.styles.len() == spec.curves.len() && !spec.styles.is_empty();
+    let style = |g: usize| -> (egui::Color32, MarkerShape, LinePattern) {
+        match spec.styles.get(g).filter(|_| styled) {
+            Some(&(c, pattern)) => {
+                let (color, shape) = pal.group_style(c);
+                (color, shape, pattern)
+            }
+            None if grouped => {
+                let (color, shape) = pal.group_style(g);
+                (color, shape, LinePattern::Solid)
+            }
+            None => (pal.point, MarkerShape::Circle, LinePattern::Solid),
+        }
+    };
     let mut key = PlotKey::default();
     for (g, curve) in spec.curves.iter().enumerate() {
-        let (color, shape) = if grouped { pal.group_style(g) } else { (pal.point, MarkerShape::Circle) };
+        let (color, shape, pattern) = style(g);
         let label = if grouped { curve.label.clone() } else { estimate.to_owned() };
-        key.line(label.clone(), color, LinePattern::Solid);
+        key.line(label.clone(), color, pattern);
         for (name, pattern, _) in &curve.fitted {
             key.line(if grouped { format!("{name} ({label})") } else { name.clone() }, color, *pattern);
+        }
+        // Styled curves share one key entry for events and one for
+        // censoring (the marker's colour and shape follow the curve's).
+        if styled {
+            continue;
         }
         let has =
             |cens: bool| spec.membership.iter().zip(&spec.censored).any(|(&m, &c)| m.min(n - 1) == g && c == cens);
@@ -7124,6 +8087,15 @@ fn survival_plot(
         }
         if has(true) {
             key.marker(if grouped { format!("{label}: {hollow}") } else { capitalized(hollow) }, color, shape, false);
+        }
+    }
+    if styled {
+        let ink = ui.visuals().text_color();
+        if spec.censored.iter().any(|c| !c) {
+            key.marker("Event (in the curve's colour)", ink, MarkerShape::Circle, true);
+        }
+        if spec.censored.iter().any(|&c| c) {
+            key.marker(format!("{} (in the curve's colour)", capitalized(hollow)), ink, MarkerShape::Circle, false);
         }
     }
     if !selected.is_empty() {
@@ -7143,7 +8115,7 @@ fn survival_plot(
     spec.points.iter().for_each(|p| extent.add([p.x, p.y]));
     let default_view = extent.view([AxisFit::Auto, AxisFit::Auto], [if grouped { 0.08 } else { 0.0 }, 0.0]);
     let size = state.size.capped(ui, 320.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -7163,7 +8135,7 @@ fn survival_plot(
             apply_bounds(plot, plot_axes::view_to_show(bounds, reference_view(default_view, &refs), &axes, frame_size, false));
             stat_viz::render::draw_layer_in(plot, &refs.back, pal.dark);
             for (g, curve) in spec.curves.iter().enumerate() {
-                let (color, shape) = if grouped { pal.group_style(g) } else { (pal.point, MarkerShape::Circle) };
+                let (color, shape, pattern) = style(g);
                 let label = if grouped { curve.label.clone() } else { estimate.to_owned() };
                 for piece in &curve.band {
                     let [x0, x1, lo, hi] = *piece;
@@ -7175,7 +8147,18 @@ fn survival_plot(
                         );
                     }
                 }
-                plot.line(Line::new(PlotPoints::from(curve.steps.clone())).color(color).width(2.0_f32).name(&label));
+                let steps_style = match pattern {
+                    LinePattern::Solid => LineStyle::Solid,
+                    LinePattern::Dashed | LinePattern::DashDot => LineStyle::dashed_loose(),
+                    LinePattern::Dotted => LineStyle::dotted_dense(),
+                };
+                plot.line(
+                    Line::new(PlotPoints::from(curve.steps.clone()))
+                        .color(color)
+                        .width(2.0_f32)
+                        .style(steps_style)
+                        .name(&label),
+                );
                 for (name, pattern, line) in &curve.fitted {
                     let style = match pattern {
                         LinePattern::Solid => LineStyle::Solid,
@@ -7224,12 +8207,12 @@ fn survival_plot(
     if grouped {
         // Each group named at its curve's end, moved apart where ends crowd
         // together and kept off the axes.
-        let mut labels = plot_axes::LabelLayer::new(response.transform.frame().shrink(2.0));
+        let mut labels = plot_axes::LabelLayer::new(response.transform.frame().shrink(2.0)).with_halo(&pal);
         let font = egui::TextStyle::Body.resolve(ui.style());
         for (g, curve) in spec.curves.iter().enumerate() {
             if let Some(&[x, y]) = curve.steps.last() {
                 let at = response.transform.position_from_point(&PlotPoint::new(x, y)) + egui::vec2(4.0, 0.0);
-                labels.text(ui, at, egui::Align2::LEFT_CENTER, &curve.label, font.clone(), pal.group_style(g).0);
+                labels.text(ui, at, egui::Align2::LEFT_CENTER, &curve.label, font.clone(), style(g).0);
             }
         }
         labels.paint(ui);
@@ -7293,7 +8276,11 @@ fn number_at_risk(
     // (label, color, counts) per table row.
     let mut lines: Vec<(String, egui::Color32, Vec<String>)> = Vec::new();
     for (g, curve) in spec.curves.iter().enumerate() {
-        let color = if grouped { pal.group_style(g).0 } else { pal.point };
+        let color = match spec.styles.get(g) {
+            Some(&(c, _)) if spec.styles.len() == spec.curves.len() => pal.group_style(c).0,
+            _ if grouped => pal.group_style(g).0,
+            _ => pal.point,
+        };
         let label = if grouped { curve.label.clone() } else { "At risk".to_owned() };
         lines.push((label, color, ticks.iter().map(|&(t, _)| risk.at_risk(g, t).to_string()).collect()));
         if risk.censored {
@@ -7451,7 +8438,7 @@ fn control_chart(
         key.marker("Selected", pal.selected, MarkerShape::Circle, true);
     }
     let size = state.size.full(ui, 240.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -7683,7 +8670,7 @@ fn bar_chart(
     let mut axes = state.axes.clone();
     axes.x.time = spec.x_time;
     let size = state.size.full(ui, 240.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -7738,7 +8725,7 @@ fn bar_chart(
         .height(size.y + category.as_ref().map_or(0.0, plot_axes::CategoryAxis::extra_height))
         .include_y(0.0)
         .x_axis_label(chrome.axis_title(&axes.x, &spec.x_label))
-        .y_axis_label(chrome.axis_title(&axes.y, &spec.y_label))
+        .y_axis_label(chrome.vertical_title(&axes.y, &spec.y_label, size.y - 50.0))
         .show(ui, |plot| {
             let frame_size = plot.transform().frame().size();
             apply_bounds(plot, plot_axes::view_to_show(bounds, reference_view(default_view, &refs), &axes, frame_size, spec.x_ticks.is_some()));
@@ -7779,14 +8766,31 @@ fn bar_chart(
     // Reference-line labels beside their lines near the top (on the side with
     // more room), never across the dashes.
     let frame = *response.transform.frame();
-    let mut labels = plot_axes::LabelLayer::new(frame.shrink(2.0));
+    let mut labels = plot_axes::LabelLayer::new(frame.shrink(2.0)).with_halo(&pal);
     let small = egui::TextStyle::Small.resolve(ui.style());
-    for (x, label) in &spec.references {
-        let lx = response.transform.position_from_point_x(*x);
+    let xs: Vec<f32> = spec.references.iter().map(|(x, _)| response.transform.position_from_point_x(*x)).collect();
+    // No label runs across another reference line.
+    for &lx in &xs {
+        labels.avoid(egui::Rect::from_x_y_ranges(lx - 1.0..=lx + 1.0, frame.y_range()));
+    }
+    for (k, (_, label)) in spec.references.iter().enumerate() {
+        let lx = xs[k];
         if !(frame.left()..=frame.right()).contains(&lx) {
             continue;
         }
-        let (at, anchor) = if lx < frame.center().x {
+        // Beside a neighbouring line, the label goes on the side away from
+        // it (the outer sides of a band); else on the side with more room.
+        let neighbour = xs
+            .iter()
+            .enumerate()
+            .filter(|&(j, &o)| j != k && (o - lx).abs() < 200.0)
+            .min_by(|a, b| (a.1 - lx).abs().total_cmp(&(b.1 - lx).abs()))
+            .map(|(_, &o)| o);
+        let right_side = match neighbour {
+            Some(o) if (o - lx).abs() > 0.5 => o < lx,
+            _ => lx < frame.center().x,
+        };
+        let (at, anchor) = if right_side {
             (egui::pos2(lx + 4.0, frame.top() + 3.0), egui::Align2::LEFT_TOP)
         } else {
             (egui::pos2(lx - 4.0, frame.top() + 3.0), egui::Align2::RIGHT_TOP)
@@ -7840,7 +8844,7 @@ fn pareto_chart(
     let reset = plot_toolbar(ui, state, &info) || reset;
     let axes = state.axes.clone();
     let size = state.size.full(ui, 280.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -8015,7 +9019,13 @@ fn intensity_map_chart(
         let mut h = std::collections::hash_map::DefaultHasher::new();
         pal.dark.hash(&mut h);
         spec.value_label.hash(&mut h);
-        for v in spec.values.iter().flatten().chain(&spec.x).chain(&spec.y) {
+        // Its shape, where its values live and a sample of them, as for
+        // raster charts: hashing every cell each frame costs more than
+        // drawing it.
+        (spec.values.len(), spec.values.first().map_or(0, Vec::len), spec.values.as_ptr() as usize).hash(&mut h);
+        let total = spec.values.len() * spec.values.first().map_or(0, Vec::len);
+        let stride = (total / 4096).max(1);
+        for v in spec.values.iter().flatten().step_by(stride).chain(&spec.x).chain(&spec.y) {
             v.to_bits().hash(&mut h);
         }
         h.finish()
@@ -8036,7 +9046,7 @@ fn intensity_map_chart(
     };
     let bar = spec.color_bar(pal.dark);
     let size = state.size.capped(ui, 300.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let bar_width = crate::contour_view::color_bar_width(ui, &bar).min(size.x / 3.0);
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -8083,19 +9093,6 @@ fn intensity_map_chart(
     size_grip(ui, &mut state.size, size, response.response.rect, ui.make_persistent_id(("intensity_size", id.0, id.1)));
 }
 
-/// Where the last click on an image plot without table rows landed (axis
-/// units), for the report that drew it to act on (placing a notch on a
-/// spectrum, say). Taken once.
-#[must_use]
-#[allow(dead_code)] // read by the image analyses (spectrum notches), which build on this
-pub fn take_raster_click(ctx: &egui::Context, report: u64, kind: SectionKind) -> Option<[f64; 2]> {
-    ctx.data_mut(|d| d.remove_temp::<[f64; 2]>(raster_click_id(report, kind)))
-}
-
-fn raster_click_id(report: u64, kind: SectionKind) -> egui::Id {
-    egui::Id::new(("raster_click", report, kind))
-}
-
 /// The label of tick value `-v` from the label of `v` (a vertical axis drawn
 /// in negated units): the minus sign toggled, padding kept.
 fn negated_label(text: String) -> String {
@@ -8114,8 +9111,7 @@ fn negated_label(text: String) -> String {
 /// colour bar beside the plot, hover text with the cell's position and
 /// value, selected rows' cells tinted, and the labelled marks. A box
 /// selection selects the rows of the cells inside it; a click selects one
-/// cell's row, or (for cells that are not table rows) is kept for the report
-/// ([`take_raster_click`]). Images (`y_down`) draw their vertical axis
+/// cell's row. Images (`y_down`) draw their vertical axis
 /// downwards: the plot works in negated units and labels them back.
 fn raster_chart(
     ui: &mut egui::Ui,
@@ -8150,10 +9146,14 @@ fn raster_chart(
         }
         h.finish()
     };
+    let max_side = u32::try_from(ui.ctx().input(|i| i.max_texture_side)).unwrap_or(u32::MAX);
     let texture = match &state.raster {
         Some((k, t)) if *k == grid_key => t.clone(),
         _ => {
-            let b = spec.bitmap(pal.dark);
+            // One texture cell per grid cell, unless the grid is larger than
+            // the graphics card's textures may be (2,048 to 16,384 cells a
+            // side): then blocks of cells are averaged into one.
+            let b = spec.bitmap(pal.dark).fit_within(max_side);
             let image = egui::ColorImage::from_rgba_unmultiplied([b.width as usize, b.height as usize], &b.rgba);
             let t = ui.ctx().load_texture(format!("raster-{}-{:?}", id.0, id.1), image, egui::TextureOptions::NEAREST);
             state.raster = Some((grid_key, t.clone()));
@@ -8171,6 +9171,7 @@ fn raster_chart(
             let [r, g, b, _] = pal.selected.to_array();
             let tint = stat_viz::Rgba([r, g, b, 140]);
             let t = spec.selection_bitmap(&|row| row < rows.len() && rows.is_selected(row), tint).map(|bm| {
+                let bm = bm.fit_within(max_side);
                 let image =
                     egui::ColorImage::from_rgba_unmultiplied([bm.width as usize, bm.height as usize], &bm.rgba);
                 ui.ctx().load_texture(format!("raster-sel-{}-{:?}", id.0, id.1), image, egui::TextureOptions::NEAREST)
@@ -8180,11 +9181,18 @@ fn raster_chart(
         }
     };
     let bar = spec.color_bar(pal.dark);
-    let size = state.size.capped(ui, 360.0);
-    plot_title(ui, &axes, title, size.x);
-    let bar_width = crate::contour_view::color_bar_width(ui, &bar).min(size.x / 3.0);
-    let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
+    let ([x0, x1], [y0, y1]) = spec.plot_bounds();
+    let default_view = Some(ViewBounds { x_min: x0, x_max: x1, y_min: y0, y_max: y1 });
+    // Square cells: the canvas takes the picture's shape.
+    let size = state.size.capped(ui, 360.0);
+    let full_bar = crate::contour_view::color_bar_width(ui, &bar);
+    let canvas = state.last_frame.map_or(size, |f| f.size());
+    let fit_view = plot_axes::view_to_show(None, reference_view(default_view, &refs), &axes, canvas, false);
+    let size = state.fitted_to_scale(&axes, size, size.y, fit_view, full_bar.min(size.x / 3.0));
+    section_plot_title(ui, &axes, title, size.x);
+    let bar_width = full_bar.min(size.x / 3.0);
+    let start = state.brush_start;
     let (reset, bounds) = prepare_view(state, reset);
     let plot = interactive_plot!(("raster", id.0, id.1), reset);
     let plot = with_axes!(plot, &axes, false);
@@ -8197,8 +9205,6 @@ fn raster_chart(
     // The cell under the pointer is described below; plain coordinates
     // would show the negated vertical units.
     let plot = plot.show_x(false).show_y(false);
-    let ([x0, x1], [y0, y1]) = spec.plot_bounds();
-    let default_view = Some(ViewBounds { x_min: x0, x_max: x1, y_min: y0, y_max: y1 });
     let centre = PlotPoint::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let extent = egui::vec2((x1 - x0) as f32, (y1 - y0) as f32);
     let chrome = PlotChrome::begin(ui);
@@ -8225,18 +9231,28 @@ fn raster_chart(
                         .color(pal.axis_label)
                         .name(&m.label),
                 );
-                if !m.label.is_empty() {
-                    plot.text(
-                        Text::new(PlotPoint::new(at[0], at[1]), format!("   {}", m.label))
-                            .color(pal.axis_label)
-                            .anchor(egui::Align2::LEFT_CENTER),
-                    );
-                }
             }
             draw_rubber_band(plot, start);
             stat_viz::render::draw_layer_in(plot, &refs.front, pal.dark);
         });
+    state.keep_axis_room(ui, &axes, egui::vec2(size.x - bar_width, size.y), *response.transform.frame());
     chrome.finish(ui, &response.transform, &axes, false, None);
+    // Mark numbers beside their marks on halos, moved off each other and
+    // off the other marks (peaks close together, mirrored pairs).
+    if spec.marks.iter().any(|m| !m.label.is_empty()) {
+        let mut labels = plot_axes::LabelLayer::new(response.transform.frame().shrink(2.0)).with_halo(&pal);
+        let at = |m: &stat_viz::RasterMark| {
+            response.transform.position_from_point(&PlotPoint::new(m.at[0], spec.plot_y(m.at[1])))
+        };
+        for m in &spec.marks {
+            labels.avoid_point(at(m), 6.0);
+        }
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        for m in spec.marks.iter().filter(|m| !m.label.is_empty()) {
+            labels.text(ui, at(m) + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, m.label.as_str(), font.clone(), pal.axis_label);
+        }
+        labels.paint(ui);
+    }
     crate::contour_view::paint_color_bar(ui, &bar, *response.transform.frame());
     if let Some(pos) = response.response.hover_pos() {
         let v = response.transform.value_from_position(pos);
@@ -8263,11 +9279,8 @@ fn raster_chart(
         Some((Gesture::Click(pos), mode)) => {
             let v = response.transform.value_from_position(pos);
             let at = [v.x, spec.axis_y(v.y)];
-            match spec.cell_at(at[0], at[1]) {
-                Some((r, c)) if spec.row_index.is_some() => {
-                    brush_click(spec.table_row(r, c).filter(|&row| row < rows.len()), mode, rows);
-                }
-                _ => ui.ctx().data_mut(|d| d.insert_temp(raster_click_id(id.0, id.1), at)),
+            if let Some((r, c)) = spec.cell_at(at[0], at[1]).filter(|_| spec.row_index.is_some()) {
+                brush_click(spec.table_row(r, c).filter(|&row| row < rows.len()), mode, rows);
             }
         }
         None => {}
@@ -8294,7 +9307,7 @@ fn box_plot(
     const HALF: f64 = 0.3;
     const CAP: f64 = 0.15;
     let size = state.size.full(ui, 130.0);
-    plot_title(ui, &axes, title, size.x);
+    section_plot_title(ui, &axes, title, size.x);
     let start = state.brush_start;
     let refs = std::mem::take(&mut state.reference_marks);
     let (reset, bounds) = prepare_view(state, reset);
@@ -8536,6 +9549,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn titles_split_into_kind_and_subject() {
+        assert_eq!(split_title("Linear Model: Employed ~ GNP"), (Some("Linear Model"), "Employed ~ GNP"));
+        assert_eq!(split_title("Xbar Chart of Diameter"), (Some("Xbar Chart"), "Diameter"));
+        assert_eq!(split_title("Between/Within Capability of Fill"), (Some("Between/Within Capability"), "Fill"));
+        assert_eq!(split_title("Capability Summary of Bore"), (Some("Capability Summary"), "Bore"));
+        // " of " splits only after a chart's or capability study's kind.
+        assert_eq!(split_title("Analysis of Means"), (None, "Analysis of Means"));
+        assert_eq!(split_title("Moving Average (span 3)"), (None, "Moving Average (span 3)"));
+    }
+
+    #[test]
     fn thousands_are_grouped_in_plain_numbers_only() {
         assert_eq!(group_thousands("184150146"), "184,150,146");
         assert_eq!(group_thousands("-3598729"), "-3,598,729");
@@ -8555,7 +9579,7 @@ mod tests {
     fn fraction_length_counts_from_the_decimal_point() {
         assert_eq!(fraction_chars("1887.41"), 3);
         assert_eq!(fraction_chars("-3598729"), 0);
-        assert_eq!(fraction_chars("★ 1.7e-5"), 5);
+        assert_eq!(fraction_chars("1.7e-5"), 5);
         assert_eq!(fraction_chars("12.5%"), 3);
     }
 
@@ -8785,5 +9809,60 @@ mod background_tests {
         assert!(report.job_error.is_none());
         let shown = report.cached_sections();
         assert!(shown.as_ref().as_ref().is_err_and(|m| m.contains("internal error")), "{shown:?}");
+    }
+}
+
+#[cfg(test)]
+mod readability_tests {
+    use super::{DensePoints, POINT_RADIUS};
+
+    /// Few points keep their full size; many shrink, and fade only under
+    /// curves.
+    #[test]
+    fn dense_points_shrink_and_fade_under_curves() {
+        assert_eq!(DensePoints::look(50, true), DensePoints { radius: POINT_RADIUS, alpha: 1.0 });
+        let many = DensePoints::look(1461, true);
+        assert!(many.radius < POINT_RADIUS && many.radius >= DensePoints::MIN_RADIUS);
+        assert!(many.alpha < 1.0);
+        assert_eq!(DensePoints::look(1461, false).alpha, 1.0);
+    }
+
+    /// The pointer readout of a graph shows data values: back from a log
+    /// scale and through a broken axis's pieces.
+    #[test]
+    fn readouts_show_data_values() {
+        use stat_viz::frame::{AxisKind, AxisSpec};
+        let log = AxisSpec {
+            name: "Area".into(),
+            kind: AxisKind::Continuous,
+            scale: stat_viz::AxisScale::Log10,
+            time: None,
+        };
+        assert_eq!(super::graph_view::readout(&log, None, 2.0), "100");
+        let linear = AxisSpec { scale: stat_viz::AxisScale::Linear, ..log };
+        assert_eq!(super::graph_view::readout(&linear, None, 2.5), "2.5");
+    }
+}
+
+#[cfg(test)]
+mod status_line_tests {
+    use eframe::egui;
+    /// "Copied …" under a report goes after a few seconds, an error later.
+    #[test]
+    fn status_lines_go_after_a_while() {
+        let ctx = egui::Context::default();
+        let at = |t: f64| {
+            let _ = ctx.run(egui::RawInput { time: Some(t), ..Default::default() }, |_| {});
+        };
+        at(0.0);
+        super::set_figure_status(&ctx, 7, (true, "Copied".into()));
+        super::set_figure_status(&ctx, 8, (false, "Could not save".into()));
+        at(3.0);
+        assert!(super::figure_status(&ctx, 7).is_some());
+        at(10.0);
+        assert!(super::figure_status(&ctx, 7).is_none());
+        assert!(super::figure_status(&ctx, 8).is_some(), "errors stay longer");
+        at(30.0);
+        assert!(super::figure_status(&ctx, 8).is_none());
     }
 }

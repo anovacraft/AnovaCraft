@@ -6,11 +6,19 @@ For a fitted model, the Response Explorer shows a row of slice plots, one per
 factor. Each plot shows the predicted response as that factor varies, with a
 confidence band, while the other factors are held at their current settings.
 
-- Drag a factor's vertical reference line (or click in its panel) to change
+- Drag a factor's vertical setting line (or click in its panel) to change
   its setting. Every panel and the predicted value update as you drag. You
-  can also type an exact value below each panel.
+  can also type an exact value below each panel. The setting line is drawn
+  in a neutral slate grey (light grey in the dark appearance). That colour
+  is used for nothing else in the panels, so the line never blends with the
+  predictions or intervals (red), the points (blue) or selected rows
+  (orange). A dashed grey line across the panels marks the current
+  prediction.
 - A categorical factor's panel shows the prediction at each level with its
-  confidence interval; click a level to choose it.
+  confidence interval as a bar; click a level to choose it. The chosen
+  level's prediction is a diamond instead of a dot. Its interval bar is
+  drawn over the setting line, in the same solid colour as the other bars,
+  so it reads just like the others.
 - All panels share one vertical scale, so you can compare the size of each
   factor's effect directly. Penalized fits are shown without bands.
 - A button returns to the starting settings: continuous factors at their
@@ -23,8 +31,12 @@ confidence band, while the other factors are held at their current settings.
 - The panels share one size. Drag the strip under them to make every panel
   taller or shorter together; drag its right-hand corner, or the strip beside
   the last panel, to make every panel wider or narrower. Double-click the
-  strip to go back to the default size, which fills the pane's width. Panels
-  that no longer fit side by side wrap onto another row. The size is kept
+  strip to go back to the default size, which fills the pane's width with
+  as many panels as fit across, each row as full as the next. Panels that
+  no longer fit side by side wrap onto another row, so a model with many
+  factors (forty wavelengths, say) gives several rows of panels within the
+  pane rather than one row running off to the right; a long factor name
+  under a panel wraps within the panel's width. The size is kept
   for each report while the application is open, and a saved figure uses it.
 
 Add it from a model report's ⋯ Options menu. It is available for linear,
@@ -45,5 +57,10 @@ with the observed points. Drag to rotate it. Other factors are held at their
 current settings. Resize it with the handles under it and along its right
 edge, as any other plot (see [Plots](plots.md#resizing)).
 
+The current setting is marked on the surface with a slate-grey dot and a
+dashed drop line, plus a crosshair on the floor: the same colour as the
+Response Explorer's setting lines, not the orange of selected rows.
+
 Both views can be saved as figures from their right-click menu (see
-[Saving plots and results](exporting.md)).
+[Saving plots and results](exporting.md)). Saved figures use the same
+colours.

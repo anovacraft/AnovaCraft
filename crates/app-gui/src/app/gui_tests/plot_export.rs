@@ -57,10 +57,7 @@ fn copy_plot_offers_pdf_png_and_svg() {
     let said: Vec<String> = doc
         .reports
         .iter()
-        .filter_map(|r| {
-            let id = crate::report_view::figure_status_id(r.id());
-            gui.harness.ctx.data(|d| d.get_temp::<(bool, String)>(id)).map(|s| s.1)
-        })
+        .filter_map(|r| crate::report_view::figure_status(&gui.harness.ctx, r.id()).map(|s| s.1))
         .collect();
     assert!(said.iter().any(|t| t.starts_with("Copied the plot as") && t.ends_with("SVG")), "{said:?}");
 }

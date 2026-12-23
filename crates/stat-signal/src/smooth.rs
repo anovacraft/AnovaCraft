@@ -215,11 +215,12 @@ fn check_sg(window: usize, order: usize, derivative: usize, delta: f64) -> Resul
 /// [`crate::StatError::InvalidArgument`] for invalid settings (see
 /// [`savitzky_golay_coefficients`]) or a signal shorter than the window.
 pub fn savitzky_golay(y: &[f64], window: usize, order: usize, derivative: usize, delta: f64) -> Result<Vec<f64>> {
-    let h = savitzky_golay_coefficients(window, order, derivative, delta)?;
     let n = y.len();
+    // Before the coefficients, whose work grows with the window.
     if n < window {
         return Err(invalid(format!("the signal has {n} points, fewer than the {window}-point window")));
     }
+    let h = savitzky_golay_coefficients(window, order, derivative, delta)?;
     let m = window / 2;
     let mut out = vec![0.0; n];
     for i in m..n - m {
@@ -247,7 +248,18 @@ fn window_values(y: &[f64], i: usize, m: usize, buf: &mut Vec<f64>) {
     }
 }
 
+/// The longest window taken for a signal shorter than half of it: work and
+/// memory stay small, and a short group still gets its reflected result.
+const LONGEST_WINDOW: usize = 100_001;
+
+/// Windows up to this length are summed or selected afresh at each point;
+/// longer ones slide (running sums, or counts by value rank).
+const SLIDING_WINDOW: usize = 64;
+
 fn rank_filter(y: &[f64], window: usize, rank: usize) -> Vec<f64> {
+    if window > SLIDING_WINDOW {
+        return sliding_rank_filter(y, window, rank);
+    }
     let m = window / 2;
     let mut buf = Vec::with_capacity(window);
     (0..y.len())
@@ -255,6 +267,130 @@ fn rank_filter(y: &[f64], window: usize, rank: usize) -> Vec<f64> {
             window_values(y, i, m, &mut buf);
             let (_, v, _) = buf.select_nth_unstable_by(rank, f64::total_cmp);
             *v
+        })
+        .collect()
+}
+
+/// [`rank_filter`] by sliding the window: each value's place in the sorted
+/// signal is counted in a Fenwick tree, so a step costs `O(log n)` and the
+/// `rank`-th smallest of the window is found by descending the tree.
+fn sliding_rank_filter(y: &[f64], window: usize, rank: usize) -> Vec<f64> {
+    let n = y.len();
+    let m = window / 2;
+    let mut by_value: Vec<usize> = (0..n).collect();
+    by_value.sort_by(|&a, &b| y[a].total_cmp(&y[b]).then(a.cmp(&b)));
+    let mut place = vec![0; n];
+    for (p, &i) in by_value.iter().enumerate() {
+        place[i] = p;
+    }
+    let mut tree = vec![0usize; n + 1];
+    let update = |tree: &mut Vec<usize>, p: usize, add: bool| {
+        let mut k = p + 1;
+        while k <= n {
+            if add {
+                tree[k] += 1;
+            } else {
+                tree[k] -= 1;
+            }
+            k += k & k.wrapping_neg();
+        }
+    };
+    let at = |k: isize| place[reflect(k, n)];
+    for k in -(m as isize)..=(m as isize) {
+        update(&mut tree, at(k), true);
+    }
+    let top = n.next_power_of_two();
+    (0..n)
+        .map(|i| {
+            if i > 0 {
+                update(&mut tree, at(i as isize - 1 - m as isize), false);
+                update(&mut tree, at(i as isize + m as isize), true);
+            }
+            // The place holding the (rank + 1)-th counted value.
+            let (mut pos, mut left) = (0, rank);
+            let mut step = top;
+            while step > 0 {
+                let next = pos + step;
+                if next <= n && tree[next] <= left {
+                    pos = next;
+                    left -= tree[next];
+                }
+                step /= 2;
+            }
+            y[by_value[pos]]
+        })
+        .collect()
+}
+
+/// A running sum with Neumaier's compensation, so adding and removing
+/// values along a long signal does not accumulate rounding.
+#[derive(Default)]
+struct RunningSum {
+    sum: f64,
+    compensation: f64,
+}
+
+impl RunningSum {
+    fn add(&mut self, v: f64) {
+        let t = self.sum + v;
+        if self.sum.abs() >= v.abs() {
+            self.compensation += (self.sum - t) + v;
+        } else {
+            self.compensation += (v - t) + self.sum;
+        }
+        self.sum = t;
+    }
+
+    fn sum(&self) -> f64 {
+        self.sum + self.compensation
+    }
+}
+
+/// Equal-weight centred average over the reflected signal: a running sum
+/// (compensated, so the error does not grow along the signal) for long
+/// windows, the direct sums for short ones.
+fn centred_average(y: &[f64], window: usize) -> Vec<f64> {
+    if window <= SLIDING_WINDOW {
+        return correlate_reflect(y, &vec![1.0 / window as f64; window]);
+    }
+    let n = y.len();
+    let m = (window / 2) as isize;
+    let value = |k: isize| y[reflect(k, n)];
+    let mut sum = RunningSum::default();
+    for k in -m..=m {
+        sum.add(value(k));
+    }
+    let w = window as f64;
+    (0..n)
+        .map(|i| {
+            if i > 0 {
+                let i = i as isize;
+                sum.add(-value(i - 1 - m));
+                sum.add(value(i + m));
+            }
+            sum.sum() / w
+        })
+        .collect()
+}
+
+/// Trailing average of up to `window` points ending at each point.
+fn trailing_average(y: &[f64], window: usize) -> Vec<f64> {
+    if window <= SLIDING_WINDOW {
+        return (0..y.len())
+            .map(|i| {
+                let from = (i + 1).saturating_sub(window);
+                y[from..=i].iter().sum::<f64>() / (i + 1 - from) as f64
+            })
+            .collect();
+    }
+    let mut sum = RunningSum::default();
+    (0..y.len())
+        .map(|i| {
+            sum.add(y[i]);
+            if i >= window {
+                sum.add(-y[i - window]);
+            }
+            sum.sum() / (i + 1).min(window) as f64
         })
         .collect()
 }
@@ -283,22 +419,30 @@ pub fn smooth(y: &[f64], smoother: &Smoother, delta: f64) -> Result<Vec<f64>> {
     if y.iter().any(|v| !v.is_finite()) {
         return Err(invalid("the signal must not contain missing or infinite values"));
     }
+    // Windows past twice the signal only repeat its reflections, and an
+    // unbounded one asked for terabytes of weights. A short signal (a small
+    // group of a formula column, say) still takes any window up to
+    // `LONGEST_WINDOW`, smoothed over its reflections as always.
+    let n = y.len();
+    let longest = (2 * n + 1).max(LONGEST_WINDOW);
+    let check_window = |window: usize| -> Result<()> {
+        if window > longest {
+            return Err(invalid(format!("the window ({window} points) is longer than the most allowed, {longest}")));
+        }
+        Ok(())
+    };
     match *smoother {
         Smoother::SavitzkyGolay { window, order, derivative } => savitzky_golay(y, window, order, derivative, delta),
         Smoother::MovingAverage { window, kind: MovingAverage::Centred } => {
             odd_window(window, "moving average")?;
-            Ok(correlate_reflect(y, &vec![1.0 / window as f64; window]))
+            check_window(window)?;
+            Ok(centred_average(y, window))
         }
         Smoother::MovingAverage { window, kind: MovingAverage::Trailing } => {
             if window == 0 {
                 return Err(invalid("the moving average needs at least one point"));
             }
-            Ok((0..y.len())
-                .map(|i| {
-                    let from = (i + 1).saturating_sub(window);
-                    y[from..=i].iter().sum::<f64>() / (i + 1 - from) as f64
-                })
-                .collect())
+            Ok(trailing_average(y, window))
         }
         Smoother::Exponential { alpha } => {
             if !(alpha > 0.0 && alpha <= 1.0) {
@@ -314,10 +458,12 @@ pub fn smooth(y: &[f64], smoother: &Smoother, delta: f64) -> Result<Vec<f64>> {
         }
         Smoother::RunningMedian { window } => {
             let m = odd_window(window, "running median")?;
+            check_window(window)?;
             Ok(rank_filter(y, window, m))
         }
         Smoother::RunningPercentile { window, percentile } => {
             odd_window(window, "running percentile")?;
+            check_window(window)?;
             if !(0.0..=100.0).contains(&percentile) {
                 return Err(invalid("the percentile must lie between 0 and 100"));
             }
@@ -331,6 +477,13 @@ pub fn smooth(y: &[f64], smoother: &Smoother, delta: f64) -> Result<Vec<f64>> {
         Smoother::Gaussian { sigma } => {
             if !(sigma.is_finite() && sigma > 0.0) {
                 return Err(invalid("the kernel's standard deviation must be positive"));
+            }
+            // The kernel reaches 4σ to each side: as for the windows above.
+            let widest = (n as f64).max(LONGEST_WINDOW as f64 / 8.0);
+            if sigma > widest {
+                return Err(invalid(format!(
+                    "the kernel's standard deviation ({sigma}) is larger than the most allowed, {widest}"
+                )));
             }
             let radius = (4.0 * sigma + 0.5) as usize;
             let mut w: Vec<f64> =
@@ -376,6 +529,41 @@ mod tests {
     }
 
     #[test]
+    fn sliding_windows_equal_the_direct_windows() {
+        let n = 3_000;
+        let y: Vec<f64> = (0..n).map(|i| 1e3 + (i as f64 * 0.01).sin() + ((i * 7919) % 97) as f64 / 97.0).collect();
+        for window in [65, 401, 2 * n + 1] {
+            let m = window / 2;
+            let direct = correlate_reflect(&y, &vec![1.0 / window as f64; window]);
+            let sliding = centred_average(&y, window);
+            for (a, b) in direct.iter().zip(&sliding) {
+                assert!((a - b).abs() <= 1e-12 * a.abs(), "{window}: {a} {b}");
+            }
+            let mut buf = Vec::new();
+            for rank in [0, m, window - 1, window / 10] {
+                let fast = sliding_rank_filter(&y, window, rank);
+                for (i, v) in fast.iter().enumerate() {
+                    window_values(&y, i, m, &mut buf);
+                    let (_, want, _) = buf.select_nth_unstable_by(rank, f64::total_cmp);
+                    assert_eq!(v, want, "{window} {rank} {i}");
+                }
+            }
+        }
+        let trailing = trailing_average(&y, 500);
+        for (i, t) in trailing.iter().enumerate() {
+            let from = (i + 1).saturating_sub(500);
+            let want = y[from..=i].iter().sum::<f64>() / (i + 1 - from) as f64;
+            assert!((t - want).abs() <= 1e-12 * want.abs(), "{i}");
+        }
+        // A long window on a long signal slides instead of re-summing.
+        let long: Vec<f64> = (0..1_000_000).map(|i| (i as f64 * 1e-3).sin()).collect();
+        let start = std::time::Instant::now();
+        smooth(&long, &Smoother::MovingAverage { window: 10_001, kind: MovingAverage::Centred }, 1.0).unwrap();
+        smooth(&long, &Smoother::RunningMedian { window: 10_001 }, 1.0).unwrap();
+        assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+    }
+
+    #[test]
     fn reflected_filters() {
         let y = [1.0, 5.0, 2.0, 8.0, 3.0];
         // Reflect: 1 | 1 5 2 8 3 | 3.
@@ -388,5 +576,32 @@ mod tests {
         let ex = smooth(&y, &Smoother::Exponential { alpha: 0.5 }, 1.0).unwrap();
         assert_eq!(ex, vec![1.0, 3.0, 2.5, 5.25, 4.125]);
         assert!(smooth(&y, &Smoother::RunningMedian { window: 4 }, 1.0).is_err());
+        // Windows and kernels far beyond the signal are refused, not
+        // allocated (σ = 10¹² asked for 64 TB).
+        assert!(smooth(&y, &Smoother::Gaussian { sigma: 1e12 }, 1.0).is_err());
+        assert!(smooth(&y, &Smoother::MovingAverage { window: 1_000_001, kind: MovingAverage::Centred }, 1.0).is_err());
+        // A signal shorter than the window is smoothed over its reflections:
+        // one point stays as it is, whatever the window.
+        let one = [3.0];
+        for smoother in [
+            Smoother::MovingAverage { window: 5, kind: MovingAverage::Centred },
+            Smoother::MovingAverage { window: 201, kind: MovingAverage::Centred },
+            Smoother::RunningMedian { window: 7 },
+            Smoother::RunningMedian { window: 301 },
+            Smoother::RunningPercentile { window: 9, percentile: 90.0 },
+            Smoother::Gaussian { sigma: 1.5 },
+        ] {
+            let out = smooth(&one, &smoother, 1.0).unwrap();
+            assert!(out.len() == 1 && (out[0] - 3.0).abs() < 1e-14, "{smoother:?}: {out:?}");
+        }
+        // Two points 1, 5 reflect to … 5 5 1 | 1 5 | 5 1 1 …: a window of 7
+        // centred on the first holds 5 5 1 1 5 5 1, mean 23/7.
+        let two =
+            smooth(&[1.0, 5.0], &Smoother::MovingAverage { window: 7, kind: MovingAverage::Centred }, 1.0).unwrap();
+        assert!((two[0] - 23.0 / 7.0).abs() < 1e-14, "{two:?}");
+        assert!(smooth(&y, &Smoother::RunningMedian { window: 11 }, 1.0).is_ok());
+        assert!(smooth(&y, &Smoother::RunningMedian { window: 13 }, 1.0).is_ok());
+        assert!(smooth(&y, &Smoother::RunningMedian { window: LONGEST_WINDOW + 2 }, 1.0).is_err());
+        assert!(savitzky_golay(&y, 1_000_001, 2, 0, 1.0).is_err());
     }
 }

@@ -2,6 +2,14 @@
 
 All plots in reports and on the graph canvas behave the same way.
 
+On screen, each plot is drawn on a softly tinted canvas with rounded corners,
+a shade off the page in both the light and dark appearance, with faint
+horizontal rules at the major ticks of the vertical axis. The canvas edge
+stands in for the axis lines, so a line is drawn only for an axis moved away
+from the data (see [Spine](#spine) below) and on the left of a plot with a
+second vertical axis. Saved and copied figures keep a white (or transparent)
+background with a frame round the data area, as journals expect.
+
 ## Moving and rescaling
 
 Plots never move when you scroll or pinch, so scrolling a long report is
@@ -12,6 +20,11 @@ safe. Instead, each axis is a ruler you drag:
 - Drag the **middle** of an axis to shift the whole axis.
 - **Reset view** (or double-click the plot) re-fits the plot to its data.
 
+Faint grips mark the two ends of an axis while the pointer is over it. Round
+charts (pies and ternary plots) have no axis rulers and show none. Where an
+axis has a break, the value read out under the pointer is the real data
+value on either side of the break.
+
 On a plot at equal scale (see Resizing below), dragging the end of one axis
 still moves only that limit; the other axis widens or narrows about its
 centre to keep one unit the same length on both. On the graph canvas,
@@ -19,7 +32,9 @@ dragging one axis fixes that axis's range only; the other keeps fitting the
 data.
 
 Dragging inside the plot area selects rows (see below). A short reminder of
-these gestures sits above the reports, and each plot's **?** shows it too.
+these gestures sits above the reports, and each plot's round **?** button
+(**Plot tips**) shows it too: point at it, or click it to keep the tips open
+until you click elsewhere.
 
 After selecting points, right-click the plot and choose **Zoom to selected
 points** to frame them; Reset view goes back.
@@ -107,7 +122,8 @@ The **Spine** group of each axis has:
 
 - **Offset from data** — moves the axis line, its marks and labels away from
   the data area by up to 40 points, a style common in scientific figures.
-  The draggable axis ruler moves with the line.
+  The line is drawn whenever an axis is offset (an axis at the canvas edge
+  has none). The draggable axis ruler moves with the line.
 - **Extend to nearest ticks** — widens an automatic range to the major ticks
   just outside it, so the axis starts and ends on a labelled value (off by
   default, when ranges keep their usual 6% padding). Typed or dragged ranges
@@ -279,6 +295,12 @@ as a small markup, so it can carry subscripts, Greek letters and fractions.
 The same markup is set in saved SVG, PDF, EPS and PNG figures, and in the
 vertical title of the y axis.
 
+A report plot shows no title of its own unless you type one: the section
+heading above it already names it. Short units in parentheses, such as
+`Yield (%)` or `Load (kg/m²)`, stay in the axis title; a longer
+parenthetical becomes a smaller second line. A long vertical axis title
+breaks onto two lines.
+
 | Type | To get |
 |---|---|
 | `x_1`, `x_{ij}` | a subscript: one character, or a group in braces |
@@ -323,7 +345,13 @@ about 760 points wide (wider with larger text), so a wide window does not
 flatten them into a strip; drag a plot's right edge to widen it. Plots whose shape depends on
 equal units on both axes open at equal scale: observed against predicted or
 fitted values, probability plots against the line y = x, and score plots.
-Turn equal scaling off in Plot settings. Control
+These open a little taller (360 points) and only as wide as the data's shape
+needs, so the plot area takes the shape of the data at that scale: an
+observed-against-predicted plot opens square, both axes showing the same
+range and the line y = x running corner to corner, rather than stretched
+across the pane with the points in a narrow band. Widen one with its right
+edge and the other axis's range grows to keep the scale; double-click the
+edge to go back. Turn equal scaling off in Plot settings. Control
 charts, Pareto charts, bar charts and box plots use the full width.
 
 Drawings laid out to fit their text (correlation heat maps, decision trees,

@@ -261,6 +261,12 @@ fn kolmogorov_sf(h: f64) -> f64 {
     (2.0 * s).clamp(0.0, 1.0)
 }
 
+/// Most pairs Passing–Bablok regression takes. Its estimates are order
+/// statistics of every pairwise slope, n(n − 1)/2 of them: 12.5 million (100
+/// MB) at this limit, where 50,000 pairs would need 10 GB in one allocation,
+/// whose failure ends the program.
+pub const PASSING_BABLOK_MAX_PAIRS: usize = 5_000;
+
 /// Passing–Bablok regression of `y` (test method) on `x` (comparison
 /// method), with the cumulative-sum linearity test.
 ///
@@ -268,12 +274,19 @@ fn kolmogorov_sf(h: f64) -> f64 {
 /// * [`StatError::DimensionMismatch`] if `x` and `y` differ in length.
 /// * [`StatError::NonFiniteInput`] for NaN or infinite values.
 /// * [`StatError::InsufficientData`] for fewer than 3 pairs.
-/// * [`StatError::InvalidArgument`] for a bad confidence level or when no
-///   pairwise slope can be formed.
+/// * [`StatError::InvalidArgument`] for a bad confidence level, when no
+///   pairwise slope can be formed, or for more than
+///   [`PASSING_BABLOK_MAX_PAIRS`] pairs.
 pub fn passing_bablok(x: &[f64], y: &[f64], confidence_level: f64) -> Result<PassingBablokFit> {
     check_pairs(x, y, 3)?;
     check_level(confidence_level)?;
     let n = x.len();
+    if n > PASSING_BABLOK_MAX_PAIRS {
+        return Err(invalid(format!(
+            "Passing–Bablok regression takes at most {PASSING_BABLOK_MAX_PAIRS} pairs (it stores every pairwise \
+             slope); there are {n}"
+        )));
+    }
     let mut slopes = Vec::with_capacity(n * (n - 1) / 2);
     for i in 0..n {
         for j in i + 1..n {

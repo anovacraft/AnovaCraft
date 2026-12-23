@@ -7,6 +7,8 @@
 //! * [`categorical_logistic`] — ordinal (proportional-odds) and nominal (baseline-category) logistic
 //!   regression for responses with more than two categories.
 //! * [`dose_response_analysis`] — probit (dose–response) analysis with effective doses and fiducial limits.
+//! * [`regression_models`] — negative binomial, zero-inflated and hurdle, beta, Tweedie, Firth logistic,
+//!   quantile and robust regression.
 //! * [`treatment_effects_analysis`] — treatment effects from observational data: propensity scores,
 //!   covariate balance, matching, inverse-probability and doubly robust weighting, subgroup effects.
 //! * [`nonlinear_analysis`] — nonlinear regression (library forms, a model formula with named parameters, a
@@ -189,10 +191,12 @@ pub mod distribution_fit_analysis;
 pub mod distribution_tests;
 pub mod doe;
 pub mod dose_response_analysis;
+pub mod regression_models;
 pub mod editing;
 pub mod effect_size_sections;
 pub mod embedding_analysis;
 pub mod external;
+pub mod explorer_model;
 pub mod factor_analysis;
 pub mod fatigue_analysis;
 pub mod factorial_analysis;
@@ -200,6 +204,7 @@ pub mod factorial_repeated;
 pub mod fdr;
 pub mod file_formats;
 pub mod files;
+pub mod foreign_data;
 pub mod forecasting;
 pub mod forest_analysis;
 pub mod format;
@@ -222,10 +227,12 @@ pub mod imputation_analysis;
 pub mod intensity_map;
 pub mod item_analysis;
 pub mod latent_class_analysis;
+mod level_index;
 pub mod life_distribution;
 pub mod life_stress;
 pub mod linear_analysis;
 pub mod manova_analysis;
+pub mod manual_search;
 pub mod many_tests;
 pub mod marginal_sections;
 pub mod mars_analysis;
@@ -276,11 +283,13 @@ pub mod report;
 pub mod report_columns;
 pub mod report_export;
 pub mod report_figure;
+pub mod report_cache;
 pub mod report_run;
 pub mod report_scope;
 pub mod report_transfer;
 pub mod resampling;
 pub mod robust_design;
+pub mod safe_write;
 pub mod sample;
 pub mod scatter3d;
 pub mod screening;
@@ -297,6 +306,7 @@ pub mod smoothing_analysis;
 pub mod stepwise_analysis;
 pub mod stratified_analysis;
 pub mod surface_analysis;
+pub mod model_explanation;
 pub mod surface_profiler;
 pub mod survival;
 pub mod survival_regression_analysis;
@@ -367,6 +377,7 @@ pub use distribution_calculator::{CalculatorReport, CalculatorRequest, Probabili
 pub use distribution_fit_analysis::{DistributionFitAnalysis, DistributionFitRequest};
 pub use distribution_tests::{OutlierMethod, OutlierSettings, RunsSettings, ToleranceSettings};
 pub use dose_response_analysis::{DoseResponseAnalysis, DoseResponseRequest};
+pub use regression_models::{RegressionModel, RegressionModelAnalysis, RegressionModelRequest};
 pub use embedding_analysis::{EmbeddingAnalysis, EmbeddingMethod, EmbeddingRequest};
 pub use factor_analysis::{FactorAnalysisReport, FactorRequest};
 pub use factorial_analysis::{
@@ -435,7 +446,7 @@ pub use prediction::ValidationMethod;
 pub use project::{
     Project, ProjectFile, ProjectScript, ProjectTable, SavedReport, TableId, checked_report_to_json, load_project,
     load_project_file, load_project_file_noting, load_project_noting, report_from_json, report_to_json, save_project,
-    save_project_file,
+    save_project_file, save_project_file_noting, save_project_noting,
 };
 pub use proportional_hazards_analysis::{HazardProfile, ProportionalHazardsAnalysis, ProportionalHazardsRequest};
 pub use pvalue_analysis::{PValueAnalysis, PValueRequest};
@@ -517,6 +528,7 @@ pub use stat_viz::{FilterCondition, GraphSpec};
 pub use stepwise_analysis::{StepwiseAnalysis, StepwiseRequest};
 pub use stratified_analysis::{StratifiedAnalysis, StratifiedRequest};
 pub use surface_analysis::{SurfaceAnalysis, SurfaceOptions, SurfaceRequest};
+pub use model_explanation::{ExplainOptions, ShapleyTable, TreeShapley, explanation_sections, shapley_columns, with_explanation};
 pub use surface_profiler::{
     Camera, ProfileFactor, ProfileFactorKind, ProfilerOptions, SurfaceMesh, SurfaceModel, mesh_from_grid, surface_mesh,
 };

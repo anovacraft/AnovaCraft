@@ -238,6 +238,12 @@ impl PowerAnalysis {
         for (name, value) in design_rows(&r.design) {
             row(&name, value);
         }
+        // Proportions and rates are sized for the large-sample z test; the
+        // exact tests Compare also reports have somewhat lower power at
+        // small n, so the table names the test the numbers belong to.
+        if let Some(method) = approximation_note(&self.design) {
+            row("Calculated for", method.to_owned());
+        }
         let mut out = vec![section(SectionKind::PowerInputs, "Assumptions", SectionContent::Table(inputs))];
         let mut result = TextTable::new(["Quantity", "Value"]);
         let two_groups = self.design.second_group(self.n) > 0;
@@ -346,6 +352,30 @@ fn ordinal(k: usize) -> String {
         _ => "th",
     };
     format!("{k}{suffix}")
+}
+
+/// The test a proportion or rate design's power is calculated for: the
+/// large-sample z test (normal approximation), whose power exceeds that of
+/// the exact binomial or Poisson test in small samples. `None` for designs
+/// whose power is exact for the test named in the report.
+#[must_use]
+pub fn approximation_note(design: &PowerDesign) -> Option<&'static str> {
+    match design {
+        PowerDesign::OneProportion { .. } => {
+            Some("Score z test (normal approximation); the exact binomial test has lower power in small samples")
+        }
+        PowerDesign::TwoProportions { .. } => {
+            Some("Pooled z test (normal approximation); Fisher's exact test has lower power in small samples")
+        }
+        PowerDesign::OneRate { .. } => {
+            Some("z test of the rate (normal approximation); the exact Poisson test has lower power for small counts")
+        }
+        PowerDesign::TwoRates { .. } => Some(
+            "z test of the rate difference (normal approximation); the exact conditional test has lower power for \
+             small counts",
+        ),
+        _ => None,
+    }
 }
 
 /// Labelled parameters of a design.
@@ -469,7 +499,11 @@ pub fn design_rows(design: &PowerDesign) -> Vec<(String, String)> {
                 format!(
                     "{} (2{})",
                     1usize << factors.saturating_sub(fraction),
-                    stat_core::text::superscript(&format!("{factors}−{fraction}"))
+                    if fraction == 0 {
+                        stat_core::text::superscript(&factors.to_string())
+                    } else {
+                        stat_core::text::superscript(&format!("{factors}−{fraction}"))
+                    }
                 ),
             ),
             ("Center points".into(), center_points.to_string()),
@@ -597,6 +631,9 @@ mod tests {
         let SectionContent::Table(r) = &a.sections()[1].content else { panic!() };
         assert_eq!(r.rows[0], ["Replicates", "2"]);
         assert_eq!(r.rows[1], ["Total runs", "16"]);
+        // An unfractionated design is written 2³, not 2³⁻⁰ (fix-plan D30, 602).
+        let runs = design_rows(&designs[10]).into_iter().find(|r| r.0 == "Runs per replicate").unwrap();
+        assert_eq!(runs.1, "8 (2³)");
         let a = PowerAnalysis::run(&PowerRequest { design: designs[4], ..PowerRequest::default() }).unwrap();
         let SectionContent::Table(r) = &a.sections()[1].content else { panic!() };
         assert_eq!(r.rows[1][0], "Probability the margin is at most E");

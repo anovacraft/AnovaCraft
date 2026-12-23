@@ -173,10 +173,8 @@ fn find_peaks(y: &Array, o: &Map) -> ScriptResult<Array> {
     };
     let peaks = stat_signal::find_peaks(&values, &search).map_err(script_err)?;
     // Fractional positions (crossings) mapped back to the array's positions.
-    let pos = |t: f64| {
-        let xs: Vec<f64> = at.iter().map(|&i| i as f64).collect();
-        position_at(&xs, t)
-    };
+    let xs: Vec<f64> = at.iter().map(|&i| i as f64).collect();
+    let pos = |t: f64| position_at(&xs, t);
     Ok(peaks
         .iter()
         .map(|p| {
@@ -195,6 +193,9 @@ fn find_peaks(y: &Array, o: &Map) -> ScriptResult<Array> {
 /// Starting values: the given `centres`, else the `peaks` most prominent
 /// local maxima of y (at least 5 noise levels prominent).
 fn starts(xs: &[f64], ys: &[f64], o: &Map) -> ScriptResult<Vec<PeakStart>> {
+    if xs.is_empty() || ys.len() < xs.len() {
+        return fail("x and y have no complete pairs");
+    }
     let range = xs.last().unwrap_or(&0.0) - xs.first().unwrap_or(&0.0);
     let height_at = |c: f64| {
         let i = xs.partition_point(|&v| v < c).min(xs.len().saturating_sub(1));
@@ -395,5 +396,15 @@ mod tests {
                 "2",
             ]
         );
+    }
+
+    /// Peak fitting from given centres with no complete x–y pair is an
+    /// error, not a panic that ends the script's thread.
+    #[test]
+    fn fit_peaks_without_data_is_an_error() {
+        for source in ["fit_peaks([], [], #{ centres: [1.0] })", "fit_peaks([(), ()], [1.0, ()], #{ centres: [1.0] })"] {
+            let e = run_script(source, &RunOptions::default(), |_| {}).unwrap_err().to_string();
+            assert!(e.contains("no complete pairs"), "{e}");
+        }
     }
 }

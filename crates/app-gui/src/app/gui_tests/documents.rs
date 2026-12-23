@@ -70,7 +70,8 @@ fn sample_menu_groups_samples_by_topic() {
     let catalog = app_model::sample::catalog();
     for topic in topics {
         let n = catalog.iter().filter(|s| s.topic == topic).count();
-        assert!((1..=16).contains(&n), "{} has {n} samples", topic.label());
+        // The longest list must still fit a 720-point window (checked below).
+        assert!((1..=18).contains(&n), "{} has {n} samples", topic.label());
     }
     let is_menu = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("File");
     gui.harness.get_all_by(is_menu).next().expect("File menu").simulate_click();

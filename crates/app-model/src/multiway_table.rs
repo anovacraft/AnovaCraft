@@ -315,11 +315,12 @@ impl MultiwayTableAnalysis {
             let mut levels: Vec<String> = rows.iter().map(|&r| col.level_text(r)).filter(|t| !t.is_empty()).collect();
             levels.sort_by(|a, b| natural_order(a, b));
             levels.dedup();
+            let index = crate::level_index::positions(&levels);
             let codes = rows
                 .iter()
                 .map(|&r| {
                     let t = col.level_text(r);
-                    if t.is_empty() { None } else { levels.iter().position(|l| *l == t) }
+                    if t.is_empty() { None } else { index.get(t.as_str()).copied() }
                 })
                 .collect();
             Ok((Classification { name: name(i)?, levels: levels.clone(), codes }, levels))
@@ -422,7 +423,7 @@ impl MultiwayTableAnalysis {
 
     fn cell(&self, i: usize, j: usize, item: Item) -> String {
         let t = &self.table;
-        let percent = |v: f64| if v.is_finite() { format!("{v:.1}") } else { "—".to_owned() };
+        let percent = |v: f64| if v.is_finite() { crate::format::format_fixed(v, 1) } else { "—".to_owned() };
         match item {
             Item::Frequency(CellFrequency::Count) => count_text(t.counts[i][j]),
             Item::Frequency(CellFrequency::RowPercent) => percent(t.row_percent(i, j)),

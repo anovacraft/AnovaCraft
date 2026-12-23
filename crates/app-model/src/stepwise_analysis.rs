@@ -177,7 +177,8 @@ impl StepwiseAnalysis {
         let options = StepwiseOptions {
             direction: request.direction,
             criterion: request.criterion,
-            max_steps: 200,
+            // Room to enter and remove every candidate twice.
+            max_steps: (4 * ranges.len()).max(200),
             heredity: request.heredity,
         };
         let result = stepwise_selection_with_parents(&coded.x, &coded.y, &ranges, &parent_indices(&all), &options)?;
@@ -246,12 +247,6 @@ impl StepwiseAnalysis {
     #[must_use]
     pub fn selected(&self) -> Option<&LinearModelAnalysis> {
         self.selected.as_ref()
-    }
-
-    /// `true` if row exclusion has changed since the search.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        self.selected.as_ref().is_some_and(|s| s.is_stale(states))
     }
 
     /// Report title.
@@ -327,6 +322,12 @@ impl StepwiseAnalysis {
             t.push([
                 "Set aside (full model not estimable)".to_owned(),
                 format!("{} — aliased with earlier effects, or too few rows", names.join(", ")),
+            ]);
+        }
+        if self.result.reached_step_limit {
+            t.push([
+                "Stopped".to_owned(),
+                format!("after {} steps with a move still to make; the selection is not final", self.result.steps.len()),
             ]);
         }
         t.push([

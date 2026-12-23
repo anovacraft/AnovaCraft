@@ -1,5 +1,6 @@
 //! Sample for Series and Signals ▸ Signals and spectra: test-bench recordings of three runs.
 
+use stat_core::portable::PortableMath;
 use std::f64::consts::PI;
 
 use super::{Sample, col, table};
@@ -53,14 +54,14 @@ pub fn test_bench_signals() -> DataTable {
             run.push(label.to_owned());
             time.push(round(t));
             mic.push(round(
-                hum * (2.0 * PI * 50.0 * t).sin() + 0.3 * (2.0 * PI * 120.0 * t).sin() + now + 0.15 * rng.normal(),
+                hum * (2.0 * PI * 50.0 * t).p_sin() + 0.3 * (2.0 * PI * 120.0 * t).p_sin() + now + 0.15 * rng.normal(),
             ));
             acc.push(round(1.2 * e[k + 45] + 0.1 * rng.normal()));
             let s = if t < 1.0 {
                 0.0
             } else {
                 let u = t - 1.0;
-                1.0 + 0.6 * (-4.0 * u).exp() * (2.0 * PI * 8.0 * u).sin()
+                1.0 + 0.6 * (-4.0 * u).p_exp() * (2.0 * PI * 8.0 * u).p_sin()
             };
             strain.push(round(s + 0.08 * rng.normal()));
         }

@@ -18,13 +18,15 @@ MANUAL_SHOTS="$only" \
   cargo test -p app-gui manual_screenshots -- --ignored --nocapture
 
 # Pictures taken partway through ordinary GUI tests (manual.rs TEST_SHOTS).
-tests=$(MANUAL_SHOTS="$only" cargo test -p app-gui print_test_shots -- --ignored --nocapture 2>/dev/null \
-  | sed -n 's/^TEST_SHOTS //p')
+listing=$(MANUAL_SHOTS="$only" cargo test -p app-gui print_test_shots -- --ignored --nocapture)
+tests=$(sed -n 's/^TEST_SHOTS //p' <<<"$listing")
 if [[ -n "$tests" ]]; then
+  # A test may fail after its picture is taken, since the window is resized
+  # for it; its pictures are still written. Its output is above.
   # shellcheck disable=SC2086
   ANOVACRAFT_GUI_SHOTS="${ANOVACRAFT_GUI_SHOTS:-$PWD/docs/manual/src/images}" MANUAL_TEST_SHOTS=1 \
     cargo test -p app-gui -- --test-threads=2 $tests ||
-    echo "A test failed after its picture was taken (the window was resized for it); the pictures are written"
+    echo "warning: a picture-taking test failed (output above); pictures taken before the failure are written" >&2
 fi
 
 # The Quick Guide's pictures (guide-*) live in its own images folder.
@@ -37,7 +39,11 @@ fi
 
 # Shrink the pictures (a 256-colour palette suits screenshots and keeps the
 # repository small), when Python's imaging library is installed.
-python3 - "$dir" docs/guide/src/images "$@" <<'PY' || echo "Pillow is not installed (pip install pillow); pictures left uncompressed"
+if ! python3 -c 'import PIL' 2>/dev/null; then
+  echo "Pillow is not installed (pip install pillow); pictures left uncompressed" >&2
+  exit 0
+fi
+python3 - "$dir" docs/guide/src/images "$@" <<'PY'
 import pathlib, sys
 from PIL import Image
 folders, only = [pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])], set(sys.argv[3:])

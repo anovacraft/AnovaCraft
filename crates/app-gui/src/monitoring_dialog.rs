@@ -4,6 +4,7 @@
 //! the report's options menu (see [`report_settings`]).
 
 use crate::dialog_kit::ComboExt as _;
+use crate::dialog_kit::is_count;
 use app_model::monitoring_limits::{ANY_GROUP, READING_KINDS, families, reading_kind_label};
 use app_model::{LevelMethod, LimitsBy, MonitoringRequest, PcaChartRequest, SavedReport, SubgroupSize, TypedLevels};
 use eframe::egui;
@@ -41,14 +42,6 @@ pub struct MonitoringDialog {
     alert_column: Option<usize>,
     action_column: Option<usize>,
     limits: MonitoringRequest,
-}
-
-/// Whether column `c` holds only whole numbers of zero or more.
-fn is_count(table: &DataTable, c: usize) -> bool {
-    table
-        .column(c)
-        .and_then(|c| c.as_numeric())
-        .is_some_and(|v| v.iter().filter(|x| x.is_finite()).all(|&x| x >= 0.0 && x.fract() == 0.0))
 }
 
 /// The level-method choices: label and whether `m` is that kind.
@@ -164,7 +157,7 @@ impl MonitoringDialog {
             kit::column_choice(ui, "pca_label", table, &mut self.label, |_| true, Some("Sequence number"));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.use_reference, "Fit the model to the first");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_reference, "Fit the model to the first"));
             ui.add_enabled(self.use_reference, egui::DragValue::new(&mut self.reference).range(3..=1_000_000));
             ui.label("rows; monitor the rest");
         });
@@ -335,7 +328,7 @@ impl Remember for MonitoringDialog {
 
 /// Model settings of a principal-components chart.
 pub fn pca_settings(ui: &mut egui::Ui, r: &mut PcaChartRequest) {
-    ui.checkbox(&mut r.standardize, "Standardize the variables (correlation model)");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.standardize, "Standardize the variables (correlation model)"));
     let mut fixed = r.components.is_some();
     ui.horizontal(|ui| {
         ui.radio_value(&mut fixed, false, "Choose components by cross-validation with");
@@ -476,7 +469,7 @@ fn rules_ui(ui: &mut egui::Ui, r: &mut MonitoringRequest) {
     let mut window = r.rules.alerts_in_window.is_some();
     let (mut n, mut m) = r.rules.alerts_in_window.or(d.alerts_in_window).unwrap_or((2, 5));
     ui.horizontal(|ui| {
-        ui.checkbox(&mut window, "Warn at");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut window, "Warn at"));
         ui.add_enabled(window, egui::DragValue::new(&mut n).range(1..=20));
         ui.label("alert excursions within");
         ui.add_enabled(window, egui::DragValue::new(&mut m).range(1..=50));
@@ -486,12 +479,12 @@ fn rules_ui(ui: &mut egui::Ui, r: &mut MonitoringRequest) {
     let mut rising = r.rules.rising_run.is_some();
     let mut k = r.rules.rising_run.or(d.rising_run).unwrap_or(3);
     ui.horizontal(|ui| {
-        ui.checkbox(&mut rising, "Warn at");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut rising, "Warn at"));
         ui.add_enabled(rising, egui::DragValue::new(&mut k).range(2..=20));
         ui.label("increases in a row");
     });
     r.rules.rising_run = rising.then_some(k);
-    ui.checkbox(&mut r.signals_only, "Chart only the locations with a signal");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.signals_only, "Chart only the locations with a signal"));
 }
 
 /// In-report settings of the reports this module sets up; `false` for any
@@ -501,7 +494,7 @@ pub fn report_settings(ui: &mut egui::Ui, saved: &mut SavedReport) -> bool {
         SavedReport::PcaChart { request } => {
             ui.horizontal(|ui| {
                 let mut use_reference = request.reference.is_some();
-                ui.checkbox(&mut use_reference, "Fit the model to the first");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut use_reference, "Fit the model to the first"));
                 let mut n = request.reference.unwrap_or(50);
                 ui.add_enabled(use_reference, egui::DragValue::new(&mut n).range(3..=1_000_000));
                 ui.label("rows");

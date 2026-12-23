@@ -23,6 +23,7 @@ use stat_quality::{
     Candidate, CountFamily, MonitoringFit, ReadingKind, WarningRules, best_candidate, fit_candidates, fit_counts,
     fit_positives, warning_rules,
 };
+use std::collections::HashMap;
 
 const DIGITS: usize = 5;
 
@@ -385,7 +386,9 @@ struct GroupLevels {
     candidates: Vec<Candidate>,
     /// The fit used (quantile method only).
     chosen: Option<usize>,
-    /// Mean and standard deviation of the readings (on the plotted scale).
+    /// Mean and standard deviation of the readings (on the plotted scale);
+    /// for positives, the pooled proportion and its binomial SD at the
+    /// typical number of samples taken.
     mean: f64,
     sd: f64,
     /// Levels for a reading with the typical number of samples taken.
@@ -531,21 +534,35 @@ impl MonitoringAnalysis {
         if usable.is_empty() {
             return Err(invalid("no usable readings"));
         }
+        // Positives: every method plots positives ÷ samples taken, so both
+        // must make sense whatever the method.
+        if positives {
+            for &r in &usable {
+                let (x, n) = (raw[r], trials_of(r));
+                if n.is_nan() || n <= 0.0 {
+                    return Err(invalid(format!("row {}: the number of samples taken must be positive", r + 1)));
+                }
+                if !(0.0..=n).contains(&x) {
+                    return Err(invalid(format!(
+                        "row {}: the positives must lie between 0 and the samples taken ({})",
+                        r + 1,
+                        format_number(n, 6)
+                    )));
+                }
+            }
+        }
         if let Some(o) = order_vals {
             usable.sort_by(|a, b| o[*a].total_cmp(&o[*b]).then(a.cmp(b)));
         }
         // Locations and limit groups, in order of first appearance.
-        let mut loc_names: Vec<String> = Vec::new();
+        let mut locations = crate::level_index::LevelIndex::new();
         let mut loc_of = Vec::with_capacity(usable.len());
         for &r in &usable {
             let name = location_col.map_or_else(|| value_col.name.clone(), |c| level_name(c.level_text(r)));
-            let k = loc_names.iter().position(|n| *n == name).unwrap_or_else(|| {
-                loc_names.push(name);
-                loc_names.len() - 1
-            });
-            loc_of.push(k);
+            loc_of.push(locations.number(&name));
         }
-        let mut group_names: Vec<String> = Vec::new();
+        let loc_names = locations.into_names();
+        let mut group_index = crate::level_index::LevelIndex::new();
         let mut group_of = Vec::with_capacity(usable.len());
         for (i, &r) in usable.iter().enumerate() {
             let name = match request.limits_by {
@@ -553,11 +570,12 @@ impl MonitoringAnalysis {
                 LimitsBy::Location => loc_names[loc_of[i]].clone(),
                 LimitsBy::Column(_) => level_name(group_col.map(|c| c.level_text(r)).unwrap_or_default()),
             };
-            let g = group_names.iter().position(|n| *n == name).unwrap_or_else(|| {
-                group_names.push(name);
-                group_names.len() - 1
-            });
-            group_of.push(g);
+            group_of.push(group_index.number(&name));
+        }
+        let group_names = group_index.into_names();
+        let mut group_members: Vec<Vec<usize>> = vec![Vec::new(); group_names.len()];
+        for (i, &g) in group_of.iter().enumerate() {
+            group_members[g].push(i);
         }
         // Plotted values (proportions for positives).
         let plotted: Vec<f64> =
@@ -568,16 +586,25 @@ impl MonitoringAnalysis {
         let mut action = vec![f64::NAN; usable.len()];
         let mut groups = Vec::new();
         for (g, name) in group_names.iter().enumerate() {
-            let members: Vec<usize> = (0..usable.len()).filter(|&i| group_of[i] == g).collect();
+            let members = std::mem::take(&mut group_members[g]);
             let values: Vec<f64> = members.iter().map(|&i| raw[usable[i]]).collect();
             let trials: Vec<f64> = members.iter().map(|&i| trials_of(usable[i])).collect();
             let shown: Vec<f64> = members.iter().map(|&i| plotted[i]).collect();
             let n = members.len();
-            let mean = shown.iter().sum::<f64>() / n as f64;
-            let sd = if n > 1 {
-                (shown.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()
+            // Positives: the pooled proportion (all positives ÷ all samples)
+            // and its binomial SD at the typical number of samples, which
+            // the k-SD levels use; otherwise the readings' mean and SD.
+            let (mean, sd) = if positives {
+                let p = values.iter().sum::<f64>() / trials.iter().sum::<f64>();
+                (p, (p * (1.0 - p) / typical_trials).sqrt())
             } else {
-                f64::NAN
+                let mean = shown.iter().sum::<f64>() / n as f64;
+                let sd = if n > 1 {
+                    (shown.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()
+                } else {
+                    f64::NAN
+                };
+                (mean, sd)
             };
             let mut level = GroupLevels {
                 name: name.clone(),
@@ -607,9 +634,17 @@ impl MonitoringAnalysis {
                         invalid(format!("{name}: no distribution could be fitted to its {n} readings"))
                     })?;
                     let fit = candidates[best].fit.as_ref().expect("best is a fit").clone();
+                    // The levels depend on a row only through its samples
+                    // taken (counts and measurements have one each), so each
+                    // distinct number is computed once.
+                    let mut by_trials: HashMap<u64, (f64, f64)> = HashMap::new();
                     for (k, &i) in members.iter().enumerate() {
-                        alert[i] = at(fit.quantile(*qa, trials[k]), trials[k]);
-                        action[i] = at(fit.quantile(*qx, trials[k]), trials[k]);
+                        let t = trials[k];
+                        let (a, x) = *by_trials
+                            .entry(t.to_bits())
+                            .or_insert_with(|| (at(fit.quantile(*qa, t), t), at(fit.quantile(*qx, t), t)));
+                        alert[i] = a;
+                        action[i] = x;
                     }
                     level.alert = at(fit.quantile(*qa, typical_trials), typical_trials);
                     level.action = at(fit.quantile(*qx, typical_trials), typical_trials);
@@ -677,6 +712,21 @@ impl MonitoringAnalysis {
             })
             .collect();
         let mut order_labels = vec![String::new(); table.n_rows()];
+        // A location takes one limit group: its levels and the report's
+        // group label would otherwise follow only its last row.
+        let mut group_of_location: Vec<Option<usize>> = vec![None; loc_names.len()];
+        for (i, &g) in group_of.iter().enumerate() {
+            match group_of_location[loc_of[i]] {
+                None => group_of_location[loc_of[i]] = Some(g),
+                Some(h) if h != g => {
+                    return Err(invalid(format!(
+                        "location {} has readings in two limit groups ({} and {}): each location needs one",
+                        loc_names[loc_of[i]], group_names[h], group_names[g]
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
         for (i, &r) in usable.iter().enumerate() {
             let l = &mut locations[loc_of[i]];
             l.group = group_of[i];
@@ -888,8 +938,8 @@ impl MonitoringAnalysis {
         let mut t = TextTable::new([
             "Limit group".to_owned(),
             "Readings".to_owned(),
-            format!("Mean{scale}"),
-            "SD".to_owned(),
+            if self.request.kind == ReadingKind::Positives { "Pooled proportion".to_owned() } else { "Mean".to_owned() },
+            if self.request.kind == ReadingKind::Positives { "Binomial SD".to_owned() } else { "SD".to_owned() },
             format!("Alert level{scale}"),
             format!("Action level{scale}"),
         ]);

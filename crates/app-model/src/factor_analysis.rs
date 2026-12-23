@@ -482,8 +482,8 @@ impl FactorAnalysisReport {
             t.push([
                 (k + 1).to_string(),
                 format_number(*l, 5),
-                format!("{:.2}", 100.0 * l / total),
-                format!("{:.2}", 100.0 * cum / total),
+                crate::format::format_fixed(100.0 * l / total, 2),
+                crate::format::format_fixed(100.0 * cum / total, 2),
             ]);
         }
         let of = if self.request.covariance { "Covariance" } else { "Correlation" };
@@ -592,13 +592,13 @@ impl FactorAnalysisReport {
             let mut row = vec![
                 format!("Factor {}", k + 1),
                 format_number(unrot[k], 5),
-                format!("{:.2}", 100.0 * unrot[k] / total),
-                format!("{:.2}", 100.0 * cum / total),
+                crate::format::format_fixed(100.0 * unrot[k] / total, 2),
+                crate::format::format_fixed(100.0 * cum / total, 2),
             ];
             if let Some(r) = &rotated {
                 row.push(format_number(r[k], 5));
                 if !f.oblique() {
-                    row.push(format!("{:.2}", 100.0 * r[k] / total));
+                    row.push(crate::format::format_fixed(100.0 * r[k] / total, 2));
                 }
             }
             t.push(row);

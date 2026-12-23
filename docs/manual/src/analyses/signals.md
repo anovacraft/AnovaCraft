@@ -40,7 +40,7 @@ integrals and interpolation accept any spacing.
 
 ## Smoothing
 
-Series and Signals ▸ Smoothing… offers:
+Series and Signals ▸ Signals and spectra ▸ Smoothing… offers:
 
 - **Savitzky–Golay** (Savitzky & Golay 1964): at each point a polynomial of
   the chosen *degree* is fitted by least squares to the *window* of points
@@ -60,6 +60,8 @@ Series and Signals ▸ Smoothing… offers:
 - **Gaussian kernel** — a weighted mean with weights exp(−j²/2σ²) for
   offsets j up to ⌊4σ + ½⌋ points, σ in points.
 
+A window may be at most 2n + 1 points long for n points, and σ at most n.
+
 Centred filters see the signal mirrored beyond its ends
 (… y₂ y₁ y₀ | y₀ y₁ y₂ …).
 
@@ -74,7 +76,7 @@ the report's options; it recomputes at once.
 
 ## Derivatives and integrals
 
-Series and Signals ▸ Derivatives and integrals… computes, for each curve:
+Series and Signals ▸ Signals and spectra ▸ Derivatives and integrals… computes, for each curve:
 
 - the **derivative** dy/dx — by *central differences*,
   (yᵢ₊₁ − yᵢ₋₁)/(xᵢ₊₁ − xᵢ₋₁) generalized to unequal spacing (second-order
@@ -167,8 +169,9 @@ Levenberg–Marquardt least squares:
   width at half prominence) come from the first curve; each other curve
   starts from the same centres and widths with its own heights.
 - **One width for every peak** — the peaks share their width parameters.
-- **Centres** — free, **equally spaced** (a first centre and a spacing are
-  estimated) or **spaced by** a fixed distance.
+- **Centres** — free, **equally spaced** (the first and last centres are
+  estimated, the others evenly between them) or **spaced by** a fixed
+  distance (refused when that puts peaks outside the data).
 
 Heights stay positive, widths positive and below twice the x range,
 centres within the x range and η within 0–1. A parameter that ends on a

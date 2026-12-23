@@ -72,8 +72,16 @@ fn value_row(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut ReferenceV
 /// A colour choice: the default (`None`) or one picked.
 fn color_row(ui: &mut egui::Ui, color: &mut Option<Rgba>, default: Rgba, hint: &str) {
     let mut own = color.is_some();
-    if ui.checkbox(&mut own, "Own colour").on_hover_text(hint).changed() {
+    if ui.add(crate::dialog_kit::CheckBox::new(&mut own, "Own colour")).on_hover_text(hint).changed() {
         *color = own.then_some(default);
+    }
+    if color.is_none() {
+        // The colour used meanwhile, shown but not editable.
+        let [r, g, b, a] = default.0;
+        let swatch = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, swatch.gamma_multiply(0.6));
+        response.on_hover_text("The default colour (tick Own colour to choose another)");
     }
     if let Some(c) = color.as_mut() {
         let [r, g, b, a] = c.0;
@@ -106,21 +114,25 @@ fn scope_row(ui: &mut egui::Ui, id: impl std::hash::Hash, scope: &mut ReferenceS
 
 fn line_editor(ui: &mut egui::Ui, k: usize, line: &mut ReferenceLine, canvas: bool) -> bool {
     let mut remove = false;
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label(RichText::new(format!("Line {}", k + 1)).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Remove").on_hover_text("Remove this line").clicked() {
+                remove = true;
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
         orientation_row(ui, ("reference_line_orientation", k), &mut line.orientation);
         ui.label("at");
         value_row(ui, ("reference_line_value", k), &mut line.value, true);
-        if ui.small_button("Remove").on_hover_text("Remove this line").clicked() {
-            remove = true;
-        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Label:");
         let hint = line.name();
         ui.add(egui::TextEdit::singleline(&mut line.label).desired_width(140.0).hint_text(hint))
             .on_hover_text("Its name on the plot and in the key (empty: the value or statistic)");
-        ui.checkbox(&mut line.show_value, "Show the value");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut line.show_value, "Show the value"));
     });
     ui.horizontal_wrapped(|ui| {
         color_row(
@@ -129,7 +141,9 @@ fn line_editor(ui: &mut egui::Ui, k: usize, line: &mut ReferenceLine, canvas: bo
             stat_viz::palette::REFERENCE,
             "Otherwise the reference colour, or each subgroup's",
         );
-        ui.add(egui::DragValue::new(&mut line.width).range(0.25..=12.0).speed(0.1).prefix("width "));
+        ui.label("Width");
+        let r = ui.add(egui::DragValue::new(&mut line.width).range(0.25..=12.0).speed(0.1).suffix(" pt"));
+        r.on_hover_text("Line width in points: drag sideways or click to type");
         egui::ComboBox::from_id_salt(ui.make_persistent_id(("reference_line_pattern", k)))
             .selected_text(line.pattern.label())
             .width(90.0)
@@ -147,12 +161,16 @@ fn line_editor(ui: &mut egui::Ui, k: usize, line: &mut ReferenceLine, canvas: bo
 
 fn band_editor(ui: &mut egui::Ui, k: usize, band: &mut ReferenceBand, canvas: bool) -> bool {
     let mut remove = false;
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label(RichText::new(format!("Band {}", k + 1)).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Remove").on_hover_text("Remove this band").clicked() {
+                remove = true;
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
         orientation_row(ui, ("reference_band_orientation", k), &mut band.orientation);
-        if ui.small_button("Remove").on_hover_text("Remove this band").clicked() {
-            remove = true;
-        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("From");
@@ -167,8 +185,8 @@ fn band_editor(ui: &mut egui::Ui, k: usize, band: &mut ReferenceBand, canvas: bo
         let hint = band.name();
         ui.add(egui::TextEdit::singleline(&mut band.label).desired_width(140.0).hint_text(hint))
             .on_hover_text("Its name in the key (empty: its two edges)");
-        ui.checkbox(&mut band.edges, "Edge lines");
-        ui.checkbox(&mut band.edge_labels, "Edge values");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut band.edges, "Edge lines"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut band.edge_labels, "Edge values"));
     });
     ui.horizontal_wrapped(|ui| {
         color_row(
@@ -177,7 +195,7 @@ fn band_editor(ui: &mut egui::Ui, k: usize, band: &mut ReferenceBand, canvas: bo
             stat_viz::palette::REFERENCE_BAND,
             "Otherwise a neutral grey, or each subgroup's",
         );
-        ui.add(egui::Slider::new(&mut band.opacity, 0.02..=1.0).text("opacity"));
+        crate::dialog_kit::slider(ui, egui::Slider::new(&mut band.opacity, 0.02..=1.0).text("opacity"));
         if canvas && (band.from.is_statistic() || band.to.is_statistic()) {
             scope_row(ui, ("reference_band_scope", k), &mut band.scope);
         }
@@ -220,8 +238,14 @@ pub fn editor(ui: &mut egui::Ui, look: &mut ReferenceLook, canvas: bool) {
         if ui.button("+ Add band").on_hover_text("A shaded stretch between two values, behind the data").clicked() {
             look.bands.push(ReferenceBand::default());
         }
-        if !look.is_empty() && ui.button("Remove all").clicked() {
-            *look = ReferenceLook::default();
+        if !look.is_empty() {
+            // Away from the Add buttons, in the destructive colour.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = RichText::new("Remove all").color(crate::theme::Chrome::of(ui).destructive);
+                if ui.button(text).on_hover_text("Remove every line and band").clicked() {
+                    *look = ReferenceLook::default();
+                }
+            });
         }
     });
     crate::dialog_kit::note(
@@ -238,7 +262,7 @@ pub fn window(ctx: &egui::Context, id: egui::Id, title: &str, look: &mut Referen
         return;
     }
     let heading = if title.is_empty() { "Reference lines".to_owned() } else { format!("Reference lines: {title}") };
-    egui::Window::new(heading).id(id).open(open).resizable(true).default_width(470.0).collapsible(false).show(
+    crate::dialog_window::DialogWindow::new(heading).id(id).open(open).resizable(true).default_width(470.0).collapsible(false).show(
         ctx,
         |ui| {
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| editor(ui, look, canvas));

@@ -20,6 +20,19 @@ thread_local! {
 /// Set when a panic outside [`guarded`] is ending the program.
 static CRASHED: AtomicBool = AtomicBool::new(false);
 
+/// The program's main thread: only a panic there that nothing catches ends
+/// the program. A panic on a worker thread (rayon, a script) reaches the
+/// code that waits for it, which shows it as an error.
+#[cfg(not(target_arch = "wasm32"))]
+static MAIN_THREAD: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// Whether a panic ends the program: on the main thread (`None` when no
+/// main thread was recorded counts as one) and outside [`guarded`].
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn ends_program(guarded: bool, main: Option<std::thread::ThreadId>, current: std::thread::ThreadId) -> bool {
+    !guarded && main.is_none_or(|m| m == current)
+}
+
 /// This run's recovery folder, where the hook notes the crash report.
 #[cfg(not(target_arch = "wasm32"))]
 static SESSION_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -60,12 +73,15 @@ pub fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 /// Install the hook that writes a crash report for every panic (marked as
-/// caught for panics inside [`guarded`]) before the standard message.
+/// caught for panics inside [`guarded`] or off the main thread) before the
+/// standard message. Call it on the main thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_panic_hook() {
+    let _ = MAIN_THREAD.set(std::thread::current().id());
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let caught = GUARDED.with(|g| g.get() > 0);
+        let guarded = GUARDED.with(|g| g.get() > 0);
+        let caught = !ends_program(guarded, MAIN_THREAD.get().copied(), std::thread::current().id());
         if !caught {
             CRASHED.store(true, Ordering::Relaxed);
         }
@@ -112,5 +128,18 @@ mod tests {
         assert!(e.contains("formatted"));
         // The count is back to zero, so later panics count as crashes.
         assert_eq!(GUARDED.with(Cell::get), 0);
+    }
+
+    /// Only an uncaught panic on the main thread ends the program; one on a
+    /// worker thread (rayon inside a guarded analysis, the script thread)
+    /// reaches the code that waits for it.
+    #[test]
+    fn only_main_thread_panics_end_the_program() {
+        let main = std::thread::current().id();
+        let worker = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
+        assert!(ends_program(false, Some(main), main));
+        assert!(!ends_program(true, Some(main), main));
+        assert!(!ends_program(false, Some(main), worker));
+        assert!(ends_program(false, None, worker));
     }
 }

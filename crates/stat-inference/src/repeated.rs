@@ -185,7 +185,8 @@ pub fn repeated_measures_anova<R: AsRef<[f64]>>(data: &[R]) -> Result<RepeatedMe
         }
     }
     let (df_c, df_e) = (kf - 1.0, (nf - 1.0) * (kf - 1.0));
-    if ss_e <= 0.0 {
+    let scale = data.iter().map(|r| crate::common::max_abs(r.as_ref())).fold(0.0, f64::max);
+    if crate::common::no_variation(ss_e / df_e, scale) {
         return Err(invalid("no residual variation: every subject changes identically"));
     }
     let f = (ss_c / df_c) / (ss_e / df_e);

@@ -11,6 +11,7 @@ use eframe::egui::{self, Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke
 use stat_data::{RowStateManager, SelectionMode};
 use stat_viz::export::VectorFormat;
 
+use crate::menus::ContextMenuExt as _;
 use crate::theme;
 
 /// Width of one leaf slot, in screen points.
@@ -72,6 +73,18 @@ pub(crate) fn show(
     kind: SectionKind,
     title: &str,
 ) {
+    // Selected rows per node, counted once per selection rather than for
+    // every node every frame (the diagram is known by where its nodes live,
+    // their sizes and the results installed, since a re-run can reuse the
+    // address).
+    let sizes: Vec<usize> = d.nodes.iter().map(|node| node.rows.len()).collect();
+    let key = (rows.revision(), sizes, d.nodes.as_ptr() as usize, crate::report_view::results_installed());
+    let selected_in = crate::dialog_kit::cached(ui.ctx(), egui::Id::new(("tree_selected", report, kind)), key, || {
+        d.nodes
+            .iter()
+            .map(|node| node.rows.iter().filter(|&&row| row < rows.len() && rows.is_selected(row)).count())
+            .collect::<Vec<usize>>()
+    });
     let mut hidden = collapsed(ui.ctx(), report, kind);
     hidden.retain(|&i| i < d.nodes.len() && !d.nodes[i].children.is_empty());
     let (places, slots, deepest) = d.layout(&|i| hidden.contains(&i));
@@ -130,7 +143,7 @@ pub(crate) fn show(
                 let Some(p) = places[i] else { continue };
                 let c = centre(p);
                 let r = Rect::from_center_size(c, BOX);
-                let selected = node.rows.iter().filter(|&&row| row < rows.len() && rows.is_selected(row)).count();
+                let selected = selected_in.get(i).copied().unwrap_or(0);
                 let over = pointer.is_some_and(|q| r.contains(q));
                 if over {
                     hovered = Some(i);
@@ -243,7 +256,7 @@ pub(crate) fn show(
     }
     ui.ctx().data_mut(|m| m.insert_temp(collapsed_id(report, kind), hidden));
     let ctx = ui.ctx().clone();
-    response.context_menu(|ui| {
+    response.styled_context_menu(|ui| {
         crate::report_view::save_figure_items(
             ui,
             report,

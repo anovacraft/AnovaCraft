@@ -21,11 +21,14 @@ members = [
     "crates/stat-signal",
     "crates/stat-script",
     "crates/app-model",
+    "crates/app-agent",
+    "crates/app-mcp",
+    "crates/app-intents",
     "crates/app-gui",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -56,11 +59,16 @@ stat-signal = { path = "crates/stat-signal" }
 app-model = { path = "crates/app-model", default-features = false }
 # Without its external-data feature; app-gui turns it on for native builds.
 stat-script = { path = "crates/stat-script", default-features = false }
+app-agent = { path = "crates/app-agent" }
 rayon = "1.10"
+libm = "0.2.16"
 
 [workspace.lints.rust]
-# Denied everywhere; the one exception is the documented macOS file-opening
-# bridge in app-gui (`macos_open`), which allows it locally.
+# Denied everywhere; the exceptions are documented bridges that allow it
+# locally: in app-gui, macOS file opening (`macos_open`) and, on iPadOS, the
+# scene delegate (`ios_scene`) and document picker (`ios_documents`); in
+# app-agent, the C interface for App Intents (`ffi`), and in app-intents
+# the entry point the Swift `main` calls (`anovacraft_main`).
 unsafe_code = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"

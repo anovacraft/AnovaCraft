@@ -1,0 +1,303 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AD0000000000000000000102 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000000204 /* Assets.xcassets */; };
+		AD0000000000000000001001 /* Agent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000001011 /* Agent.swift */; };
+		AD0000000000000000001002 /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000001012 /* Intents.swift */; };
+		AD0000000000000000001003 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000001017 /* main.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AD0000000000000000000202 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AD0000000000000000000205 /* AnovaCraft.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AnovaCraft.entitlements; sourceTree = "<group>"; };
+		AD0000000000000000000204 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AD0000000000000000000203 /* AnovaCraft.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnovaCraft.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD0000000000000000001011 /* Agent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Agent.swift; sourceTree = "<group>"; };
+		AD0000000000000000001012 /* Intents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
+		AD0000000000000000001013 /* AnovaCraftAgent.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AnovaCraftAgent.h; sourceTree = "<group>"; };
+		AD0000000000000000001017 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AD0000000000000000000301 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AD0000000000000000000401 = {
+			isa = PBXGroup;
+			children = (
+				AD0000000000000000000402 /* AnovaCraft */,
+				AD0000000000000000001021 /* AnovaCraftIntents */,
+				AD0000000000000000000403 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AD0000000000000000000402 /* AnovaCraft */ = {
+			isa = PBXGroup;
+			children = (
+				AD0000000000000000000202 /* Info.plist */,
+				AD0000000000000000000204 /* Assets.xcassets */,
+				AD0000000000000000000205 /* AnovaCraft.entitlements */,
+			);
+			path = AnovaCraft;
+			sourceTree = "<group>";
+		};
+		AD0000000000000000000403 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AD0000000000000000000203 /* AnovaCraft.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AD0000000000000000001021 /* AnovaCraftIntents */ = {
+			isa = PBXGroup;
+			children = (
+				AD0000000000000000001017 /* main.swift */,
+				AD0000000000000000001011 /* Agent.swift */,
+				AD0000000000000000001012 /* Intents.swift */,
+				AD0000000000000000001013 /* AnovaCraftAgent.h */,
+			);
+			name = AnovaCraftIntents;
+			path = ../apple/AnovaCraftIntents;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AD0000000000000000000501 /* AnovaCraft */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AD0000000000000000000802 /* Build configuration list for PBXNativeTarget "AnovaCraft" */;
+			buildPhases = (
+				AD0000000000000000000604 /* Build AnovaCraft library */,
+				AD0000000000000000000601 /* Sources */,
+				AD0000000000000000000301 /* Frameworks */,
+				AD0000000000000000000602 /* Resources */,
+				AD0000000000000000000603 /* Add bundle files */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AnovaCraft;
+			productName = AnovaCraft;
+			productReference = AD0000000000000000000203 /* AnovaCraft.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AD0000000000000000000701 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					AD0000000000000000000501 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = AD0000000000000000000801 /* Build configuration list for PBXProject "AnovaCraft" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AD0000000000000000000401;
+			productRefGroup = AD0000000000000000000403 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AD0000000000000000000501 /* AnovaCraft */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AD0000000000000000000602 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD0000000000000000000102 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AD0000000000000000000604 /* Build AnovaCraft library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build AnovaCraft library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$PROJECT_DIR/../scripts/build-intents-lib.sh\" --xcode-phase\n";
+			showEnvVarsInLog = 0;
+		};
+		AD0000000000000000000603 /* Add bundle files */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Add bundle files";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$PROJECT_DIR/../scripts/archive-macos-app.sh\" --xcode-phase\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AD0000000000000000000601 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD0000000000000000001003 /* main.swift in Sources */,
+				AD0000000000000000001001 /* Agent.swift in Sources */,
+				AD0000000000000000001002 /* Intents.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AD0000000000000000000901 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		AD0000000000000000000902 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AD0000000000000000000903 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AnovaCraft/AnovaCraft.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = AnovaCraft/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anovacraft.ipad;
+				PRODUCT_NAME = AnovaCraft;
+				SUPPORTED_PLATFORMS = macosx;
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = "-lapp_intents @$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)/link-flags.txt";
+				SWIFT_OBJC_BRIDGING_HEADER = ../apple/AnovaCraftIntents/AnovaCraftAgent.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AD0000000000000000000904 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AnovaCraft/AnovaCraft.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = AnovaCraft/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anovacraft.ipad;
+				PRODUCT_NAME = AnovaCraft;
+				SUPPORTED_PLATFORMS = macosx;
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = "-lapp_intents @$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)/link-flags.txt";
+				SWIFT_OBJC_BRIDGING_HEADER = ../apple/AnovaCraftIntents/AnovaCraftAgent.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AD0000000000000000000801 /* Build configuration list for PBXProject "AnovaCraft" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AD0000000000000000000901 /* Debug */,
+				AD0000000000000000000902 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AD0000000000000000000802 /* Build configuration list for PBXNativeTarget "AnovaCraft" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AD0000000000000000000903 /* Debug */,
+				AD0000000000000000000904 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AD0000000000000000000701 /* Project object */;
+}

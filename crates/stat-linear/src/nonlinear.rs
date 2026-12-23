@@ -590,7 +590,17 @@ fn hougaard_skewness(
 ) -> Option<Vec<f64>> {
     let n = problem.y.len();
     let q = free.len();
-    let h: Vec<f64> = free.iter().map(|&j| f64::EPSILON.powf(0.25) * theta[j].abs().max(1e-8)).collect();
+    // Steps on the scale of each estimate or of its standard error, the
+    // larger: an estimate near 0 (an intercept of 10⁻¹⁶) gave a step lost in
+    // rounding and a skewness of 10⁸ for a straight line.
+    let h: Vec<f64> = free
+        .iter()
+        .enumerate()
+        .map(|(a, &j)| {
+            let se = s * inv[(a, a)].max(0.0).sqrt();
+            f64::EPSILON.powf(0.25) * theta[j].abs().max(se).max(1e-8)
+        })
+        .collect();
     let mut eval = |shift: &[(usize, f64)]| -> Option<Vec<f64>> {
         let mut t = theta.to_vec();
         for &(a, d) in shift {

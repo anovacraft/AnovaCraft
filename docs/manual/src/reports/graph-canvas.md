@@ -6,16 +6,78 @@ that are not tied to one analysis.
 
 ![The graph canvas: Sepal length on X, Petal length on Y, Variety as colour, with points and a smoother](../images/graph-canvas.png)
 
+## Layout
+
+From top to bottom the canvas has:
+
+1. **Shelves**, in two rows of labelled drop boxes. The first row holds
+   **X axis**, **Y axis**, **Color** and **Facets** (the panel splits).
+   **More encodings (8)** at its end shows or hides the second row:
+   **Right axis**, **Marker size**, **Marker shape**, **Subgroups**,
+   **Weight**, **Frequency**, **Point labels** and **Pages by**. While the
+   second row is hidden and a column sits on one of its shelves, the button
+   says how many are in use. The second row shows on a new, blank graph
+   and whenever one of its shelves holds a column; otherwise it starts
+   folded, and the button's choice then sticks. **Hide shelves**, beside it,
+   folds all the shelves away (it moves to the view bar while they are
+   hidden).
+2. The **layer bar** (*Layers:*): a chip for each layer that is on, **Add
+   layer**, one-click buttons for the common layers and **More…** for the
+   rest (see [Layers](#layers)). A one-click button of a layer that is on
+   shows a ✓ after its name; click it again to remove the layer.
+3. The **view bar**: **Chart:** (the chart form), **X scale:** and **Y
+   scale:** (only those the chart form draws with: none for a clustered
+   heat map, treemap, pie, flow or round chart, an estimation plot or a
+   waterfall chart; one **Scale:** for a scatterplot matrix, **X scale:**
+   alone for a ridgeline plot), **Selection:** (**Box** or **Lasso**),
+   **Reference lines…**, and **Filter:** (what the row filter keeps; click
+   to fold its form open).
+4. The plot.
+
+## Starting a graph
+
+A new graph opens on a **blank plot area**: a canvas with a small drawing
+of a graph, the heading "Drag and drop variables to start plotting", a
+**Choose variables…** button and three drop targets (**Drop for X**,
+**Drop for Y**, **Drop for Color / Facets**). A dashed strip left of the
+canvas takes a column for the vertical axis, and one below it a column for
+the horizontal axis. Drag a column from the Variables list onto any of
+them: while you drag, the strips and targets light up, and a tag beside
+the pointer says what letting go will do ("X axis: GNP"). A column let go
+anywhere else on the canvas goes on the horizontal axis. The graph is drawn
+at once; then drop more columns on the graph's edges (see the drop zones
+below) or on the shelves.
+
+**Choose variables…** opens three lists, X axis, Y axis and Color: pick a
+column in either axis list (or both, and a colour if you like) and press
+**Draw**.
+
+![Choose variables… open on Longley: GNP picked for the X axis and Employed for the Y axis](../images/graph-choose-variables.png)
+
+![A new graph canvas on Longley: the blank plot area with its drawing, Choose variables…, the three drop targets and the two axis strips](../images/graph-blank-plot.png)
+
 ## Shelves
 
-Drag a column from the list onto a shelf:
+Drag a column from the list onto a shelf's box, or use the box's **+** to
+pick one from a list:
 
 - **Axes:** X and Y, and the **Right axis** (see below).
-- **Panel splits:** across, down, wrapped, or onto separate pages, to make
-  linked small multiples.
-- **Colour, size and shape** encodings, and **subgroups**.
+- **Facets:** linked small multiples. The first column dropped on the
+  Facets box wraps the panels into a grid, one per level; a second splits
+  them down, the first then splitting them across. Each chip says which it
+  is (*Wrap:*, *Across:*, *Down:*); right-click a chip to move it to another
+  split, or use the box's **+**, which has a list for each split. **Pages
+  by** shows one page per level instead.
+- **Color, marker size and marker shape** encodings, and **subgroups**.
 - **Frequency** and **weight** columns. A frequency counts as that many
-  repeated rows everywhere, including fit lines and smoothers.
+  repeated rows everywhere, including fit lines and smoothers. Estimation plots
+  and significance brackets, which repeat each value by its frequency,
+  refuse frequencies that add up to more than 10 million.
+- **Point labels**: text beside each point.
+
+The shelves and the bars above the graph wrap onto more lines when the
+pane is narrow, a shelf holding many columns wrapping its column chips
+within itself, so the canvas keeps to the pane's width.
 
 A graph canvas opened in a window of its own (⋯ Options ▸ Open in new
 window) lists the columns at the window's left, since columns cannot be
@@ -33,6 +95,23 @@ role, and to work from the keyboard.
 
 ![Longley graph canvas while a column is dragged over it: the five drop zones drawn, the centre one ("Color by Unemployed") highlighted](../images/graph-drop-zones.png)
 
+**Dragging a column back off.** A column already on the graph can be
+picked up again: by its chip on a shelf, or by an axis title under (or
+left of) a panel (the pointer becomes a hand over it). Drop it on another
+shelf or drop zone to move it there, or let go anywhere away from the
+shelves and panels to take it off the graph: while it is away, a tag
+beside the pointer says "Let go to remove *column* from *shelf*". This is
+the same as the chip's **×**; drag the column back on to restore it. A chip
+dropped on a different graph is added there and stays on its own graph.
+
+![Longley graph canvas with the horizontal axis title dragged below the graph: a tag beside the pointer reads "Let go to remove GNP from X axis"](../images/graph-drag-off.png)
+
+**Stacked panels line up.** When several columns share the vertical axis,
+or Split down makes rows of panels, every panel in a column of the grid
+takes the width of the widest vertical axis among them (tick labels and
+title), so the plot areas start at the same left edge and their horizontal
+axes align. Exported figures share one left margin in the same way.
+
 A **column picker** lets you flip a shelf between several columns, and a
 per-graph **row filter** (+ Add condition) limits the graph to matching
 rows without changing the table's row states. The filter's form is the
@@ -42,7 +121,9 @@ level lists, sliders and **Step through** a column one level (or one window
 of values) at a time, by hand or with **▶ Play**. **Show beside the graph**
 moves the filter into a panel left of the panels, so its sliders and
 stepping controls sit next to the picture they change; **Move above the
-graph** puts it back under the Row filter heading. Below the conditions,
+graph** puts it back under the view bar's **Filter:**, which says what the
+filter keeps (*All data rows*, or how many conditions) and folds the form
+open and shut. Below the conditions,
 **Show only matching rows**, **Analyse only matching rows** and **Select
 matching rows** choose what happens to the other rows.
 
@@ -145,7 +226,10 @@ Layers combine on the same panels:
 - jittered or swarmed points and point labels;
 - polynomial fits with confidence and prediction bands, and a movable label
   with the equation, R² and p-value;
-- smoothing splines and LOESS with confidence bands;
+- smoothing splines and LOESS with confidence bands (with more than 1,000
+  distinct x, the spline merges neighbouring x in groups of about equal
+  count, fitting each group's weighted mean at its mean x, so dense parts of
+  the data keep as many knots as sparse ones);
 - box plots (optionally notched) and violins;
 - summary statistics with error bars;
 - density ellipses, kernel-density contours (with **Shade the regions**, a
@@ -156,28 +240,81 @@ Layers combine on the same panels:
 - line and run charts (a line joining rows in table order adds the four
   run-chart tests under the graph: clustering and mixing from runs about the
   median, trend and oscillation from runs up and down, each a one-sided
-  p-value);
+  p-value), with areas (below);
 - category heat maps;
-- histograms, dot plots and probability plots of one continuous column
-  (below);
+- histograms, dot plots, probability plots and empirical CDFs of one
+  continuous column (below);
 - significance brackets and convex hulls (below).
 
-Each layer's **…** button holds its settings. At the end of the row below
-(the **Chart:** row), **Reference lines…** opens the reference lines and bands of the graph (see
+**Areas.** The line layer's settings (⚙) have *Shading:* **Lines only**,
+**Shade the area under each line** (from zero, translucent where subgroups
+overlap) and **Stack the subgroups' areas**, a stacked area chart: at each
+horizontal position the subgroups' values are added in key order, each
+drawn as a band from the total below it to its own top. A subgroup with no
+row at some position counts there as the straight line between its
+neighbouring positions, and as zero beyond its first and last. On a
+categorical horizontal axis the stacks share the category's slot. Areas need
+a vertical scale that holds zero (not log or reciprocal); there the lines
+are drawn alone with a note.
+
+![Electricity output of five sources from 2006 to 2025 as a stacked area chart](../images/graph-stacked-area.png)
+
+**The layer bar.** Each layer that is on has a chip in the layer bar (a
+dot and its name); its ⚙ opens the layer's settings, ending with *Remove*,
+and right-clicking the chip moves it forward or back in the drawing order
+or removes it. **Add layer** lists every layer by group (rows, fits,
+distributions, categories, density): pick one to turn it on (or, ticked,
+off). The buttons after it turn the common layers on and off with one
+click (Points, Smoother, Fit line, Box plot, Violin, Bars, Histogram,
+Contours), filled while the layer is on; **More…** holds the others
+(Summary, Brackets, Line, Heat map, ECDF, Dot plot, Probability plot,
+Ellipse, Hulls, Bins, Formula). The **⋯** at the end of the row holds
+**Markers…**, **Drawing order** and **Edit key…**. In the view bar (the **Chart:** row), **Reference lines…** opens the reference lines and bands of the graph (see
 [Working with plots](plots.md#reference-lines-and-bands)); the button shows
 how many there are.
 
 **Error bars.** The summary and bars layers draw error bars (standard
 error, standard deviation or a confidence interval for the mean). With bars
-chosen, their **…** menu also sets the bars' look: *Own colour* (otherwise
+chosen, their settings (⚙) also set the bars' look: *Own colour* (otherwise
 each subgroup's colour), the line *width*, the cap width (*caps ×*, a
 multiple of the usual; 0 draws no caps), and the direction: **Both ways**,
 **Upper only** or **Lower only**, where a one-way bar runs from the mean to
 one end of its interval.
 
+**Summary numbers.** The summary layer's settings (⚙) has *Write beside
+each point:* with a box for each of **Mean**, **Median**, **Standard
+deviation**, **Standard error**, **Confidence interval**, **Minimum**,
+**Maximum** and **Count (n)** (and the plotted statistic itself when it is a
+percentile or a sum). The ticked numbers of each group are written beside
+its point, one per line, for example
+
+```text
+Mean 5.032
+SD 0.5831
+SE 0.1844
+95% CI 4.615 to 5.449
+n = 10
+```
+
+They are rounded to about four significant digits, or to *Fixed decimals*
+(0–6 places). The standard deviation uses the divisor Σf − 1, the
+standard error is s/√Σf and the confidence interval is mean ± t(1 − α/2,
+Σf − 1)·s/√Σf at the layer's level (frequencies count as repeated rows,
+weights enter the mean), the same numbers as the error bars. A group with
+one row has no standard deviation, so those lines are left out. Each label
+can be dragged elsewhere in its panel; where you put it is saved with the
+graph. The bars layer has the same boxes under *Write above each bar*
+(side-by-side bars only), written above the bar or its error bar; with
+*Write values on the bars* also ticked, the bar's own value joins them
+there. The choice is saved as `value_labels` (`show` and `decimals`) in the
+layer's entry of the graph file.
+
+![Plant growth heights by fertilizer: points with summary diamonds drawn over them, each with its standard deviation and n written beside it](../images/graph-summary-value-labels.png)
+
 **Drawing order.** Layers are drawn back to front: area fills (heat maps,
-bins, contours, bars, violins, boxes), then bands and lines, then summaries
-and points, then brackets. **Drawing order** at the end of the layer bar
+bins, contours, bars, violins, boxes), then bands and lines, then points,
+then summary points and brackets, so the data never cover a summary. The
+error bars and numbers of a bars layer are drawn in front of every layer. **Drawing order** (in the ⋯ at the end of the layer bar)
 lists the layers that are on, front first, each with ▲ (*Bring forward*)
 and ▼ (*Send backward*); right-clicking a layer's toggle offers the same
 two commands. The order is saved with the graph (`layer_order` in the graph
@@ -210,14 +347,25 @@ layers. The vertical axis is titled by the layer.
   fitted parameters are listed under the graph. For the lognormal, Weibull
   and log-logistic the line is straight on a log horizontal scale.
 
-The dot and probability plots use the vertical axis for their own scale, so
-turning one on turns the points layer off.
+- **ECDF:** the empirical cumulative distribution function, the share of
+  rows at or below each value, as a staircase per subgroup (frequencies count
+  rows; weights are not used). The vertical axis is titled *Cumulative
+  proportion*. Its settings (⚙) add a simultaneous confidence band: the
+  Dvoretzky–Kiefer–Wolfowitz band F̂(x) ± ε with ε = √(ln(2/α) / (2n))
+  (Massart's constant), clipped to 0 and 1, which holds the whole true
+  distribution function with probability at least 1 − α. Selected rows are
+  ringed at the top of their step.
+
+![Empirical CDFs of annual rainfall in four regions](../images/graph-ecdf.png)
+
+The dot plot, probability plot and ECDF use the vertical axis for their own
+scale, so turning one on turns the points layer off.
 
 ![The Seal strength sample’s peel strength as a histogram, a dot plot, a normal probability plot and a Weibull probability plot on a log horizontal scale](../images/graph-distribution-layers.png)
 
 ## Comparing groups
 
-**Swarm points.** In the points layer's **…** menu, *Swarm (no overlap)*
+**Swarm points.** In the points layer's settings (⚙), *Swarm (no overlap)*
 lays the markers of each category side by side instead of scattering them
 at random. Rows are placed in order of their value; each goes at the
 offset from the category's centre line nearest zero (left before right on
@@ -231,7 +379,7 @@ time and in exported files.
 **Significance brackets.** With a categorical horizontal axis and a
 continuous vertical one, the *Brackets* layer compares the categories in
 pairs and draws a bracket over each pair, written with the adjusted
-p-value, stars or both. Its **…** menu chooses the procedure:
+p-value, stars or both. Its settings (⚙) choose the procedure:
 
 | Procedure | Compares | Adjustment |
 |---|---|---|
@@ -297,8 +445,10 @@ Besides panels with layers: **treemap**, **parallel coordinates**,
 **multi-vari chart**, **scatterplot matrix**, **clustered heat map**,
 **estimation plot** (above), **Sankey diagram**, **chord diagram** and
 **network** (these five have their settings in a bar under the chart
-list), and the round and special forms in [Pie, radar, polar, ternary and
-other charts](#pie-radar-polar-ternary-and-other-charts) below.
+list), **scatter with margin histograms**, and the round and special forms in [Pie, radar, polar, ternary and
+other charts](#pie-radar-polar-ternary-and-other-charts) below. In these
+forms date columns read as dates, and rows whose grouping value is blank
+are left out (with a note) when the graph has more than one group.
 
 The **treemap** draws nested rectangles, one level per horizontal-axis
 column in order, laid out by the squarified algorithm (Bruls, Huizing &
@@ -318,7 +468,7 @@ shape and joined within each level of the factor above, and the outermost
 factor's levels as labelled sections. The means count the frequency and
 weight columns; excluded rows, and rows whose frequency or weight is zero or
 missing, are drawn but left out of the means. The report form, with its variation table and ranges view, is
-Quality ▸ Multi-vari chart.
+Quality ▸ Problem-solving tools ▸ Multi-vari chart.
 
 The **scatterplot matrix** form crosses every continuous column on the axis
 shelves with every other in a square grid (row *i* plots column *i* up,
@@ -327,7 +477,20 @@ the dot plot or probability plot layer, if one is on); the other panels
 show the remaining layers — points, density ellipses (turned on when you
 choose the form), fit lines, smoothers. Panel splits are not used; colour,
 shape and size columns are. Brushing any panel selects the rows in all of
-them. Multivariate ▸ Scatterplot matrix… sets one up from a column list.
+them. Multivariate ▸ Relationships ▸ Scatterplot matrix… sets one up from a column list.
+
+The **scatter with margin histograms** form plots the first vertical
+column against the first horizontal column (both continuous) and adds a
+histogram of each in the margins: the horizontal column's above the
+scatter, sharing its horizontal axis, and the vertical column's to its
+right, sharing its vertical axis, with bars running across. The margins
+take a quarter of the height and width. Bins are chosen as by the histogram
+layer (Sturges' rule widened to a round width); colour groups are overlaid
+translucently in their colours. Clicking a bar selects its rows, which
+every panel then shows. The other layers (fit lines, smoothers, ellipses)
+draw on the scatter; panel splits are not used.
+
+![Sunshine against July temperature of 24 towns by region, with histograms of each in the margins](../images/graph-margin-histograms.png)
 
 The **clustered heat map** takes the numeric columns on the horizontal
 shelf as its columns and every row (up to 1000) as a row, labelled by the
@@ -350,7 +513,8 @@ stages, colored by their level in the first stage. Nodes are ordered within
 each stage to reduce crossings by barycentre sweeps (Sugiyama, Tagawa & Toda
 1981): each stage is sorted by the flow-weighted mean position of its
 neighbors in the stage before, then after, and the order with the fewest
-weighted crossings is kept.
+weighted crossings is kept. A stage with more than 500 levels is refused
+with a message, as is a chord diagram with more than 500.
 
 The **chord diagram** takes a "from" and a "to" column (the first two on
 the horizontal shelf) with the same levels: each level is an arc of a
@@ -451,7 +615,7 @@ forms, except the points layer on the polar, ternary and vector forms.
   Selected rows' arrows are highlighted. Sample: *Harbour weather* (the
   wind through the fortnight).
 
-**Lollipop charts** are a layout of the bars layer: in the bars' **…**
+**Lollipop charts** are a layout of the bars layer: in the bars' ⚙
 settings choose *Lollipops (stem and dot)*. Each bar becomes a stem from
 zero with a dot at its value, in its group's colour and marker shape;
 clicking one selects its rows, and stems holding selected rows are ringed.
@@ -495,16 +659,18 @@ graph file: shape, anchor, panel, the two points and the text).
 ## Markers and key
 
 Set marker size, colour and shape per plot or per group (right-click a marker
-in the key, or use **Markers…**), and choose where the key goes.
+in the key, or use **Markers…** in the layer bar's ⋯), and choose where the key goes.
 
-**Edit key…** (in the Chart bar, or right-click the key) lists every entry
+**Edit key…** (in the layer bar's ⋯ menu, or right-click the key) lists every entry
 the key can show, in its order. Untick an entry to hide it, type over its
 text to rename it (math markup is read as in other key entries), and move it
 with ▲ and ▼. **Reset key** undoes every change. Each change follows what
 the entry stands for, a layer's entry or a column and one of its levels, so
 the changes stay put when the data change and a level that appears later
 still gets its entry. Exported figures show the key as edited. The changes
-are saved with the graph (`axes.style.key`).
+are saved with the graph (`axes.style.key`). A saved figure with a Marker
+size column keys it with the column's smallest and largest values, and
+keeps the equal scale of a plot set to it.
 
 ## Saving
 

@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use stat_core::Result;
 use stat_data::{DataTable, RowStateManager};
 use stat_inference::Alternative;
-use stat_inference::bootstrap::{acceleration, bca_interval, bootstrap_map, jackknife_map};
+use stat_inference::bootstrap::{acceleration, bca_interval, bootstrap_map};
 use stat_inference::means::two_sample_t;
 use stat_linear::natural_order;
 
@@ -238,23 +238,25 @@ pub fn mean_difference(
                 let b: f64 = idx[na..].iter().map(|&i| data[i]).sum::<f64>() / nb as f64;
                 b - a
             })?;
-            let jackknife = jackknife_map(na + nb, |idx| {
-                let (mut sa, mut ca, mut sb, mut cb) = (0.0, 0.0, 0.0, 0.0);
-                for &i in idx {
-                    if i < na {
-                        (sa, ca) = (sa + data[i], ca + 1.0);
-                    } else {
-                        (sb, cb) = (sb + data[i], cb + 1.0);
-                    }
-                }
-                sb / cb - sa / ca
-            })?;
+            let jackknife = jackknife_differences(reference, other);
             let a = acceleration(&jackknife, Some(&strata))?.unwrap_or(0.0);
             let bca = bca_interval(d, &replicates, a, level)?
                 .ok_or_else(|| invalid("the bootstrap interval is undefined (the resamples do not vary)"))?;
             Ok((d, bca.lower, bca.upper, replicates))
         }
     }
+}
+
+/// The jackknife values of the mean difference `mean(other) − mean(reference)`,
+/// in the order of the pooled data (reference first): deleting a reference
+/// value `x` gives `mean(other) − (Σ reference − x)/(na − 1)`, deleting an
+/// other value `x` gives `(Σ other − x)/(nb − 1) − mean(reference)`. Linear
+/// in the data (each leave-one-out sum was recomputed, n² work).
+fn jackknife_differences(reference: &[f64], other: &[f64]) -> Vec<f64> {
+    let (na, nb) = (reference.len() as f64, other.len() as f64);
+    let (sa, sb) = (stat_core::summation::sum(reference), stat_core::summation::sum(other));
+    let (ma, mb) = (sa / na, sb / nb);
+    reference.iter().map(|&x| mb - (sa - x) / (na - 1.0)).chain(other.iter().map(|&x| (sb - x) / (nb - 1.0) - ma)).collect()
 }
 
 /// The frame of an estimation plot: the first horizontal column gives the
@@ -300,6 +302,16 @@ pub fn build_estimation_frame(
     let reference = settings.reference.as_ref().and_then(|r| levels.iter().position(|l| l == r)).unwrap_or(0);
     let mut values: Vec<Vec<f64>> = vec![Vec::new(); levels.len()];
     let excluded = |r: usize| r < state.len() && state.is_excluded(r);
+    let used = |r: usize| !excluded(r) && !rs.filtered[r] && rs.weight[r] > 0.0;
+    // Frequencies become repeated values: refuse a total that would not fit
+    // in memory (a count or ID column used as the frequency).
+    let total: f64 = shown.iter().filter(|(r, _)| used(*r)).map(|(r, _)| rs.freq[*r].round().max(0.0)).sum();
+    if total > crate::MAX_EXPANDED_FREQUENCY {
+        return Err(invalid(format!(
+            "an estimation plot repeats each value by its frequency, and the frequencies add up to more than {}",
+            crate::MAX_EXPANDED_FREQUENCY
+        )));
+    }
     for (r, l) in &shown {
         if !excluded(*r) && !rs.filtered[*r] && rs.weight[*r] > 0.0 {
             let k = levels.iter().position(|x| x == l).expect("a level");
@@ -352,7 +364,7 @@ pub fn build_estimation_frame(
             "An estimation plot uses a linear vertical scale, so differences read in the data's units.".to_owned(),
         );
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let two_groups = levels.len() == 2;
     let style = options.style.for_panel(0);
     let styles = row_styles(table, state, plan, &rs.rows, &style);
@@ -462,6 +474,7 @@ pub fn build_estimation_frame(
         notes,
         pages: rs.pages,
         page: rs.page,
+        shares: None,
     })
 }
 
@@ -650,6 +663,23 @@ impl Element for EstimationElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The closed-form jackknife matches leaving each value out in turn.
+    #[test]
+    fn jackknife_differences_match_leave_one_out() {
+        let (a, b) = ([1.0, 4.0, 2.5, 7.0], [3.0, 9.0, 6.5]);
+        let direct = stat_inference::bootstrap::jackknife_map(7, |idx| {
+            let pick = |range: std::ops::Range<usize>, v: &[f64], off: usize| {
+                let xs: Vec<f64> = idx.iter().filter(|i| range.contains(i)).map(|&i| v[i - off]).collect();
+                xs.iter().sum::<f64>() / xs.len() as f64
+            };
+            pick(4..7, &b, 4) - pick(0..4, &a, 0)
+        })
+        .unwrap();
+        for (x, y) in jackknife_differences(&a, &b).iter().zip(&direct) {
+            assert!((x - y).abs() < 1e-12, "{x} {y}");
+        }
+    }
     use stat_data::Column;
 
     const CONTROL: [f64; 12] = [19.2, 22.1, 20.5, 18.7, 21.3, 23.0, 20.1, 19.8, 22.6, 21.0, 18.9, 20.7];
@@ -737,5 +767,25 @@ mod tests {
         assert!(layer.all_finite() && layer.marks.len() > 3);
         let bad = EncodingPlan { x: vec!["Score".into()], y: vec!["Score".into()], ..Default::default() };
         assert!(build_estimation_frame(&t, &state, &bad, &FrameOptions::default(), &welch).is_err());
+    }
+
+    /// A huge frequency is refused before the values are repeated.
+    #[test]
+    fn huge_frequencies_are_refused() {
+        let mut t = table(&["A", "B"]);
+        let mut f = vec![1.0; t.n_rows()];
+        f[3] = 1e12;
+        t.insert_column(t.n_cols(), Column::numeric("Count", f)).unwrap();
+        let plan = EncodingPlan {
+            x: vec!["Group".into()],
+            y: vec!["Score".into()],
+            freq: Some("Count".into()),
+            ..Default::default()
+        };
+        let state = RowStateManager::new(t.n_rows());
+        let e = build_estimation_frame(&t, &state, &plan, &FrameOptions::default(), &EstimationSettings::default())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("frequencies add up"), "{e}");
     }
 }

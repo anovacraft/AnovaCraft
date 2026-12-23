@@ -31,6 +31,8 @@ pub(crate) struct Raster {
     fonts: [FontRef<'static>; 2],
     /// Pixels per inch, recorded in the file.
     dpi: f64,
+    /// The page was left clear (a transparent figure).
+    transparent: bool,
 }
 
 impl Raster {
@@ -48,7 +50,8 @@ impl Raster {
 
     /// [`Raster::with_style`] with text in `font`.
     pub(crate) fn with_font(width: f64, height: f64, dpi: f64, transparent: bool, font: PlotFont) -> Self {
-        let dpi = if dpi.is_finite() { dpi.clamp(36.0, 1200.0) } else { PNG_DPI };
+        // Within 36–1200 ppi, and lowered for a picture too large to hold.
+        let dpi = crate::figure_page::fitting_dpi(width, height, dpi);
         let scale = (dpi / 72.0) as f32;
         let px = |v: f64| ((v * f64::from(scale)).ceil() as u32).max(1);
         let mut pixmap = Pixmap::new(px(width), px(height)).expect("a positive page size");
@@ -63,7 +66,12 @@ impl Raster {
             FontRef::try_from_slice(face).expect("the bundled Liberation font"),
             FontRef::try_from_slice(DEJAVU).expect("the bundled DejaVu Sans font"),
         ];
-        Self { pixmap, scale, clips: Vec::new(), fonts, dpi }
+        Self { pixmap, scale, clips: Vec::new(), fonts, dpi, transparent }
+    }
+
+    /// Whether the page was left clear (a transparent figure).
+    pub(crate) fn clear(&self) -> bool {
+        self.transparent
     }
 
     /// The picture as straight (not premultiplied) RGBA bytes, row by row:

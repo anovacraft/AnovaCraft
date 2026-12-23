@@ -2,8 +2,9 @@
 
 ## Linear model
 
-Model ▸ Linear model… fits ordinary least squares with continuous and
-categorical predictors, interactions and powers.
+Model ▸ Linear models ▸ Linear model… fits ordinary least squares, from a
+simple linear regression (a straight fit line through one predictor) to
+models with continuous and categorical predictors, interactions and powers.
 
 **Building the model.** Choose a numeric response and tick the predictors;
 each enters as a main effect, which you can untick in the effect list (a
@@ -18,14 +19,50 @@ how predictors are centered and coded). Click **Run**.
 
 - Fit statistics: R², adjusted R², RMSE, AICc and BIC.
 - Effect Pareto (−log₁₀ p per effect).
-- Parameter estimates with standard errors, t tests and p-values.
+- Parameter estimates with standard errors, t tests and p-values. A
+  continuous predictor inside an interaction or a power is centered at its
+  mean there, so its main-effect estimate is its slope at the means of the
+  predictors it interacts with (an uncentered fit in other software gives
+  the slope at zero, a different number for the same model). The table's
+  title says so whenever a model has such terms, next to the reference
+  levels of the categorical predictors; the same note is on the parameter
+  tables of generalized linear, logistic, mixed, proportional-hazards and
+  survival-regression models. Predictions and prediction formulas are the
+  same either way.
 - Effect tests.
 - A fitted line plot (one predictor) or observed-versus-predicted plot.
 
 **Options:** ANOVA table, effect sizes, confidence limits for the estimates, confidence
-band, residual plot, influence diagnostics (leverage, Cook's distance and a
-residual quantile plot), the [Response Explorer and 3-D surface
+band, residual plot (residuals against predicted values, with the zero line
+and dashed lines at ±2 RMSE, inside which about 95% of residuals fall when
+the model fits), influence diagnostics (leverage, Cook's distance and a
+residual quantile plot), residual tests, the [Response Explorer and 3-D surface
 profiler](../reports/response-explorer.md).
+
+**Lack of fit.** When some rows repeat exactly the same predictor values, the
+ANOVA table splits the error into **Lack of fit** and **Pure error**. Pure error
+is the scatter of the repeated rows about their own means, which estimates σ²
+whatever the form of the model; lack of fit is the rest of the residual sum of
+squares. Its F test (lack-of-fit mean square over pure-error mean square) asks
+whether the model misses curvature or interactions that the data show. The
+split appears only when there is at least one repeated setting and more distinct
+settings than model parameters (Draper & Smith, *Applied Regression Analysis*,
+§2.1). A small p-value says the model's form is inadequate; a large one says the
+residual scatter is no bigger than the replicates' own.
+
+**Residual tests** (⋯ Options ▸ Residual tests) add two tests on the residuals:
+
+- **Durbin–Watson** d = Σ(eₜ − eₜ₋₁)² / Σeₜ², with the rows taken in table
+  order (sort the table by time first). Values near 2 mean no lag-1
+  autocorrelation; below 2, positive; above 2, negative. Both one-sided
+  p-values are given, from the exact distribution of d for the model's own
+  predictors (Imhof's method) up to 400 rows and from a normal approximation
+  with the exact mean and variance beyond, together with the lag-1
+  autocorrelation of the residuals.
+- **Breusch–Pagan** (Koenker's studentized form): the squared residuals are
+  regressed on the predictor columns and n·R² is compared with χ² on as many
+  degrees of freedom as there are predictor columns. A small p-value says the
+  variance changes with the predictors; consider a transformation or weights.
 
 **Saving:** predicted values as a new column (for every row with its
 predictors present, excluded rows and rows without a response included, so new
@@ -34,7 +71,7 @@ rows are scored), residuals (for every row with complete data), or the
 and are computed for new rows.
 
 **One-way models.** When the only predictor is one categorical factor, the
-report adds tests of equal variances (Levene, Brown–Forsythe, Bartlett) and a
+report adds tests of equal variances (Levene, Brown–Forsythe, Bartlett, which is not available when a group has no spread) and a
 **Pairwise comparisons** choice: Tukey–Kramer (the default), Games–Howell, Holm-adjusted t, Bonferroni,
 Šidák, Holm–Šidák, Fisher's LSD (unadjusted; only after a significant
 overall test), Newman–Keuls (stepwise studentized range; p-values only, no
@@ -101,10 +138,13 @@ growth (ANCOVA); Silicon resistivity (one-way).
 
 ## Response surface
 
-Model ▸ Response surface (second-order model)… fits the full second-order
+Model ▸ Linear models ▸ Response surface (second-order model)… fits the full second-order
 model (linear, two-factor interaction and squared terms) on coded factors,
 and adds:
 
+- an **analysis of variance** table, with lack of fit tested against pure
+  error from the centre points or other repeated runs (see
+  [Lack of fit](#linear-model) above);
 - the **stationary point** and **canonical analysis** (eigenvalues tell you
   whether it is a maximum, a minimum or a saddle);
 - **ridge paths** of maximum and minimum response;
@@ -122,7 +162,7 @@ Analyses*.
 
 ## Mixture model
 
-Model ▸ Mixture model… fits Scheffé linear, quadratic and special-cubic models
+Model ▸ Linear models ▸ Mixture model… fits Scheffé linear, quadratic and special-cubic models
 for components that sum to a constant. The mixture Response Explorer rescales
 the other components when you move one, and ternary plots show the response
 over three components as a filled contour map (see
@@ -134,12 +174,15 @@ over three components as a filled contour map (see
 
 ## Stepwise selection
 
-Model ▸ Stepwise selection… chooses model effects from a set of candidates:
+Model ▸ Linear models ▸ Stepwise selection… chooses model effects from a set of candidates:
 
 - direction: forward, backward or mixed;
 - criterion: p-values, AIC or BIC;
 - under **More options**: the **Enter if p <** and **Remove if p >**
   thresholds and the heredity rule, so the selected model stays hierarchical.
+
+The search takes at most four steps per candidate effect (and at least
+200); if it reaches that limit, the report's settings say it stopped there.
 
 Click **Run**.
 
@@ -159,7 +202,7 @@ full estimates and diagnostics.
 
 ## Best subsets
 
-Model ▸ Best subsets… searches every subset of the candidate effects and
+Model ▸ Linear models ▸ Best subsets… searches every subset of the candidate effects and
 reports the best models of each size. The dialog is the stepwise dialog's,
 with:
 
@@ -184,7 +227,7 @@ can still take a while, and the dialog warns above 25 free candidates.
 
 ## Screening many responses
 
-Model ▸ Screen many responses… fits the same model to every chosen
+Model ▸ Linear models ▸ Screen many responses… fits the same model to every chosen
 response column against the same factors, as in screening gene or protein
 expression, many quality characteristics, or a panel of assays, and says
 which responses the factors affect while controlling the false discovery

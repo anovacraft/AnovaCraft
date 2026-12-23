@@ -1,7 +1,10 @@
 //! A seedable pseudo-random generator: SplitMix64 (Steele, Lea & Flood 2014,
 //! "Fast splittable pseudorandom number generators", *OOPSLA*), shared by
 //! experimental designs (run-order randomization, exchange starts) and
-//! random sampling of table rows.
+//! random sampling of table rows. Its transforms use [`crate::portable`], so
+//! a seed gives the same draws on every platform.
+
+use crate::portable::PortableMath;
 
 /// A small, fast, seedable generator (SplitMix64; Steele, Lea & Flood 2014),
 /// so designs, randomizations and random samples are reproducible from their seed.
@@ -41,7 +44,7 @@ impl Rng {
         // 1 − u lies in (0, 1], so the logarithm is finite.
         let u = 1.0 - self.next_f64();
         let v = self.next_f64();
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+        (-2.0 * u.p_ln()).sqrt() * (std::f64::consts::TAU * v).p_cos()
     }
 
     /// A draw from the triangular distribution on `[low, high]` with mode
@@ -61,7 +64,7 @@ impl Rng {
             // shapes even when the product is representable.
             let u = 1.0 - self.next_f64();
             let g = self.gamma(shape + 1.0);
-            return (g.ln() + u.ln() / shape).exp();
+            return (g.p_ln() + u.p_ln() / shape).p_exp();
         }
         let d = shape - 1.0 / 3.0;
         let c = 1.0 / (9.0 * d).sqrt();
@@ -73,7 +76,7 @@ impl Rng {
             }
             let v = t * t * t;
             let u = 1.0 - self.next_f64();
-            if u.ln() < 0.5 * z * z + d - d * v + d * v.ln() {
+            if u.p_ln() < 0.5 * z * z + d - d * v + d * v.p_ln() {
                 return d * v;
             }
         }

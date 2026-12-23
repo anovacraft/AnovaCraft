@@ -187,10 +187,10 @@ const BAR_SWATCH: f32 = 14.0;
 pub fn settings(ui: &mut egui::Ui, style: &mut Option<ContourStyle>, map: &ContourMap) {
     let mut s = style.unwrap_or_default();
     ui.label(RichText::new("Contours").strong());
-    ui.checkbox(&mut s.fill, "Fill between levels")
+    ui.add(crate::dialog_kit::CheckBox::new(&mut s.fill, "Fill between levels"))
         .on_hover_text("Colour the bands between levels, with a colour bar beside the plot");
-    ui.checkbox(&mut s.lines, "Level lines");
-    ui.checkbox(&mut s.labels, "Level values").on_hover_text("Write each level's value on its longest line");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut s.lines, "Level lines"));
+    ui.add(crate::dialog_kit::CheckBox::new(&mut s.labels, "Level values")).on_hover_text("Write each level's value on its longest line");
     ui.add_enabled_ui(s.fill, |ui| {
         ui.horizontal(|ui| {
             ui.label("Colours:");
@@ -206,15 +206,15 @@ pub fn settings(ui: &mut egui::Ui, style: &mut Option<ContourStyle>, map: &Conto
                 "Spectrum is not colour-blind safe: keep the level lines and values on so the map reads without it.",
             );
         }
-        ui.checkbox(&mut s.reverse, "Reverse colours");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut s.reverse, "Reverse colours"));
         ui.horizontal(|ui| {
             ui.label("Opacity:");
-            ui.add(egui::Slider::new(&mut s.opacity, 0.2..=1.0).fixed_decimals(2));
+            crate::dialog_kit::slider(ui, egui::Slider::new(&mut s.opacity, 0.2..=1.0).fixed_decimals(2));
         });
     });
     ui.horizontal(|ui| {
         let mut fixed = s.levels.is_some();
-        if ui.checkbox(&mut fixed, "Number of levels:").on_hover_text("About this many, at round values").changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut fixed, "Number of levels:")).on_hover_text("About this many, at round values").changed() {
             s.levels = fixed.then_some(map.levels);
         }
         if let Some(n) = &mut s.levels {
@@ -227,7 +227,7 @@ pub fn settings(ui: &mut egui::Ui, style: &mut Option<ContourStyle>, map: &Conto
     ui.horizontal(|ui| {
         let mut fixed = s.range.is_some();
         if ui
-            .checkbox(&mut fixed, "Fixed range:")
+            .add(crate::dialog_kit::CheckBox::new(&mut fixed, "Fixed range:"))
             .on_hover_text("Levels and colours span this range instead of the surface's, so maps can be compared")
             .changed()
         {
@@ -249,7 +249,7 @@ pub fn settings(ui: &mut egui::Ui, style: &mut Option<ContourStyle>, map: &Conto
         ui.horizontal(|ui| {
             let mut set = s.centre.is_some();
             if ui
-                .checkbox(&mut set, "Centre at:")
+                .add(crate::dialog_kit::CheckBox::new(&mut set, "Centre at:"))
                 .on_hover_text("The value shown in the neutral middle colour, such as a target")
                 .changed()
             {

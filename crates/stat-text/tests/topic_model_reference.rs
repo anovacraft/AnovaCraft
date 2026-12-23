@@ -31,6 +31,7 @@ fn matrix(v: &JsonValue) -> Vec<Vec<f64>> {
 }
 
 fn close(a: f64, b: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, 1e-12 * b.abs());
     assert!((a - b).abs() <= 1e-12 * b.abs(), "{what}: {a} vs {b} (relative {:e})", (a - b).abs() / b.abs());
 }
 

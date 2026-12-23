@@ -367,6 +367,28 @@ impl Mark {
             ),
         }
     }
+
+    /// The mark with every horizontal coordinate passed through `x` and
+    /// every vertical one through `y` (for example into the drawn units of
+    /// a broken axis).
+    pub fn map_coordinates(&mut self, x: &dyn Fn(f64) -> f64, y: &dyn Fn(f64) -> f64) {
+        let both = |p: &mut [f64; 2]| *p = [x(p[0]), y(p[1])];
+        match self {
+            Mark::Points { points, .. } | Mark::Line { points, .. } | Mark::Polygon { points, .. } => {
+                points.iter_mut().for_each(both);
+            }
+            Mark::Band { lower, upper, .. } => lower.iter_mut().chain(upper.iter_mut()).for_each(both),
+            Mark::Area { rings, pieces, .. } => rings.iter_mut().chain(pieces.iter_mut()).flatten().for_each(both),
+            Mark::Segments { segments, .. } => segments.iter_mut().flatten().for_each(both),
+            Mark::Arrow { from, to, .. } => [from, to].into_iter().for_each(both),
+            Mark::Text { at, .. } => both(at),
+            Mark::Rule { at, vertical, .. } => *at = if *vertical { x(*at) } else { y(*at) },
+            Mark::Span { from, to, vertical, .. } => {
+                let f = if *vertical { x } else { y };
+                (*from, *to) = (f(*from), f(*to));
+            }
+        }
+    }
 }
 
 /// How a key entry is drawn.
@@ -419,6 +441,11 @@ pub struct Layer {
     /// Areas that stand for groups of rows (bars, cells, tiles): clicking one
     /// selects its rows.
     pub regions: Vec<Region>,
+    /// Marks drawn above every layer of the panel, whatever the drawing
+    /// order (error bars and value labels of bars, which would otherwise
+    /// sit under the data points). [`crate::GraphSpec::layers`] gathers
+    /// them into one layer at the front.
+    pub front: Vec<Mark>,
 }
 
 /// An area of a layer standing for a set of rows.
@@ -440,7 +467,7 @@ impl Layer {
     /// drawing).
     #[must_use]
     pub fn all_finite(&self) -> bool {
-        self.marks.iter().all(|m| match m {
+        self.marks.iter().chain(&self.front).all(|m| match m {
             Mark::Points { points, .. } | Mark::Line { points, .. } | Mark::Polygon { points, .. } => {
                 points.iter().all(|p| p[0].is_finite() && p[1].is_finite())
             }
@@ -506,6 +533,11 @@ impl Layer {
                     }
                 }
             }
+        }
+        if !self.front.is_empty() {
+            let mut front = Layer { marks: std::mem::take(&mut self.front), ..Layer::default() };
+            front.map_coordinates(point, area);
+            self.front = front.marks;
         }
         self.marks.retain(|m| match m {
             Mark::Text { at, .. } => at[0].is_finite() && at[1].is_finite(),

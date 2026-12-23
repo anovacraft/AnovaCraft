@@ -107,13 +107,19 @@ pub fn tost_from_parts(
 /// # Errors
 /// Fewer than two values, constant data, `lower ≥ upper`, or `α ∉ (0, 0.5)`.
 pub fn tost_one_sample(x: &[f64], bounds: (f64, f64), alpha: f64) -> Result<EquivalenceTest> {
+    tost_mean(x, crate::common::max_abs(x), "One-sample equivalence (TOST)", bounds, alpha)
+}
+
+/// TOST for the mean of `x`, whose variation counts as none when it is only
+/// rounding at `scale` (the size of the values `x` was computed from).
+fn tost_mean(x: &[f64], scale: f64, method: &'static str, bounds: (f64, f64), alpha: f64) -> Result<EquivalenceTest> {
     if x.len() < 2 {
         return Err(StatError::InsufficientData { required: 2, found: x.len() });
     }
     crate::common::check_finite(x, "sample values")?;
-    let (m, v) = crate::common::mean_var(x);
+    let (m, v) = crate::common::mean_var_at_scale(x, scale);
     let n = x.len() as f64;
-    tost_from_parts("One-sample equivalence (TOST)", m, (v / n).sqrt(), n - 1.0, bounds, alpha)
+    tost_from_parts(method, m, (v / n).sqrt(), n - 1.0, bounds, alpha)
 }
 
 /// TOST for the mean paired difference `a − b`.
@@ -122,9 +128,9 @@ pub fn tost_one_sample(x: &[f64], bounds: (f64, f64), alpha: f64) -> Result<Equi
 /// As [`tost_one_sample`], plus unequal lengths.
 pub fn tost_paired(a: &[f64], b: &[f64], bounds: (f64, f64), alpha: f64) -> Result<EquivalenceTest> {
     let d = paired_differences(a, b)?;
-    let mut r = tost_one_sample(&d, bounds, alpha)?;
-    r.method = "Paired equivalence (TOST)";
-    Ok(r)
+    // Rounding of the differences is judged against the pairs' own size.
+    let scale = crate::common::max_abs(a).max(crate::common::max_abs(b));
+    tost_mean(&d, scale, "Paired equivalence (TOST)", bounds, alpha)
 }
 
 /// TOST for the ratio of paired measurements `a/b` (ratio of geometric
@@ -181,6 +187,15 @@ mod tests {
         assert!(e.equivalent());
         assert!(!tost_one_sample(&X, (5.0, 5.6), 0.05).unwrap().equivalent());
         assert!(tost_one_sample(&X, (5.0, 5.0), 0.05).is_err());
+    }
+
+    #[test]
+    fn paired_differences_that_are_only_rounding_have_no_variation() {
+        // Every difference is 0.1 up to an ulp of the pairs (0.09999999999999432
+        // to 0.10000000000002274): rounding, not data.
+        let a = [100.3, 201.1, 302.1, 505.1, 707.1];
+        let b = [100.2, 201.0, 302.0, 505.0, 707.0];
+        assert!(tost_paired(&a, &b, (-1.0, 1.0), 0.05).is_err());
     }
 
     #[test]

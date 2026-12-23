@@ -620,6 +620,8 @@ struct FormulaType {
     level: MeasurementLevel,
     display: Option<stat_data::TemporalDisplay>,
     formula: String,
+    value_labels: std::collections::BTreeMap<String, String>,
+    hover: bool,
 }
 
 impl FormulaType {
@@ -632,7 +634,13 @@ impl FormulaType {
             (None, ColumnKind::Text) => ColumnData::Text(vec![String::new(); n_rows]),
             (None, _) => ColumnData::Numeric(vec![f64::NAN; n_rows]),
         };
-        let column = Column { level: self.level, formula: Some(self.formula), ..Column::empty(self.name, ColumnKind::Numeric, 0) };
+        let column = Column {
+            level: self.level,
+            formula: Some(self.formula),
+            value_labels: self.value_labels,
+            hover: self.hover,
+            ..Column::empty(self.name, ColumnKind::Numeric, 0)
+        };
         let column = Column { data, ..column };
         Edit::ReplaceColumn { index: self.index, column }
     }
@@ -652,6 +660,8 @@ fn formula_types(table: &DataTable) -> Vec<FormulaType> {
                 level: c.level,
                 display: c.temporal(),
                 formula: c.formula.clone()?,
+                value_labels: c.value_labels.clone(),
+                hover: c.hover,
             })
         })
         .collect()
@@ -879,6 +889,8 @@ mod tests {
         let mut h = EditHistory::default();
         let mut c = Column::empty("size", ColumnKind::Numeric, 4);
         c.formula = Some("if x > 5 { \"big\" } else { x * 2 }".into());
+        c.value_labels.insert("2".into(), "two".into());
+        c.hover = true;
         h.apply(Edit::InsertColumn { index: 2, column: c }, &mut t, &mut rows).unwrap();
         let kind = |t: &DataTable| (t.column(2).unwrap().kind(), t.column(2).unwrap().level);
         assert_eq!(kind(&t), (ColumnKind::Numeric, MeasurementLevel::Continuous));
@@ -887,6 +899,9 @@ mod tests {
         h.undo(&mut t, &mut rows).unwrap().unwrap();
         assert_eq!(kind(&t), (ColumnKind::Numeric, MeasurementLevel::Continuous));
         assert_eq!(t.column(2).unwrap().as_numeric().unwrap(), &[2.0, 4.0, 6.0, 8.0]);
+        // The column's value labels and show on hover come back too.
+        assert_eq!(t.column(2).unwrap().value_labels.get("2").map(String::as_str), Some("two"));
+        assert!(t.column(2).unwrap().hover);
         assert_eq!(t.column(0).unwrap().as_numeric().unwrap()[0], 1.0);
         h.redo(&mut t, &mut rows).unwrap().unwrap();
         assert_eq!(kind(&t), (ColumnKind::Text, MeasurementLevel::Nominal));

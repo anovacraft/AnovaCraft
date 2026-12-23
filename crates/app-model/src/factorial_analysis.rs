@@ -385,13 +385,15 @@ impl FactorialAnalysis {
             .collect();
         let y: Vec<f64> = rows.iter().map(|&r| yv[r]).collect();
         let k = factor_names.len();
-        let wanted = match &request.terms {
-            FactorialTerms::All => ModelFormula::interactions_up_to(k, k),
-            FactorialTerms::Order(n) => ModelFormula::interactions_up_to(k, (*n).max(1)),
-            FactorialTerms::Formula(text) => ModelFormula::parse(text, &factor_names)?,
+        let (formula, dropped) = match &request.terms {
+            FactorialTerms::All => interactions_until_saturated(&runs, k, k, &factor_names),
+            FactorialTerms::Order(n) => interactions_until_saturated(&runs, k, (*n).max(1), &factor_names),
+            FactorialTerms::Formula(text) => {
+                let wanted = ModelFormula::parse(text, &factor_names)?;
+                stat_doe::factorial_analysis::check_two_level(&wanted, &factor_names)?;
+                estimable_terms(&runs, &wanted, &factor_names)
+            }
         };
-        stat_doe::factorial_analysis::check_two_level(&wanted, &factor_names)?;
-        let (formula, dropped) = estimable_terms(&runs, &wanted, &factor_names);
         if formula.n_terms() < 2 {
             return Err(invalid("the runs cannot estimate any effect (does every factor vary?)"));
         }
@@ -1085,6 +1087,36 @@ fn section(kind: SectionKind, title: &str, content: SectionContent) -> ReportSec
     ReportSection { kind, title: title.to_owned(), content }
 }
 
+/// The estimable terms among the interactions of up to `order` factors,
+/// raising the order one step at a time and stopping once the model is
+/// saturated: the terms beyond it would all be left out, and there are
+/// `2^k` of them (a 20-factor screening design would list a million).
+/// The left-out list then ends with one entry for every higher order.
+fn interactions_until_saturated(
+    runs: &[Vec<f64>],
+    k: usize,
+    order: usize,
+    names: &[String],
+) -> (ModelFormula, Vec<String>) {
+    let cap = order.min(k).max(1);
+    let mut degree = 1;
+    loop {
+        let (formula, mut dropped) = estimable_terms(runs, &ModelFormula::interactions_up_to(k, degree), names);
+        if degree >= cap {
+            return (formula, dropped);
+        }
+        if formula.n_terms() >= runs.len() {
+            dropped.push(if degree + 1 == cap {
+                format!("every interaction of {} factors", cap)
+            } else {
+                format!("every interaction of {} to {} factors", degree + 1, cap)
+            });
+            return (formula, dropped);
+        }
+        degree += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1142,31 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    /// Fifteen factors in sixteen runs (every product of four base
+    /// columns): the default "all interactions" stops at the main effects
+    /// instead of listing 2¹⁵ terms, and leaves out the rest in one entry.
+    #[test]
+    fn all_interactions_stop_at_the_saturated_model() {
+        let mut columns: Vec<Column> = (1..16usize)
+            .map(|mask| {
+                let v = (0..16usize)
+                    .map(|i| if (0..4).filter(|b| mask >> b & 1 == 1 && i >> b & 1 == 1).count() % 2 == 1 { 1.0 } else { -1.0 })
+                    .collect();
+                Column::numeric(format!("F{mask}"), v)
+            })
+            .collect();
+        columns.push(Column::numeric("y", (0..16).map(|i| f64::from(i * 7 % 11)).collect()));
+        let t = DataTable::new("screen", columns).unwrap();
+        let req = FactorialAnalysisRequest::new(&(0..15).collect::<Vec<_>>(), 15);
+        let a = FactorialAnalysis::run(&t, &RowStateManager::new(16), &req).unwrap();
+        assert_eq!(a.effects().effects.len(), 15);
+        assert_eq!(a.dropped, vec!["every interaction of 2 to 15 factors".to_owned()]);
+        let mut req = req;
+        req.terms = FactorialTerms::Order(2);
+        let a = FactorialAnalysis::run(&t, &RowStateManager::new(16), &req).unwrap();
+        assert_eq!(a.dropped, vec!["every interaction of 2 factors".to_owned()]);
     }
 
     #[test]

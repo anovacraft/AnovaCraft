@@ -16,8 +16,12 @@
 //! shows either a table or one of its project's dashboards
 //! (`shown_dashboard`), and a dashboard can have a window of its own.
 
+#[cfg(target_os = "ios")]
+use crate::ios_shims::{arboard, rfd};
 #[cfg(target_arch = "wasm32")]
 use crate::web_shims::{arboard, rfd};
+use crate::dialog_kit::WindowExt as _;
+use crate::menus::ContextMenuExt as _;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +42,7 @@ use crate::figure_page_window::FigurePageWindow;
 use crate::file_io;
 use crate::formula_dialog::FormulaDialog;
 use crate::gauge_dialog::GaugeDialog;
+use crate::menu_ui::{Item, MenuUi};
 use crate::mixture_design_dialog::MixtureDesignDialog;
 use crate::mixture_dialog::MixtureDialog;
 use crate::model_dialog::ModelDialog;
@@ -45,6 +50,7 @@ use crate::multivariate_dialog::MultivariateDialog;
 use crate::phase2_dialogs::{Phase2Dialog, Phase2Kind};
 use crate::quality_tools_dialog::{QualityTool, QualityToolDialog};
 use crate::regression_dialogs::RegressionDialog;
+use crate::regression_model_dialog::ModelFamily;
 use crate::reliability_dialog::ReliabilityDialog;
 use crate::report_view::{self, ColumnDrag, Report, ReportRequest};
 use crate::script_library::{LibraryOp, LibraryRequest, ProjectRequest, ScriptLibrary};
@@ -77,6 +83,68 @@ macro_rules! opened {
 
 /// Narrowest the data grid or results pane may be dragged in side-by-side view.
 const MIN_PANE_WIDTH: f32 = 320.0;
+
+/// Below this window width (points) the layout is compact: the sidebar is
+/// hidden until asked for and then shown over the workspace, and the menus
+/// scroll sideways. A desktop window never gets this narrow; an iPad window
+/// does beside another app.
+pub(crate) const COMPACT_WIDTH: f32 = 700.0;
+
+/// The sidebar's starting width in the touch layout (248 on the desktop).
+pub(crate) const TOUCH_SIDEBAR_WIDTH: f32 = 300.0;
+
+/// Below this window width (points) the touch layout opens a table's
+/// reports on Results rather than Side by side, whose two panes would each
+/// be too narrow for its larger text.
+const TOUCH_SIDE_BY_SIDE_WIDTH: f32 = 1100.0;
+
+/// The width of the sidebar shown over the workspace in a compact window.
+const SIDEBAR_OVERLAY_WIDTH: f32 = 280.0;
+
+/// Empty panels along the window's edges, `[top, left, bottom, right]`
+/// points wide, which the other panels then stay inside.
+#[cfg(any(target_os = "ios", test))]
+fn safe_area_margins(ctx: &egui::Context, [top, left, bottom, right]: [f32; 4]) {
+    let frame = egui::Frame::default().fill(ctx.style().visuals.panel_fill);
+    if top > 0.0 {
+        egui::TopBottomPanel::top("safe_area_top")
+            .frame(frame)
+            .show_separator_line(false)
+            .exact_height(top)
+            .show(ctx, |_| {});
+    }
+    if bottom > 0.0 {
+        let panel = egui::TopBottomPanel::bottom("safe_area_bottom").frame(frame).show_separator_line(false);
+        panel.exact_height(bottom).show(ctx, |_| {});
+    }
+    if left > 0.0 {
+        egui::SidePanel::left("safe_area_left")
+            .frame(frame)
+            .show_separator_line(false)
+            .resizable(false)
+            .exact_width(left)
+            .show(ctx, |_| {});
+    }
+    if right > 0.0 {
+        egui::SidePanel::right("safe_area_right")
+            .frame(frame)
+            .show_separator_line(false)
+            .resizable(false)
+            .exact_width(right)
+            .show(ctx, |_| {});
+    }
+}
+
+/// Whether the window is narrow enough for the compact layout.
+fn is_compact(ctx: &egui::Context) -> bool {
+    ctx.screen_rect().width() < COMPACT_WIDTH
+}
+
+/// The left sidebar's width until the user drags it.
+const SIDEBAR_DEFAULT_WIDTH: f32 = 248.0;
+/// Narrowest the left sidebar may be dragged: room for a level icon and a
+/// few letters of each name (longer names are shortened with "…").
+const SIDEBAR_MIN_WIDTH: f32 = 100.0;
 /// Shown in Help ▸ About AnovaCraft.
 const INDEPENDENCE_NOTICE: &str = "AnovaCraft is an independent implementation built from published statistical \
                                    literature and is not affiliated with any commercial statistics package.";
@@ -86,6 +154,8 @@ const SAVE_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND
 const CLOSE_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
 const QUIT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const SETTINGS_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+/// Help ▸ Ask the manual.
+const ASK_MANUAL_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const UNDO_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO_ALT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 /// Shown in the Edit menu; the keys themselves arrive as copy and paste events.
@@ -171,6 +241,30 @@ enum Workspace {
 
 /// One open table with its row states and reports. Every document belongs
 /// to an open project ([`OpenProject`]), which may hold other tables too.
+/// A document's row counts and its own excluded and hidden counts, kept
+/// for one state of its rows: several places show them every frame, and
+/// each count is a pass over every row.
+fn row_tallies(doc: &Document) -> (stat_data::RowCounts, (usize, usize)) {
+    type Key = (u64, u64, u64, usize);
+    type Tallies = (stat_data::RowCounts, (usize, usize));
+    thread_local! {
+        static TALLIES: std::cell::RefCell<Option<(Key, Tallies)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let key = (doc.id, doc.rows.revision(), doc.rows.saved_revision(), doc.rows.len());
+    TALLIES.with(|t| {
+        let mut t = t.borrow_mut();
+        match &*t {
+            Some((k, v)) if *k == key => *v,
+            _ => {
+                let v = (doc.rows.counts(), doc.rows.own_flag_counts());
+                *t = Some((key, v));
+                v
+            }
+        }
+    })
+}
+
 struct Document {
     /// Unique for the life of the application (used for egui ids).
     id: u64,
@@ -316,6 +410,12 @@ enum Action {
     OpenPaths(Vec<PathBuf>),
     /// Open one of the built-in manuals in the system's PDF viewer.
     OpenManual(manuals::Manual),
+    /// Open Help ▸ Ask the manual.
+    AskManual,
+    /// Open the AI agents window (from the status bar, which the iPad
+    /// layout does not show).
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    AgentsWindow,
     /// Open entry `n` of the sample catalog with its reports.
     OpenSample(usize),
     /// Open an empty data table.
@@ -535,12 +635,17 @@ pub struct StatsApp {
     /// The main window got focus and has not been clicked since: a shortcut
     /// pressed now acts on the document it shows.
     main_focus_pending: bool,
+    /// In a compact window: the sidebar is shown over the workspace.
+    sidebar_shown: bool,
+    /// Documents (by id) whose opening view has been fitted to the window
+    /// ([`StatsApp::fit_workspaces`]).
+    fitted_workspaces: std::collections::HashSet<u64>,
+    /// iPad: the open projects' files as last written for the next run.
+    #[cfg(target_os = "ios")]
+    session_written: Vec<PathBuf>,
     /// Where the main window's workspace (view tabs, grid and results) was
     /// last frame: a press there makes its document the command target.
     workspace_rect: Option<egui::Rect>,
-    /// How many dialogs were open last frame (a new one brings the main
-    /// window, where dialogs open, to the front).
-    open_dialogs: usize,
     next_document_id: u64,
     /// Report ids are unique across documents so egui state never leaks between tabs.
     next_report_id: u64,
@@ -662,8 +767,15 @@ pub struct StatsApp {
     settings: AppSettings,
     /// The Settings window is open.
     settings_open: bool,
+    /// Settings ▸ AI and Shortcuts on the iPad: the help window is open.
+    ai_help_open: bool,
+    /// Settings ▸ AI agents: the in-app server and what agents did.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    agents: agents::AgentHost,
     /// The Help window that is open, if any.
     help_window: Option<HelpWindow>,
+    /// The Ask the manual window, when open.
+    ask_manual: Option<ask_manual::AskManual>,
     /// Unsaved-change marks of the projects, by project id.
     modified_marks: HashMap<u64, ModifiedMark>,
     /// Text typed in the sidebar's variable filter box.
@@ -677,6 +789,19 @@ pub struct StatsApp {
     dialog_memory: dialog_kit::Memory,
     /// The report removed last, which the status bar offers to put back.
     removed_report: Option<RemovedReport>,
+    /// A press that would have landed on a tooltip, with the input after it,
+    /// held back for one frame (`tooltips`).
+    held_input: Vec<egui::Event>,
+    /// The menus in the system menu bar (macOS), when they are there.
+    menu: menu_bar::SystemMenuState,
+    /// How the main window's title bar and menus are drawn on this system.
+    window_frame: WindowFrame,
+    /// How far the start page ran past the bottom of the window when last
+    /// drawn (0 when it fits), and whether the window's first-opening fit to
+    /// it is over (`welcome::fit_window_to_start_page`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    start_page_overflow: f32,
+    start_page_fitted: bool,
     /// Width of the results pane in side-by-side view (set by dragging the divider).
     results_width: Option<f32>,
     /// Project (by id) awaiting an answer about unsaved changes before it closes.
@@ -722,6 +847,9 @@ pub struct StatsApp {
     /// How long the last frame took to build (shown in the status bar when
     /// Settings ▸ Show frame time is on).
     last_frame_time: std::time::Duration,
+    /// The (document, table revision) whose column names dialogs were last
+    /// given.
+    column_names_for: Option<(u64, u64)>,
     /// Workers computing reports in the background (`None`: reports compute
     /// in the frame, as the headless tests and the web viewer do).
     report_jobs: Option<report_view::ReportJobs>,
@@ -729,6 +857,11 @@ pub struct StatsApp {
     opening: Option<OpenedFrom>,
     /// The project notes are in a window of their own instead of the sidebar.
     notes_window: bool,
+    /// The sidebar's edge is being dragged (its width is saved when the drag ends).
+    sidebar_resizing: bool,
+    /// The sidebar's notes box is being dragged taller or shorter (its
+    /// height is saved when the drag ends).
+    notes_resizing: bool,
     /// A start-page task waiting for a table to open.
     pending_task: Option<welcome::Task>,
     /// Set when the app runs as the read-only dashboard viewer.
@@ -749,6 +882,13 @@ impl StatsApp {
         {
             crate::macos_open::set_context(&cc.egui_ctx);
             paths.extend(crate::macos_open::take_pending());
+        }
+        // An iPad app has one window: reports and grids opened "in a window
+        // of their own" float inside it.
+        #[cfg(target_os = "ios")]
+        {
+            cc.egui_ctx.set_embed_viewports(true);
+            crate::ios_scene::adopt_window(cc);
         }
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_window_style(&cc.egui_ctx);
@@ -778,8 +918,11 @@ impl StatsApp {
             last_window: None,
             main_focused: true,
             main_focus_pending: false,
+            sidebar_shown: false,
+            fitted_workspaces: std::collections::HashSet::new(),
+            #[cfg(target_os = "ios")]
+            session_written: Vec::new(),
             workspace_rect: None,
-            open_dialogs: 0,
             next_document_id: 0,
             next_report_id: 0,
             dialog: None,
@@ -856,7 +999,11 @@ impl StatsApp {
             formula_dialog: None,
             settings,
             settings_open: false,
+            ai_help_open: false,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+            agents: agents::AgentHost::default(),
             help_window: None,
+            ask_manual: None,
             modified_marks: HashMap::new(),
             variable_filter: String::new(),
             recode_dialog: None,
@@ -865,6 +1012,13 @@ impl StatsApp {
             rank_dialog: None,
             dialog_memory: dialog_kit::Memory::default(),
             removed_report: None,
+            held_input: Vec::new(),
+            menu: menu_bar::SystemMenuState::default(),
+            // Tests lay the window out the same on every system (those of
+            // the title bar set the frame they check).
+            window_frame: if cfg!(test) { WindowFrame::System } else { WindowFrame::for_this_system() },
+            start_page_overflow: 0.0,
+            start_page_fitted: false,
             results_width: None,
             confirm_close: None,
             quitting: false,
@@ -885,20 +1039,34 @@ impl StatsApp {
             recorder: None,
             stop_recording_requested: false,
             last_frame_time: std::time::Duration::ZERO,
+            column_names_for: None,
             report_jobs: (!cfg!(test) && !cfg!(target_arch = "wasm32"))
                 .then(|| report_view::ReportJobs::new(&cc.egui_ctx)),
             opening: None,
             notes_window: false,
+            sidebar_resizing: false,
+            notes_resizing: false,
             pending_task: None,
             viewer: None,
             viewer_build: None,
             recovery: None,
             recovery_offer: None,
         };
+        // The menus go in the system menu bar (macOS; tests draw them).
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            app.menu.native = Some(crate::system_menu::SystemMenu::install(&cc.egui_ctx));
+        }
         // Recovery saves start before anything opens, so opened projects
         // count as saved.
         #[cfg(not(any(test, target_arch = "wasm32")))]
         app.start_recovery();
+        // iPad: the projects open when iPadOS last ended the app come back
+        // (those with unsaved changes were restored from recovery above).
+        #[cfg(target_os = "ios")]
+        if paths.is_empty() {
+            paths = app.ios_session_paths();
+        }
         // With nothing to open (or nothing that opened), the start page shows.
         if !paths.is_empty() {
             app.open_paths(paths);
@@ -1079,19 +1247,77 @@ impl StatsApp {
     }
 
     /// The Settings window (File ▸ Settings…).
+    /// Settings ▸ AI and Shortcuts ▸ How to use AI with AnovaCraft (iPad):
+    /// what the Shortcuts actions do, how to reach them, and where AI
+    /// assistants connect instead.
+    fn ai_help_window(&mut self, ctx: &egui::Context) {
+        if !self.ai_help_open {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        crate::dialog_window::DialogWindow::new("AI and Shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .centred()
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.label(RichText::new("Shortcuts and Siri").strong());
+                ui.label(
+                    "AnovaCraft adds nine actions to the Shortcuts app: Describe Data, Summarize Column, \
+                     Fit Linear Model, Compare Groups, Check Process Stability, Correlate Columns, Run Analysis, \
+                     Create Experiment Design and Ask the AnovaCraft Manual. The analysis actions take a data file \
+                     from Files and give back the result as text (Run Analysis also gives back a project file). \
+                     Create Experiment Design takes your factors and gives back the design as a file, and Ask the \
+                     AnovaCraft Manual takes a question.",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    "In Shortcuts, tap + to make a shortcut, then search for AnovaCraft to add its actions. Chain \
+                     them with other actions, for example to send a summary to Notes or to an AI assistant's own \
+                     Shortcuts action, such as Claude's or ChatGPT's, and ask it to explain the result.",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    "Ask Siri: \u{201c}Describe data with AnovaCraft\u{201d}, \u{201c}Design an experiment with \
+                     AnovaCraft\u{201d} or \u{201c}Ask the AnovaCraft manual\u{201d}.",
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("AI assistants such as Claude").strong());
+                ui.label(
+                    "An iPad app cannot run a server for other apps, so assistants that work inside AnovaCraft \
+                     (reading your open tables, running analyses, editing data) connect to the Mac, Windows or \
+                     Linux version: there, turn on Settings \u{25b8} AI agents. Projects saved on the iPad open \
+                     there with all their reports.",
+                );
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.ai_help_open = false;
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
         }
         let mut open = true;
         let mut changed = false;
-        egui::Window::new("Settings")
+        crate::dialog_window::DialogWindow::new("Settings")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
+            .centred()
             .show(ctx, |ui| {
+                // Taller than a landscape iPad (or a short window): the rows
+                // scroll, so the title and close button stay on screen.
+                // (Desktop settings open in a window of their own, sized to fit.)
+                let touch = crate::theme::is_touch(ctx);
+                let mut body = |ui: &mut egui::Ui| {
                 ui.label(RichText::new("Appearance").strong());
                 ui.label(RichText::new("Colour scheme of the whole window, data grid and plots.").weak().small());
                 changed = color_scheme_choices(ui, &mut self.settings.color_scheme);
@@ -1114,23 +1340,23 @@ impl StatsApp {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Reports").strong());
                 changed |= ui
-                    .checkbox(&mut self.settings.mark_significant, "Mark p-values below 0.05 with ★")
-                    .on_hover_text("In report tables, p-value cells below 0.05 get a ★ and strong text")
+                    .add(crate::dialog_kit::CheckBox::new(&mut self.settings.mark_significant, "Mark p-values below 0.05 with stars (*)"))
+                    .on_hover_text("In report tables, p-values below 0.05 get stars and strong text: *** p < 0.001, ** p < 0.01, * p < 0.05")
                     .changed();
                 changed |= ui
-                    .checkbox(&mut self.settings.group_thousands, "Separate thousands with commas (184,150,146)")
+                    .add(crate::dialog_kit::CheckBox::new(&mut self.settings.group_thousands, "Separate thousands with commas (184,150,146)"))
                     .on_hover_text(
                         "In report tables, numbers with five or more digits before the decimal point; copied \
                          tables keep the plain numbers",
                     )
                     .changed();
                 changed |= ui
-                    .checkbox(&mut self.settings.align_decimals, "Line up decimal points in each column")
+                    .add(crate::dialog_kit::CheckBox::new(&mut self.settings.align_decimals, "Line up decimal points in each column"))
                     .on_hover_text("In report tables, numbers in a column share one decimal-point position")
                     .changed();
                 let mut tips = !self.settings.tips_dismissed;
                 if ui
-                    .checkbox(&mut tips, "Show getting-started tips")
+                    .add(crate::dialog_kit::CheckBox::new(&mut tips, "Show getting-started tips"))
                     .on_hover_text("The tips above the data grid, and the line on how to work plots above the reports")
                     .changed()
                 {
@@ -1140,28 +1366,70 @@ impl StatsApp {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Opening data").strong());
                 changed |= ui
-                    .checkbox(
+                    .add(crate::dialog_kit::CheckBox::new(
                         &mut self.settings.open_plain_directly,
                         "Open files directly when the table starts in the top-left cell",
-                    )
+                    ))
                     .on_hover_text(
                         "Skip the Open Data dialog for text files and workbooks whose first row holds the column \
                          names and whose values start right below, and the Open image dialog for grey images within \
                          1024 × 1024 pixels; other files still show it",
                     )
                     .changed();
+                if self.menu.has_system_bar() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Menus").strong());
+                    changed |= ui
+                        .add(crate::dialog_kit::CheckBox::new(&mut self.settings.system_menu_bar, "Show the menus in the Mac menu bar"))
+                        .on_hover_text(
+                            "Put File, Edit, Data and the other menus in the menu bar at the top of the screen \
+                             rather than in the window",
+                        )
+                        .changed();
+                }
+                // The iPad cannot serve other apps: its AI features are the
+                // Shortcuts actions, explained in a window of their own.
+                if crate::theme::is_touch(ui.ctx()) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("AI and Shortcuts").strong());
+                    ui.label(
+                        RichText::new("Use AnovaCraft from Siri, the Shortcuts app and AI assistants.").weak().small(),
+                    );
+                    if ui.button("How to use AI with AnovaCraft…").clicked() {
+                        self.ai_help_open = true;
+                    }
+                }
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+                if !crate::theme::is_touch(ui.ctx()) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("AI agents").strong());
+                    ui.horizontal(|ui| {
+                        let state = if self.settings.agents.server { "On" } else { "Off" };
+                        ui.label(state);
+                        if ui
+                            .button("AI agents…")
+                            .on_hover_text("Let AI assistants such as Claude open data and run analyses here")
+                            .clicked()
+                        {
+                            self.agents.window_open = true;
+                        }
+                    });
+                }
                 ui.add_space(8.0);
                 ui.label(RichText::new("Troubleshooting").strong());
                 changed |= ui
-                    .checkbox(&mut self.settings.show_frame_time, "Show frame time")
+                    .add(crate::dialog_kit::CheckBox::new(&mut self.settings.show_frame_time, "Show frame time"))
                     .on_hover_text(
                         "The status bar shows how long the window took to draw last time, and which report took \
                          longest; useful when the app feels slow",
                     )
                     .changed();
-                ui.add_space(4.0);
-                if let Some(path) = app_model::settings::settings_path() {
-                    ui.label(RichText::new(format!("Saved in {}", path.display())).weak().small());
+                };
+                if touch {
+                    let room = (ctx.screen_rect().height() - 140.0).max(200.0);
+                    egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| body(ui));
+                } else {
+                    body(ui);
                 }
             });
         if changed {
@@ -1497,7 +1765,7 @@ impl StatsApp {
                 self.image_export = None;
                 let written = app_model::image_table::encode_image(&grid, limits, format)
                     .map_err(|e| e.to_string())
-                    .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| format!("could not write {}: {e}", path.display())));
+                    .and_then(|bytes| app_model::safe_write::write_file(&path, bytes).map_err(|e| format!("could not write {}: {e}", path.display())));
                 match written {
                     Ok(()) => self.info(format!("Wrote a {} × {} image to {}", grid.cols, grid.rows, path.display())),
                     Err(e) => self.error(e),
@@ -1685,16 +1953,19 @@ impl StatsApp {
 
     /// Add an augmented design: to the project of document `source` (by id)
     /// when `keep`, else as a new document.
-    fn open_augmented(&mut self, table: DataTable, description: String, source: u64, keep: bool) {
+    fn open_augmented(&mut self, table: DataTable, rows: RowStateManager, description: String, source: u64, keep: bool) {
         let project = self.documents.iter().find(|d| d.id == source).map(|d| d.project);
-        let Some(project) = project.filter(|_| keep) else { return self.open_design(table, description) };
+        let Some(project) = project.filter(|_| keep) else {
+            self.push_document(Document::new(table, rows, Vec::new(), Workspace::Data));
+            self.info(format!("Created {description}. Enter results in the response column."));
+            return;
+        };
         let name = app_model::table_ops::unique_name(table.name(), self.documents.iter().map(Document::name));
         let table = if name == table.name() {
             table
         } else {
             DataTable::new(name, table.columns().to_vec()).expect("the same columns under another name")
         };
-        let rows = RowStateManager::new(table.n_rows());
         let index = self.add_to_project(Document::new(table, rows, Vec::new(), Workspace::Data), project);
         self.set_active(index);
         let name = self.project_name(project);
@@ -1950,6 +2221,10 @@ impl StatsApp {
     }
 
     fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        // iPad: files opened outside the app's folder in an earlier run
+        // need their bookmarks to be read again.
+        #[cfg(target_os = "ios")]
+        crate::ios_documents::restore_access(&paths);
         let mut errors = Vec::new();
         let mut notes = Vec::new();
         let mut opened = 0;
@@ -1959,6 +2234,11 @@ impl StatsApp {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if ext.eq_ignore_ascii_case(stat_script::SCRIPT_EXTENSION) {
                 self.open_script_file(path);
+                continue;
+            }
+            // A project template opens the New project from template dialog.
+            if ext.eq_ignore_ascii_case(app_model::project_template::TEMPLATE_EXTENSION) {
+                self.new_from_template_file(&path);
                 continue;
             }
             // A project that is already open is brought forward instead of opened twice.
@@ -2294,7 +2574,7 @@ impl StatsApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 let what = if names.len() == 1 { "a script" } else { "scripts" };
                 ui.label(
                     RichText::new(format!("“{name}” has {what} set to run when it opens: {}.", names.join(", ")))
@@ -2522,9 +2802,13 @@ impl StatsApp {
         if search {
             let id = self.next_report_id;
             let Some(doc) = self.documents.get_mut(self.active) else { return };
-            if let Some(best) = doc.reports.first().and_then(Report::best_model_report) {
-                doc.reports.insert(1.min(doc.reports.len()), Report::new(id, best, &doc.table, &doc.rows));
+            let Some(first) = doc.reports.first_mut() else { return };
+            if let Some(best) = first.best_model_report() {
+                doc.reports.insert(1, Report::new(id, best, &doc.table, &doc.rows));
                 self.next_report_id += 1;
+            } else {
+                // Computed in the background: opened when the ranking is in.
+                first.open_best_model = true;
             }
         }
     }
@@ -2698,6 +2982,11 @@ impl StatsApp {
     /// Returns `true` if it was saved.
     fn save(&mut self, index: usize, ask: bool) -> bool {
         let Some(id) = self.documents.get(index).map(|d| d.project) else { return false };
+        self.commit_dashboard_drafts(id);
+        if let Err(message) = self.store_typed_in_project(id) {
+            self.error(format!("Not saved: {message}"));
+            return false;
+        }
         let Some(project) = self.project(id) else { return false };
         // A built-in sample has no file of its own to overwrite: always ask.
         let ask = ask || project.sample;
@@ -2714,7 +3003,7 @@ impl StatsApp {
             file.name = None;
         }
         match file_io::write_project_file(&file, &path) {
-            Ok(()) => {
+            Ok(left_out) => {
                 if let Some(project) = self.project_mut(id) {
                     project.path = Some(path.clone());
                     project.sample = false;
@@ -2736,7 +3025,12 @@ impl StatsApp {
                         r.saved(doc, &path.display().to_string());
                     }
                 }
-                self.info(format!("Saved project {}", path.display()));
+                if left_out.is_empty() {
+                    self.info(format!("Saved project {}", path.display()));
+                } else {
+                    // What the file could not hold is not in it: say so plainly.
+                    self.error(format!("Saved project {}, but not all of it: {}", path.display(), left_out.join(" · ")));
+                }
                 true
             }
             Err(e) => {
@@ -2747,6 +3041,10 @@ impl StatsApp {
     }
 
     fn export(&mut self, index: usize, format: ExportFormat, labels: bool) {
+        if let Err(message) = self.store_typed(index) {
+            self.error(format!("Not exported: {message}"));
+            return;
+        }
         let Some(doc) = self.documents.get(index) else { return };
         let Some(path) = file_io::pick_export_destination(doc.name(), format) else { return };
         let labelled = labels.then(|| app_model::files::with_value_labels(&doc.table)).flatten();
@@ -2861,7 +3159,9 @@ impl StatsApp {
 
     /// Close every table of project `id`, asking first if it has unsaved changes.
     fn request_close_project(&mut self, id: u64) {
-        if self.project_modified(id) {
+        self.commit_dashboard_drafts(id);
+        // An entry that cannot be stored counts as a change too.
+        if self.store_typed_in_project(id).is_err() || self.project_modified(id) {
             self.confirm_close = Some(id);
         } else {
             self.close_project(id);
@@ -2944,6 +3244,13 @@ impl StatsApp {
                 Ok(_) => self.info(format!("Opened the {} in your PDF viewer", manual.title())),
                 Err(e) => self.error(e),
             },
+            Action::AskManual => self.open_ask_manual(),
+            Action::AgentsWindow => {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+                {
+                    self.agents.window_open = true;
+                }
+            }
             Action::NewTable => self.open_blank(),
             Action::StartTask(task) => self.start_task(task),
             Action::OpenOfKind(kind) => {
@@ -2960,6 +3267,12 @@ impl StatsApp {
                 match source {
                     AddSource::Blank => self.open_blank(),
                     AddSource::Clipboard => self.open_clipboard_table(),
+                    // The iPad's picker answers later, with the project to add to.
+                    #[cfg(target_os = "ios")]
+                    AddSource::File => {
+                        crate::ios_documents::pick_files_to_open(self.into_project);
+                    }
+                    #[cfg(not(target_os = "ios"))]
                     AddSource::File => {
                         if let Some(paths) = file_io::pick_files_to_open() {
                             self.open_paths(paths);
@@ -3346,6 +3659,31 @@ impl StatsApp {
         }
     }
 
+    /// Store what is typed in document `index`'s grid but not stored yet
+    /// (the cell being edited, the text pane) as ordinary undoable edits.
+    ///
+    /// # Errors
+    /// Why an entry cannot be stored; it stays where it was typed.
+    fn store_typed(&mut self, index: usize) -> Result<(), String> {
+        let Some(doc) = self.documents.get_mut(index) else { return Ok(()) };
+        let (requests, refused) = doc.grid.take_typed(&doc.table);
+        for request in requests {
+            let GridRequest::SetCell { row, column, text } = request else { continue };
+            let Some(doc) = self.documents.get(index) else { return Ok(()) };
+            let edit = Edit::set_cell_text(&doc.table, row, column, &text).map_err(|e| e.to_string())?;
+            self.edit_document(index, edit)?;
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// [`Self::store_typed`] for every table of project `id`.
+    ///
+    /// # Errors
+    /// As [`Self::store_typed`], for the first entry that cannot be stored.
+    fn store_typed_in_project(&mut self, id: u64) -> Result<(), String> {
+        self.members(id).into_iter().try_for_each(|index| self.store_typed(index))
+    }
+
     /// Apply an undoable edit to document `index`, keeping its reports on
     /// their columns.
     ///
@@ -3353,6 +3691,9 @@ impl StatsApp {
     /// Why the edit was refused (a report uses a column it removes, or it
     /// does not fit the data); nothing changes then.
     fn edit_document(&mut self, index: usize, edit: Edit) -> Result<(), String> {
+        if moves_cells(&edit) {
+            self.store_typed(index)?;
+        }
         let Some(doc) = self.documents.get_mut(index) else { return Err("the table is no longer open".into()) };
         if let Some(message) =
             edit.removed_columns(doc.table.n_cols()).into_iter().find_map(|c| Self::column_in_use(doc, c))
@@ -3413,6 +3754,22 @@ impl StatsApp {
         // Undo first brings back a dashboard just removed from this project.
         if undo && self.restore_removed_dashboard() {
             return;
+        }
+        self.undo_redo_data(undo);
+    }
+
+    /// Undo or redo the active table's last data edit.
+    fn undo_redo_data(&mut self, undo: bool) {
+        // Before cells move, what is typed in one is stored: Undo then takes that back first.
+        let moves = self.documents.get(self.active).is_some_and(|d| {
+            let next = if undo { d.history.next_undo() } else { d.history.next_redo() };
+            next.is_some_and(|(_, edit)| moves_cells(edit))
+        });
+        if moves {
+            if let Err(message) = self.store_typed(self.active) {
+                self.error(message);
+                return;
+            }
         }
         let Some(doc) = self.documents.get_mut(self.active) else { return };
         let next = if undo { doc.history.next_undo() } else { doc.history.next_redo() };
@@ -3475,6 +3832,9 @@ impl StatsApp {
     ) {
         if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS_SHORTCUT)) {
             self.settings_open = true;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&ASK_MANUAL_SHORTCUT)) {
+            self.open_ask_manual();
         }
         // Quitting goes through the main window's close request, which asks
         // about unsaved changes first (sent to it explicitly: from another
@@ -3563,6 +3923,33 @@ impl StatsApp {
     }
 
     fn menu_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let compact = is_compact(ctx);
+        let mut toggle_sidebar = false;
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            // A narrow window scrolls the menus sideways rather than cutting them off.
+            let menus = egui::ScrollArea::horizontal()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            menus.show(ui, |ui| {
+                egui::menu::bar(ui, |ui| {
+                    if compact
+                        && ui.button("Sidebar").on_hover_text("Show or hide the open projects and variables").clicked()
+                    {
+                        toggle_sidebar = true;
+                    }
+                    self.menu_items(&mut MenuUi::egui(ui), actions);
+                });
+                crate::dialog_kit::horizontal_overflow_cues(ui);
+            });
+        });
+        if toggle_sidebar {
+            self.sidebar_shown = !self.sidebar_shown;
+        }
+    }
+
+    /// The menu bar's menus: drawn by egui, or read for the system menu bar
+    /// (see [`crate::menu_ui`]).
+    fn menu_items(&mut self, ui: &mut MenuUi<'_>, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
         let has_doc = !self.documents.is_empty();
         let active = self.active;
         let scripts = self
@@ -3580,818 +3967,851 @@ impl StatsApp {
                 let redo = o.history.next_redo().map(str::to_owned);
                 (o.id, o.dashboard.name.clone(), undo, redo)
             });
-        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                crate::menus::menu_button(ui, "File", |ui| {
-                    if ui.add(egui::Button::new("Open…").shortcut_text(ctx.format_shortcut(&OPEN_SHORTCUT))).clicked()
-                    {
-                        actions.push(Action::PickAndOpen);
-                        ui.close_menu();
-                    }
-                    let recent = self.settings.recent_files.clone();
-                    ui.add_enabled_ui(!recent.is_empty(), |ui| {
-                        ui.menu_button("Open recent", |ui| recent_files_items(ui, &recent, actions));
-                    })
-                    .response
-                    .on_disabled_hover_text("Files you open or save are listed here");
-                    if ui
-                        .add(egui::Button::new("New data table").shortcut_text(ctx.format_shortcut(&NEW_SHORTCUT)))
-                        .clicked()
-                    {
-                        actions.push(Action::NewTable);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("New table from clipboard")
-                        .on_hover_text(
-                            "Tab- or comma-separated text, such as cells copied from a spreadsheet; \
-                             a first line of names becomes the column names",
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::NewTableFromClipboard);
-                        ui.close_menu();
-                    }
-                    let project = self.documents.get(self.active).map(|d| d.project);
-                    ui.add_enabled_ui(project.is_some(), |ui| {
-                        ui.menu_button("Add to this project", |ui| {
-                            let Some(project) = project else { return };
-                            ui.label(RichText::new(format!("Tables join “{}”", self.project_name(project))).weak());
-                            let items = [
-                                ("Empty table", AddSource::Blank, "An empty table to type or paste into"),
-                                ("Table from clipboard", AddSource::Clipboard, "Cells copied from a spreadsheet"),
-                                ("Data file…", AddSource::File, "A text file, workbook or JSON file"),
-                            ];
-                            for (label, source, tip) in items {
-                                if ui.button(label).on_hover_text(tip).clicked() {
-                                    actions.push(Action::AddToProject(project, source));
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    })
-                    .response
-                    .on_disabled_hover_text("Open a table first; new tables then join its project");
-                    if ui
-                        .button("New project from template…")
-                        .on_hover_text(
-                            "Build a saved template's reports, graphs and dashboards on an open table, a data file \
-                             or each data file in a folder",
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::NewFromTemplate);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Import from database…")
-                        .on_hover_text("Rows of an SQL query: SQLite files, PostgreSQL, MySQL or MariaDB servers, ODBC data sources")
-                        .clicked()
-                    {
-                        self.external_dialog =
-                            Some(crate::external_dialog::ExternalDialog::new(crate::external_dialog::ExternalKind::Database));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Import from the web…")
-                        .on_hover_text("JSON or CSV fetched from an address (HTTP GET), with optional headers")
-                        .clicked()
-                    {
-                        self.external_dialog =
-                            Some(crate::external_dialog::ExternalDialog::new(crate::external_dialog::ExternalKind::Web));
-                        ui.close_menu();
-                    }
-                    ui.menu_button("Open sample data", |ui| {
-                        // One submenu per topic, so the list fits on any screen.
-                        let catalog = app_model::sample::catalog();
-                        for topic in app_model::sample::SampleTopic::ALL {
-                            ui.menu_button(topic.label(), |ui| {
-                                // Wide enough that "dataset — what it demonstrates" sits on one line.
-                                ui.set_min_width(460.0);
-                                let font = egui::TextStyle::Button.resolve(ui.style());
-                                let (strong, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-                                for (n, info) in catalog.iter().enumerate().filter(|(_, s)| s.topic == topic) {
-                                    let (dataset, uses) = info.name.split_once(" — ").unwrap_or((info.name, ""));
-                                    let mut label = egui::text::LayoutJob::default();
-                                    label.append(dataset, 0.0, egui::TextFormat::simple(font.clone(), strong));
-                                    if !uses.is_empty() {
-                                        label.append(
-                                            &format!("  —  {uses}"),
-                                            0.0,
-                                            egui::TextFormat::simple(font.clone(), weak),
-                                        );
-                                    }
-                                    if ui.add(egui::Button::new(label)).on_hover_text(info.description).clicked() {
-                                        actions.push(Action::OpenSample(n));
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
-                        }
-                        ui.separator();
-                        ui.menu_button("Projects", |ui| {
-                            ui.set_min_width(460.0);
-                            for (n, info) in app_model::sample::project_samples().iter().enumerate() {
-                                if ui.button(info.name).on_hover_text(info.description).clicked() {
-                                    actions.push(Action::OpenProjectSample(n));
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    });
-                    ui.separator();
-                    ui.add_enabled_ui(has_doc, |ui| document_file_items(ui, active, &scripts, several, actions, true));
-                    ui.separator();
-                    ui.add_enabled_ui(has_doc, |ui| {
-                        let new = ui.button("New dashboard").on_hover_text(
-                            "A grid of report tiles and notes from this project's tables, with filters shared by every tile",
-                        );
-                        if new.clicked() {
-                            if let Some(project) = active_project {
-                                actions.push(Action::NewDashboard(project));
-                            }
-                            ui.close_menu();
-                        }
-                    });
-                    let export = ui
-                        .add_enabled(dashboard.is_some(), egui::Button::new("Export dashboard as HTML…"))
-                        .on_hover_text("One web page with the dashboard's tiles on the same grid")
-                        .on_disabled_hover_text("Show a dashboard first");
-                    if export.clicked() {
-                        if let Some((d, ..)) = &dashboard {
-                            actions.push(Action::ExportDashboard(*d));
-                        }
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new("Settings…").shortcut_text(ctx.format_shortcut(&SETTINGS_SHORTCUT)))
-                        .on_hover_text("Colour scheme and text size")
-                        .clicked()
-                    {
-                        self.settings_open = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new("Quit AnovaCraft").shortcut_text(ctx.format_shortcut(&QUIT_SHORTCUT)))
-                        .on_hover_text("Asks about each document with unsaved changes first")
-                        .clicked()
-                    {
-                        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-                        ui.close_menu();
-                    }
-                });
-                let n_documents = self.documents.len();
-                let restorable = self.restorable_dashboard();
-                let Some(doc) = self.documents.get_mut(self.active) else {
-                    for name in ["Edit", "Data", "Describe", "Compare", "Model", "Multivariate"] {
-                        planned_menu(ui, name, "Open a dataset first");
-                    }
-                    design_menu(
-                        ui,
-                        &self.dialog_memory,
-                        &mut self.design_dialog,
-                        &mut self.mixture_design_dialog,
-                        &mut self.sheet_dialog,
-                        None,
-                    );
-                    for name in ["Quality", "Reliability", "Series and Signals", "Visualize"] {
-                        planned_menu(ui, name, "Open a dataset first");
-                    }
-                    self.scripts_menu(ui, actions);
-                    self.help_menu(ui, actions);
-                    return;
-                };
-                crate::menus::menu_button(ui, "Edit", |ui| {
-                    if let Some((d, name, undo, redo)) = &dashboard {
-                        // Showing a dashboard: Undo and Redo act on its edits.
-                        ui.label(RichText::new(format!("Dashboard “{name}”")).weak().small());
-                        let undo_text = undo.as_ref().map_or("Undo".to_owned(), |l| format!("Undo {}", l.to_lowercase()));
-                        let undo_button =
-                            egui::Button::new(undo_text).shortcut_text(ctx.format_shortcut(&UNDO_SHORTCUT));
-                        if ui.add_enabled(undo.is_some(), undo_button).clicked() {
-                            actions.push(Action::DashboardUndo(*d));
-                            ui.close_menu();
-                        }
-                        let redo_text = redo.as_ref().map_or("Redo".to_owned(), |l| format!("Redo {}", l.to_lowercase()));
-                        let redo_button =
-                            egui::Button::new(redo_text).shortcut_text(ctx.format_shortcut(&redo_shortcut()));
-                        if ui.add_enabled(redo.is_some(), redo_button).clicked() {
-                            actions.push(Action::DashboardRedo(*d));
-                            ui.close_menu();
-                        }
-                    } else {
-                        let undo = doc.history.next_undo().map(|(l, _)| l.to_owned());
-                        let redo = doc.history.next_redo().map(|(l, _)| l.to_owned());
-                        let undo_text = match &restorable {
-                            Some(name) => format!("Undo remove dashboard “{name}”"),
-                            None => undo.map_or("Undo".to_owned(), |l| format!("Undo {l}")),
-                        };
-                        let undo_button =
-                            egui::Button::new(undo_text).shortcut_text(ctx.format_shortcut(&UNDO_SHORTCUT));
-                        let can_undo = restorable.is_some() || doc.history.next_undo().is_some();
-                        if ui.add_enabled(can_undo, undo_button).clicked() {
-                            actions.push(Action::Grid(vec![GridRequest::Undo]));
-                            ui.close_menu();
-                        }
-                        let redo_text = redo.map_or("Redo".to_owned(), |l| format!("Redo {l}"));
-                        let redo_button =
-                            egui::Button::new(redo_text).shortcut_text(ctx.format_shortcut(&redo_shortcut()));
-                        if ui.add_enabled(doc.history.next_redo().is_some(), redo_button).clicked() {
-                            actions.push(Action::Grid(vec![GridRequest::Redo]));
-                            ui.close_menu();
-                        }
-                    }
-                    ui.separator();
-                    let cut = egui::Button::new("Cut").shortcut_text(ctx.format_shortcut(&CUT_SHORTCUT));
-                    if ui.add(cut).on_hover_text("Copy the selected cells, then clear them").clicked() {
-                        actions.push(Action::Cut);
-                        ui.close_menu();
-                    }
-                    let copy = egui::Button::new("Copy").shortcut_text(ctx.format_shortcut(&COPY_SHORTCUT));
-                    if ui
-                        .add(copy)
-                        .on_hover_text(
-                            "The selected columns (with their names), else the block of cells, else two or more \
-                             selected rows, else the cell at the cursor, as tab-separated text",
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::Copy { rows_only: false });
-                        ui.close_menu();
-                    }
-                    let n_selected = doc.rows.counts().selected;
-                    let copy_rows = egui::Button::new("Copy selected rows with column names");
-                    if ui.add_enabled(n_selected > 0, copy_rows).on_disabled_hover_text("Select rows first").clicked() {
-                        actions.push(Action::Copy { rows_only: true });
-                        ui.close_menu();
-                    }
-                    let paste = egui::Button::new("Paste").shortcut_text(ctx.format_shortcut(&PASTE_SHORTCUT));
-                    if ui
-                        .add(paste)
-                        .on_hover_text(
-                            "Tab- or comma-separated text from the clipboard, starting at the cell cursor; \
-                             adds rows and columns as needed",
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::Paste);
-                        ui.close_menu();
-                    }
-                    let clear = egui::Button::new("Clear cells").shortcut_text(ctx.format_shortcut(&CLEAR_SHORTCUT));
-                    if ui.add(clear).on_hover_text("Make the selected cells missing; undoable").clicked() {
-                        actions.push(Action::ClearCells);
-                        ui.close_menu();
-                    }
-                    let fill = egui::Button::new("Fill down").shortcut_text(ctx.format_shortcut(&FILL_DOWN_SHORTCUT));
-                    if ui
-                        .add(fill)
-                        .on_hover_text("Copy the first row of the selected cells into the rows below it")
-                        .clicked()
-                    {
-                        actions.push(Action::FillDown);
-                        ui.close_menu();
-                    }
-                    let all =
-                        egui::Button::new("Select all cells").shortcut_text(ctx.format_shortcut(&SELECT_ALL_SHORTCUT));
-                    if ui.add(all).clicked() {
-                        actions.push(Action::SelectAllCells);
-                        ui.close_menu();
-                    }
-                    let find = egui::Button::new("Find…").shortcut_text(ctx.format_shortcut(&FIND_SHORTCUT));
-                    if ui.add(find).on_hover_text("Find text in the grid's cells and select matching rows").clicked() {
-                        actions.push(Action::Find);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    let n = doc.table.n_rows();
-                    // Also the grid toolbar's + Row menu.
-                    ui.menu_button("Add rows", |ui| {
-                        let count = table_view::how_many(ui, table_view::ROWS_KEY, table_view::MAX_ROWS, None);
-                        let add = format!("Add {} at the end", table_view::plural(count, "row"));
-                        if ui.button(add).clicked() {
-                            actions.push(Action::Grid(vec![GridRequest::InsertRows { at: n, count }]));
-                            ui.close_menu();
-                        }
-                    });
-                    let selected = doc.rows.selected_rows();
-                    let delete = egui::Button::new(format!("Delete selected rows ({})", selected.len()));
-                    if ui.add_enabled(!selected.is_empty(), delete).clicked() {
-                        actions.push(Action::Grid(vec![GridRequest::RemoveRows(selected)]));
-                        ui.close_menu();
-                    }
-                    let columns = doc.grid.selected_columns().to_vec();
-                    let delete = egui::Button::new(format!("Delete selected columns ({})", columns.len()));
-                    if ui
-                        .add_enabled(!columns.is_empty(), delete)
-                        .on_disabled_hover_text("Select columns first by clicking their headings")
-                        .clicked()
-                    {
-                        actions.push(Action::Grid(vec![GridRequest::RemoveColumns(columns)]));
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    let at = doc.table.n_cols();
-                    // The same choices, in the same words, as the grid toolbar's + Column.
-                    ui.menu_button("Add column", |ui| {
-                        let count =
-                            table_view::how_many(ui, table_view::COLUMNS_KEY, table_view::MAX_COLUMNS, None);
-                        let name = table_view::column_name_field(ui);
-                        for (label, kind) in table_view::column_kinds() {
-                            if ui.button(label).clicked() {
-                                let name = name.clone();
-                                actions.push(Action::Grid(vec![GridRequest::InsertColumn { at, kind, count, name }]));
-                                table_view::forget_column_name(ui.ctx());
-                                ui.close_menu();
-                            }
-                        }
-                        if ui
-                            .button("Formula…")
-                            .on_hover_text("A column computed from the others, recomputed whenever the data changes")
-                            .clicked()
-                        {
-                            actions.push(Action::Grid(vec![GridRequest::Formula { column: None, at }]));
-                            ui.close_menu();
-                        }
-                        // Also Data ▸ New random column…
-                        if ui
-                            .button("Random values…")
-                            .on_hover_text("A seeded column of random draws from any distribution; undoable")
-                            .clicked()
-                        {
-                            self.compare_dialog =
-                                opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::RandomColumn, &doc.table));
-                            ui.close_menu();
-                        }
-                    });
-                });
-                crate::menus::menu_button(ui, "Data", |ui| {
-                    let refresh = egui::Button::new("Refresh from source");
-                    let response = ui
-                        .add_enabled(doc.external.is_some(), refresh)
-                        .on_disabled_hover_text("For tables imported from a database or the web");
-                    let response = match &doc.external {
-                        Some(source) => response.on_hover_text(format!(
-                            "Read the table again from {}; undoable",
-                            source.describe()
-                        )),
-                        None => response,
-                    };
-                    if response.clicked() {
-                        if let Some(source) = doc.external.clone() {
-                            self.external_dialog = Some(crate::external_dialog::ExternalDialog::refresh(
-                                doc.id,
-                                source,
-                                doc.secrets.clone(),
-                            ));
-                        }
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    let rows = &mut doc.rows;
-                    let counts = rows.counts();
-                    let any_selected = counts.selected > 0;
-                    let n_cols = doc.table.n_cols();
-                    ui.menu_button("Row states", |ui| {
-                        if ui.button("Select all rows").clicked() {
-                            rows.select(0..rows.len(), stat_data::SelectionMode::Replace);
-                            ui.close_menu();
-                        }
-                        if ui.button("Clear selection").clicked() {
-                            rows.clear_selection();
-                            ui.close_menu();
-                        }
-                        if ui.button("Invert selection").clicked() {
-                            rows.invert_selection();
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(any_selected, egui::Button::new("Exclude selected rows from analyses"))
-                            .clicked()
-                        {
-                            rows.exclude_selected();
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(any_selected, egui::Button::new("Include selected rows in analyses"))
-                            .clicked()
-                        {
-                            rows.set_excluded(rows.selected_rows(), false);
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(counts.excluded > 0, egui::Button::new("Include all rows in analyses"))
-                            .clicked()
-                        {
-                            rows.include_all();
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(counts.excluded > 0, egui::Button::new("Select excluded rows")).clicked() {
-                            let excluded: Vec<usize> = (0..rows.len()).filter(|&r| rows.is_excluded(r)).collect();
-                            rows.select(excluded, stat_data::SelectionMode::Replace);
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui.add_enabled(any_selected, egui::Button::new("Hide selected rows in plots")).clicked() {
-                            rows.hide_selected();
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(any_selected, egui::Button::new("Show selected rows in plots")).clicked() {
-                            rows.set_hidden(rows.selected_rows(), false);
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(counts.hidden > 0, egui::Button::new("Show all rows in plots")).clicked() {
-                            rows.unhide_all();
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(n_cols > 0, egui::Button::new("Colour and marker by column…"))
-                            .on_hover_text(
-                                "Give every row a colour (and a marker shape) from its value in a column; plots \
-                                 without a grouping of their own draw them",
-                            )
-                            .clicked()
-                        {
-                            actions.push(Action::Grid(vec![GridRequest::ColorBy(None)]));
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(rows.has_row_styles(), egui::Button::new("Clear row colours and markers"))
-                            .clicked()
-                        {
-                            rows.clear_row_styles();
-                            ui.close_menu();
-                        }
-                    });
-                    ui.menu_button("Row subsets", |ui| subsets::subset_menu_items(ui, doc, &mut self.subset_prompt));
-                    let table = &doc.table;
-                    let mut open = |kind| {
-                        self.table_op_dialog =
-                            opened!(self.dialog_memory, doc, TableOpDialog::new(kind, table, n_documents, active));
-                    };
-                    let several = n_documents > 1;
-                    ui.menu_button("Rows", |ui| {
-                        for (kind, label, tip) in [
-                            (TableOpKind::Sort, "Sort…", "Order rows by one or more columns; undoable"),
-                            (
-                                TableOpKind::RemoveDuplicates,
-                                "Remove duplicates…",
-                                "Keep the first of each set of repeated rows; undoable",
-                            ),
-                            (
-                                TableOpKind::Subset,
-                                "Subset and sample…",
-                                "Chosen rows and columns, or a random sample, as a new table",
-                            ),
-                        ] {
-                            if ui.button(label).on_hover_text(tip).clicked() {
-                                open(kind);
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        if ui
-                            .button("Use row as column names")
-                            .on_hover_text(
-                                "The row of the cell cursor (or the one selected row) becomes the column names and \
-                                 is removed; undoable",
-                            )
-                            .clicked()
-                        {
-                            actions.push(Action::UseRowAsNames);
-                            ui.close_menu();
-                        }
-                    });
-                    ui.menu_button("Reshape", |ui| {
-                        for (kind, label, tip) in [
-                            (
-                                TableOpKind::Stack,
-                                "Stack columns…",
-                                "Wide to long: columns become a label and a value column",
-                            ),
-                            (
-                                TableOpKind::Unstack,
-                                "Unstack by label…",
-                                "Long to wide: one column per level of a label column",
-                            ),
-                            (TableOpKind::Transpose, "Transpose…", "Rows become columns"),
-                            (
-                                TableOpKind::DistanceMatrix,
-                                "Distance matrix…",
-                                "The distance between every pair of rows (Euclidean, Gower, Jaccard, Bray–Curtis…) \
-                                 as a new table",
-                            ),
-                        ] {
-                            if ui.button(label).on_hover_text(tip).clicked() {
-                                open(kind);
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                    ui.menu_button("Merge", |ui| {
-                        let tip = if several { "" } else { " (open another table first)" };
-                        for (kind, label, what) in [
-                            (
-                                TableOpKind::CombineRows,
-                                "Combine rows…",
-                                "Append other tables' rows, matching columns by name",
-                            ),
-                            (TableOpKind::Join, "Join…", "Match rows of another table by key columns"),
-                        ] {
-                            if ui
-                                .add_enabled(several, egui::Button::new(label))
-                                .on_hover_text(format!("{what}{tip}"))
-                                .on_disabled_hover_text(format!("{what}{tip}"))
-                                .clicked()
-                            {
-                                open(kind);
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                    if ui
-                        .button("Summarize by group…")
-                        .on_hover_text("Statistics of columns for each group, as a new table")
-                        .clicked()
-                    {
-                        open(TableOpKind::Summarize);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(doc.table.n_cols() > 0, egui::Button::new("Recode values…"))
-                        .on_hover_text("Give each distinct value of a column a new one: merge categories, fix spelling")
-                        .clicked()
-                    {
-                        let column = doc.grid.current_column().unwrap_or(0);
-                        actions.push(Action::Grid(vec![GridRequest::Recode(column)]));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add_enabled(doc.table.n_cols() > 0, egui::Button::new("Value labels…"))
-                        .on_hover_text(
-                            "Name what stored values stand for (1 = Treatment); analyses, plots and keys show the names",
-                        )
-                        .clicked()
-                    {
-                        let column = doc.grid.current_column().unwrap_or(0);
-                        actions.push(Action::Grid(vec![GridRequest::ValueLabels(column)]));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add_enabled(doc.table.n_cols() > 0, egui::Button::new("Impute missing values…"))
-                        .on_hover_text(
-                            "Fill in missing values of numeric columns from each row's other values (EM, low-rank \
-                             SVD, or the column mean or median); see the missing-data patterns",
-                        )
-                        .clicked()
-                    {
-                        self.imputation_dialog = opened!(
-                            self.dialog_memory,
-                            doc,
-                            crate::imputation_dialog::ImputationDialog::new(&doc.table)
-                        );
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("New random column…")
-                        .on_hover_text("A seeded column of random draws from any distribution; undoable")
-                        .clicked()
-                    {
-                        self.compare_dialog =
-                            opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::RandomColumn, &doc.table));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("New rank column…")
-                        .on_hover_text(
-                            "A formula column of the ranks of a numeric column, optionally within groups, with a \
-                             choice of how ties are ranked",
-                        )
-                        .clicked()
-                    {
-                        let column = doc.grid.current_column();
-                        self.rank_dialog = Some(table_view::rank::RankDialog::new(doc.id, &doc.table, column));
-                        ui.close_menu();
-                    }
-                });
-                let table = &doc.table;
-                crate::menus::menu_button(ui, "Describe", |ui| {
-                    if ui.button("Distribution…").clicked() {
-                        self.distribution_dialog = opened!(self.dialog_memory, doc, DistributionDialog::new(table));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Identify distribution…")
-                        .on_hover_text("Fit fourteen distributions to one column and rank them by goodness of fit")
-                        .clicked()
-                    {
-                        let current = doc.grid.current_column();
-                        self.distribution_fit_dialog =
-                            opened!(self.dialog_memory, doc, DistributionFitDialog::new(table, current));
-                        ui.close_menu();
-                    }
-                    if ui.button("Bivariate…").clicked() {
-                        self.bivariate_dialog = opened!(self.dialog_memory, doc, BivariateDialog::default());
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Multi-way table…")
-                        .on_hover_text(
-                            "Counts, percentages and summary statistics by several nested row and column \
-                             classifications",
-                        )
-                        .clicked()
-                    {
-                        self.tabulation_dialog = opened!(
-                            self.dialog_memory,
-                            doc,
-                            crate::tabulation_dialog::TabulationDialog::new(
-                                crate::tabulation_dialog::TabulationTool::MultiwayTable,
-                            )
-                        );
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Multiple response…")
-                        .on_hover_text(
-                            "Check-all-that-apply answers: how often each item was picked, as a share of cases \
-                             and of picks, with a cross-tab and tests by group",
-                        )
-                        .clicked()
-                    {
-                        self.compare_dialog = opened!(
-                            self.dialog_memory,
-                            doc,
-                            CompareDialog::new(CompareKind::MultipleResponseItems, table)
-                        );
-                        ui.close_menu();
-                    }
-                    // Also Data ▸ Summarize by group…: where a summary-statistics table is looked for first.
-                    if ui
-                        .button("Summarize by group…")
-                        .on_hover_text("Statistics of columns for each group, as a new table")
-                        .clicked()
-                    {
-                        self.table_op_dialog = opened!(
-                            self.dialog_memory,
-                            doc,
-                            TableOpDialog::new(TableOpKind::Summarize, table, n_documents, active)
-                        );
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Area under a curve…")
-                        .on_hover_text(
-                            "Trapezoid area of sampled x–y data above a baseline, with its standard error from \
-                             replicates and the peaks above the baseline",
-                        )
-                        .clicked()
-                    {
-                        self.compare_dialog =
-                            opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Area, table));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Pharmacokinetic parameters…")
-                        .on_hover_text(
-                            "Non-compartmental analysis of concentration–time profiles: Cmax, Tmax, AUC, terminal \
-                             half-life, clearance and volume per subject, geometric means by treatment",
-                        )
-                        .clicked()
-                    {
-                        self.reliability_dialog =
-                            opened!(self.dialog_memory, doc, ReliabilityDialog::pharmacokinetics());
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Distribution calculator…")
-                        .on_hover_text("Probabilities, quantiles and density of any of 22 distributions; uses no data")
-                        .clicked()
-                    {
-                        self.compare_dialog =
-                            opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Calculator, table));
-                        ui.close_menu();
-                    }
-                });
-                crate::menus::menu_button(ui, "Compare", |ui| {
+        ui.top_menu("File", |ui| {
+            if ui.add(Item::new("Open…").shortcut(&OPEN_SHORTCUT)).clicked()
+            {
+                actions.push(Action::PickAndOpen);
+                ui.close_menu();
+            }
+            let recent = self.settings.recent_files.clone();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Open recent", |ui| recent_files_items(ui, &recent, actions));
+            })
+            .response
+            .on_disabled_hover_text("Files you open or save are listed here");
+            if ui
+                .add(Item::new("New data table").shortcut(&NEW_SHORTCUT))
+                .clicked()
+            {
+                actions.push(Action::NewTable);
+                ui.close_menu();
+            }
+            if ui
+                .button("New table from clipboard")
+                .on_hover_text(
+                    "Tab- or comma-separated text, such as cells copied from a spreadsheet; \
+                     a first line of names becomes the column names",
+                )
+                .clicked()
+            {
+                actions.push(Action::NewTableFromClipboard);
+                ui.close_menu();
+            }
+            let project = self.documents.get(self.active).map(|d| d.project);
+            ui.add_enabled_ui(project.is_some(), |ui| {
+                ui.menu_button("Add to this project", |ui| {
+                    let Some(project) = project else { return };
+                    ui.label(RichText::new(format!("Tables join “{}”", self.project_name(project))).weak());
                     let items = [
-                        (
-                            CompareKind::OneSample,
-                            "One sample vs a value…",
-                            "t, z, signed-rank, sign and standard-deviation tests; equivalence",
-                        ),
-                        (
-                            CompareKind::Groups,
-                            "Two or more groups…",
-                            "t tests, ANOVA, rank tests, equal variances, all-pairs comparisons",
-                        ),
-                        (
-                            CompareKind::ManyTests,
-                            "Two groups, many variables…",
-                            "A t or rank-sum test of two groups for every chosen column, with adjusted p-values and \
-                             a volcano plot",
-                        ),
-                        (
-                            CompareKind::Paired,
-                            "Paired or repeated measures…",
-                            "Paired t, signed-rank, sign test; repeated-measures ANOVA, Friedman",
-                        ),
-                        (
-                            CompareKind::FactorialRepeated,
-                            "Factorial repeated measures…",
-                            "Two- and three-way repeated-measures ANOVA with sphericity corrections and simple effects",
-                        ),
-                        (
-                            CompareKind::Nested,
-                            "Nested comparison…",
-                            "Nested t test or one-way ANOVA: several measurements per subject, subjects within groups",
-                        ),
-                        (
-                            CompareKind::Proportions,
-                            "Proportions…",
-                            "Exact binomial, two-proportion, Fisher exact and McNemar tests",
-                        ),
-                        (CompareKind::Rates, "Event rates…", "Exact Poisson tests of rates and rate ratios"),
-                        (
-                            CompareKind::GoodnessOfFit,
-                            "Goodness of fit for counts…",
-                            "Chi-square tests of categories against given proportions, or counts against a Poisson",
-                        ),
-                        (
-                            CompareKind::Crossover,
-                            "Crossover trial and equivalence…",
-                            "Two-period crossover: treatment, period and carryover effects; average equivalence",
-                        ),
+                        ("Empty table", AddSource::Blank, "An empty table to type or paste into"),
+                        ("Table from clipboard", AddSource::Clipboard, "Cells copied from a spreadsheet"),
+                        ("Data file…", AddSource::File, "A text file, workbook or JSON file"),
                     ];
-                    for (kind, label, tip) in items {
+                    for (label, source, tip) in items {
                         if ui.button(label).on_hover_text(tip).clicked() {
-                            self.compare_dialog = opened!(self.dialog_memory, doc, CompareDialog::new(kind, table));
+                            actions.push(Action::AddToProject(project, source));
                             ui.close_menu();
                         }
                     }
-                    if ui
-                        .button("Stratified tables and exact tests…")
-                        .on_hover_text(
-                            "Cochran–Mantel–Haenszel tests, the common odds ratio and Breslow–Day test across \
-                             strata; Fisher's exact test for r × c tables",
-                        )
-                        .clicked()
-                    {
-                        self.tabulation_dialog = opened!(
-                            self.dialog_memory,
-                            doc,
-                            crate::tabulation_dialog::TabulationDialog::new(
-                                crate::tabulation_dialog::TabulationTool::Stratified,
-                            )
-                        );
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Permutation test…")
-                        .on_hover_text(
-                            "Two groups, paired columns or a correlation, against every rearrangement of the data \
-                             (or random ones): no normal assumption",
-                        )
-                        .clicked()
-                    {
-                        self.permutation_dialog =
-                            opened!(self.dialog_memory, doc, crate::resampling_dialogs::PermutationDialog::default());
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Adjust and combine p-values…")
-                        .on_hover_text(
-                            "A column of p-values adjusted for multiple testing (Bonferroni, Holm, Benjamini–Hochberg, \
-                             q-values and more) and combined by Fisher's and Stouffer's methods",
-                        )
-                        .clicked()
-                    {
-                        self.compare_dialog =
-                            opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::PValues, table));
-                        ui.close_menu();
-                    }
-                    if let Some(tool) = bayes_submenu(ui) {
-                        self.bayes_dialog =
-                            opened!(self.dialog_memory, doc, crate::bayes_dialog::BayesDialog::new(tool, table));
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Power and sample size…")
-                        .on_hover_text("Plan a study: power, required sample size, or detectable difference")
-                        .clicked()
-                    {
-                        self.compare_dialog =
-                            opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Power, table));
-                        ui.close_menu();
+                });
+            })
+            .response
+            .on_disabled_hover_text("Open a table first; new tables then join its project");
+            if ui
+                .button("New project from template…")
+                .on_hover_text(
+                    "Build a saved template's reports, graphs and dashboards on an open table, a data file \
+                     or each data file in a folder",
+                )
+                .clicked()
+            {
+                actions.push(Action::NewFromTemplate);
+                ui.close_menu();
+            }
+            if ui
+                .button("Import from database…")
+                .on_hover_text("Rows of an SQL query: SQLite files, PostgreSQL, MySQL or MariaDB servers, ODBC data sources")
+                .clicked()
+            {
+                self.external_dialog =
+                    Some(crate::external_dialog::ExternalDialog::new(crate::external_dialog::ExternalKind::Database));
+                ui.close_menu();
+            }
+            if ui
+                .button("Import from the web…")
+                .on_hover_text("JSON or CSV fetched from an address (HTTP GET), with optional headers")
+                .clicked()
+            {
+                self.external_dialog =
+                    Some(crate::external_dialog::ExternalDialog::new(crate::external_dialog::ExternalKind::Web));
+                ui.close_menu();
+            }
+            ui.menu_button("Open sample data", |ui| {
+                // One submenu per topic, so the list fits on any screen.
+                let catalog = app_model::sample::catalog();
+                for topic in app_model::sample::SampleTopic::ALL {
+                    ui.menu_button(topic.label(), |ui| {
+                        // Wide enough that "dataset — what it demonstrates" sits on one line.
+                        ui.set_min_width(460.0);
+                        let style = ui.style();
+                        let font = egui::TextStyle::Button.resolve(&style);
+                        let (strong, weak) = (style.visuals.text_color(), style.visuals.weak_text_color());
+                        for (n, info) in catalog.iter().enumerate().filter(|(_, s)| s.topic == topic) {
+                            let (dataset, uses) = info.name.split_once(" — ").unwrap_or((info.name, ""));
+                            let mut label = egui::text::LayoutJob::default();
+                            label.append(dataset, 0.0, egui::TextFormat::simple(font.clone(), strong));
+                            if !uses.is_empty() {
+                                label.append(
+                                    &format!("  —  {uses}"),
+                                    0.0,
+                                    egui::TextFormat::simple(font.clone(), weak),
+                                );
+                            }
+                            if ui.add(Item::new(label)).on_hover_text(info.description).clicked() {
+                                actions.push(Action::OpenSample(n));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                ui.menu_button("Projects", |ui| {
+                    ui.set_min_width(460.0);
+                    for (n, info) in app_model::sample::project_samples().iter().enumerate() {
+                        if ui.button(info.name).on_hover_text(info.description).clicked() {
+                            actions.push(Action::OpenProjectSample(n));
+                            ui.close_menu();
+                        }
                     }
                 });
-                crate::menus::menu_button(ui, "Model", |ui| {
-                    menu_heading(ui, "Linear models");
+            });
+            ui.separator();
+            ui.add_enabled_ui(has_doc, |ui| document_file_items(ui, active, &scripts, several, actions, true));
+            ui.separator();
+            ui.add_enabled_ui(has_doc, |ui| {
+                let new = ui.button("New dashboard").on_hover_text(
+                    "A grid of report tiles and notes from this project's tables, with filters shared by every tile",
+                );
+                if new.clicked() {
+                    if let Some(project) = active_project {
+                        actions.push(Action::NewDashboard(project));
+                    }
+                    ui.close_menu();
+                }
+            });
+            let export = ui
+                .add_enabled(dashboard.is_some(), Item::new("Export dashboard as HTML…"))
+                .on_hover_text("One web page with the dashboard's tiles on the same grid")
+                .on_disabled_hover_text("Show a dashboard first");
+            if export.clicked() {
+                if let Some((d, ..)) = &dashboard {
+                    actions.push(Action::ExportDashboard(*d));
+                }
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui
+                .add(Item::new("Settings…").shortcut(&SETTINGS_SHORTCUT).id("settings"))
+                .on_hover_text("Colour scheme and text size")
+                .clicked()
+            {
+                self.settings_open = true;
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui
+                .add(Item::new("Quit AnovaCraft").shortcut(&QUIT_SHORTCUT).id("quit"))
+                .on_hover_text("Asks about each document with unsaved changes first")
+                .clicked()
+            {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                ui.close_menu();
+            }
+        });
+        let n_documents = self.documents.len();
+        let restorable = self.restorable_dashboard();
+        let Some(doc) = self.documents.get_mut(self.active) else {
+            for name in ["Edit", "Data"] {
+                planned_menu(ui, name, "Open a dataset first");
+            }
+            // The window's menu row has one Analyze menu, greyed out like
+            // Edit and Data; the system menu bar keeps each analysis menu.
+            let analyze = ui.is_egui().then_some("Analyze");
+            let analysis = |ui: &mut MenuUi<'_>, names: &[&str]| {
+                for name in names {
+                    planned_menu(ui, name, "Open a dataset first");
+                }
+            };
+            match analyze {
+                Some(name) => planned_menu(ui, name, "Open a dataset first"),
+                None => analysis(ui, &["Describe", "Compare", "Model", "Multivariate"]),
+            }
+            let memory = &self.dialog_memory;
+            design_menu(ui, memory, &mut self.design_dialog, &mut self.mixture_design_dialog, &mut self.sheet_dialog, None);
+            let rest: &[&str] =
+                if analyze.is_some() { &["Visualize"] } else { &["Quality", "Reliability", "Series and Signals", "Visualize"] };
+            analysis(ui, rest);
+            self.scripts_menu(ui, actions);
+            self.help_menu(ui, actions);
+            return;
+        };
+        ui.top_menu("Edit", |ui| {
+            if let Some((d, name, undo, redo)) = &dashboard {
+                // Showing a dashboard: Undo and Redo act on its edits.
+                ui.label(RichText::new(format!("Dashboard “{name}”")).weak().small());
+                let undo_text = undo.as_ref().map_or("Undo".to_owned(), |l| format!("Undo {}", l.to_lowercase()));
+                let undo_button = Item::new(undo_text).shortcut(&UNDO_SHORTCUT).id("undo");
+                if ui.add_enabled(undo.is_some(), undo_button).clicked() {
+                    actions.push(Action::DashboardUndo(*d));
+                    ui.close_menu();
+                }
+                let redo_text = redo.as_ref().map_or("Redo".to_owned(), |l| format!("Redo {}", l.to_lowercase()));
+                let redo_button = Item::new(redo_text).shortcut(&redo_shortcut()).id("redo");
+                if ui.add_enabled(redo.is_some(), redo_button).clicked() {
+                    actions.push(Action::DashboardRedo(*d));
+                    ui.close_menu();
+                }
+            } else {
+                let undo = doc.history.next_undo().map(|(l, _)| l.to_owned());
+                let redo = doc.history.next_redo().map(|(l, _)| l.to_owned());
+                let undo_text = match &restorable {
+                    Some(name) => format!("Undo remove dashboard “{name}”"),
+                    None => undo.map_or("Undo".to_owned(), |l| format!("Undo {l}")),
+                };
+                let undo_button = Item::new(undo_text).shortcut(&UNDO_SHORTCUT).id("undo");
+                let can_undo = restorable.is_some() || doc.history.next_undo().is_some();
+                if ui.add_enabled(can_undo, undo_button).clicked() {
+                    actions.push(Action::Grid(vec![GridRequest::Undo]));
+                    ui.close_menu();
+                }
+                let redo_text = redo.map_or("Redo".to_owned(), |l| format!("Redo {l}"));
+                let redo_button = Item::new(redo_text).shortcut(&redo_shortcut()).id("redo");
+                if ui.add_enabled(doc.history.next_redo().is_some(), redo_button).clicked() {
+                    actions.push(Action::Grid(vec![GridRequest::Redo]));
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            let cut = Item::new("Cut").shortcut(&CUT_SHORTCUT).id("cut");
+            if ui.add(cut).on_hover_text("Copy the selected cells, then clear them").clicked() {
+                actions.push(Action::Cut);
+                ui.close_menu();
+            }
+            let copy = Item::new("Copy").shortcut(&COPY_SHORTCUT).id("copy");
+            if ui
+                .add(copy)
+                .on_hover_text(
+                    "The selected columns (with their names), else the block of cells, else two or more \
+                     selected rows, else the cell at the cursor, as tab-separated text",
+                )
+                .clicked()
+            {
+                actions.push(Action::Copy { rows_only: false });
+                ui.close_menu();
+            }
+            let n_selected = row_tallies(doc).0.selected;
+            let copy_rows = Item::new("Copy selected rows with column names");
+            if ui.add_enabled(n_selected > 0, copy_rows).on_disabled_hover_text("Select rows first").clicked() {
+                actions.push(Action::Copy { rows_only: true });
+                ui.close_menu();
+            }
+            let paste = Item::new("Paste").shortcut(&PASTE_SHORTCUT).id("paste");
+            if ui
+                .add(paste)
+                .on_hover_text(
+                    "Tab- or comma-separated text from the clipboard, starting at the cell cursor; \
+                     adds rows and columns as needed",
+                )
+                .clicked()
+            {
+                actions.push(Action::Paste);
+                ui.close_menu();
+            }
+            let clear = Item::new("Clear cells").shortcut(&CLEAR_SHORTCUT);
+            if ui.add(clear).on_hover_text("Make the selected cells missing; undoable").clicked() {
+                actions.push(Action::ClearCells);
+                ui.close_menu();
+            }
+            let fill = Item::new("Fill down").shortcut(&FILL_DOWN_SHORTCUT);
+            if ui
+                .add(fill)
+                .on_hover_text("Copy the first row of the selected cells into the rows below it")
+                .clicked()
+            {
+                actions.push(Action::FillDown);
+                ui.close_menu();
+            }
+            let all = Item::new("Select all cells").shortcut(&SELECT_ALL_SHORTCUT).id("select_all");
+            if ui.add(all).clicked() {
+                actions.push(Action::SelectAllCells);
+                ui.close_menu();
+            }
+            let find = Item::new("Find…").shortcut(&FIND_SHORTCUT);
+            if ui.add(find).on_hover_text("Find text in the grid's cells and select matching rows").clicked() {
+                actions.push(Action::Find);
+                ui.close_menu();
+            }
+            ui.separator();
+            let n = doc.table.n_rows();
+            // Also the grid toolbar's + Row menu.
+            ui.menu_button("Add rows", |ui| {
+                // The native menu bar has no number field: it adds as many
+                // rows as the count last set here or in the grid toolbar.
+                let count = ui
+                    .egui_only(|ui| table_view::how_many(ui, table_view::ROWS_KEY, table_view::MAX_ROWS, None))
+                    .unwrap_or_else(|| table_view::remembered_count(ui.ctx(), table_view::ROWS_KEY));
+                let add = format!("Add {} at the end", table_view::plural(count, "row"));
+                if ui.add(Item::new(add).id("add_rows")).clicked() {
+                    actions.push(Action::Grid(vec![GridRequest::InsertRows { at: n, count }]));
+                    ui.close_menu();
+                }
+            });
+            let selected = doc.rows.selected_rows();
+            let delete = Item::new(format!("Delete selected rows ({})", selected.len())).id("delete_rows");
+            if ui.add_enabled(!selected.is_empty(), delete).clicked() {
+                actions.push(Action::Grid(vec![GridRequest::RemoveRows(selected)]));
+                ui.close_menu();
+            }
+            let columns = doc.grid.selected_columns().to_vec();
+            let delete = Item::new(format!("Delete selected columns ({})", columns.len())).id("delete_columns");
+            if ui
+                .add_enabled(!columns.is_empty(), delete)
+                .on_disabled_hover_text("Select columns first by clicking their headings")
+                .clicked()
+            {
+                actions.push(Action::Grid(vec![GridRequest::RemoveColumns(columns)]));
+                ui.close_menu();
+            }
+            ui.separator();
+            let at = doc.table.n_cols();
+            // The same choices, in the same words, as the grid toolbar's + Column.
+            ui.menu_button("Add column", |ui| {
+                let count = ui
+                    .egui_only(|ui| table_view::how_many(ui, table_view::COLUMNS_KEY, table_view::MAX_COLUMNS, None))
+                    .unwrap_or_else(|| table_view::remembered_count(ui.ctx(), table_view::COLUMNS_KEY));
+                let name = ui
+                    .egui_only(table_view::column_name_field)
+                    .unwrap_or_else(|| table_view::remembered_column_name(ui.ctx()));
+                for (label, kind) in table_view::column_kinds() {
+                    if ui.button(label).clicked() {
+                        let name = name.clone();
+                        actions.push(Action::Grid(vec![GridRequest::InsertColumn { at, kind, count, name }]));
+                        table_view::forget_column_name(ui.ctx());
+                        ui.close_menu();
+                    }
+                }
+                if ui
+                    .button("Formula…")
+                    .on_hover_text("A column computed from the others, recomputed whenever the data changes")
+                    .clicked()
+                {
+                    actions.push(Action::Grid(vec![GridRequest::Formula { column: None, at }]));
+                    ui.close_menu();
+                }
+                // Also Data ▸ New random column…
+                if ui
+                    .button("Random values…")
+                    .on_hover_text("A seeded column of random draws from any distribution; undoable")
+                    .clicked()
+                {
+                    self.compare_dialog =
+                        opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::RandomColumn, &doc.table));
+                    ui.close_menu();
+                }
+            });
+        });
+        ui.top_menu("Data", |ui| {
+            let refresh = Item::new("Refresh from source");
+            let response = ui
+                .add_enabled(doc.external.is_some(), refresh)
+                .on_disabled_hover_text("For tables imported from a database or the web");
+            let response = match &doc.external {
+                Some(source) => response.on_hover_text(format!(
+                    "Read the table again from {}; undoable",
+                    source.describe()
+                )),
+                None => response,
+            };
+            if response.clicked() {
+                if let Some(source) = doc.external.clone() {
+                    self.external_dialog = Some(crate::external_dialog::ExternalDialog::refresh(
+                        doc.id,
+                        source,
+                        doc.secrets.clone(),
+                    ));
+                }
+                ui.close_menu();
+            }
+            ui.separator();
+            let rows = &mut doc.rows;
+            let counts = rows.counts();
+            let any_selected = counts.selected > 0;
+            let n_cols = doc.table.n_cols();
+            ui.menu_button("Row states", |ui| {
+                if ui.button("Select all rows").clicked() {
+                    rows.select(0..rows.len(), stat_data::SelectionMode::Replace);
+                    ui.close_menu();
+                }
+                if ui.button("Clear selection").clicked() {
+                    rows.clear_selection();
+                    ui.close_menu();
+                }
+                if ui.button("Invert selection").clicked() {
+                    rows.invert_selection();
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(any_selected, Item::new("Exclude selected rows from analyses"))
+                    .clicked()
+                {
+                    rows.exclude_selected();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(any_selected, Item::new("Include selected rows in analyses"))
+                    .clicked()
+                {
+                    rows.set_excluded(rows.selected_rows(), false);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(counts.excluded > 0, Item::new("Include all rows in analyses"))
+                    .clicked()
+                {
+                    rows.include_all();
+                    ui.close_menu();
+                }
+                if ui.add_enabled(counts.excluded > 0, Item::new("Select excluded rows")).clicked() {
+                    let excluded: Vec<usize> = (0..rows.len()).filter(|&r| rows.is_excluded(r)).collect();
+                    rows.select(excluded, stat_data::SelectionMode::Replace);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.add_enabled(any_selected, Item::new("Hide selected rows in plots")).clicked() {
+                    rows.hide_selected();
+                    ui.close_menu();
+                }
+                if ui.add_enabled(any_selected, Item::new("Show selected rows in plots")).clicked() {
+                    rows.set_hidden(rows.selected_rows(), false);
+                    ui.close_menu();
+                }
+                if ui.add_enabled(counts.hidden > 0, Item::new("Show all rows in plots")).clicked() {
+                    rows.unhide_all();
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(n_cols > 0, Item::new("Colour and marker by column…"))
+                    .on_hover_text(
+                        "Give every row a colour (and a marker shape) from its value in a column; plots \
+                         without a grouping of their own draw them",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::Grid(vec![GridRequest::ColorBy(None)]));
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(rows.has_row_styles(), Item::new("Clear row colours and markers"))
+                    .clicked()
+                {
+                    rows.clear_row_styles();
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("Row subsets", |ui| subsets::subset_menu_items(ui, doc, &mut self.subset_prompt));
+            let table = &doc.table;
+            let mut open = |kind| {
+                self.table_op_dialog =
+                    opened!(self.dialog_memory, doc, TableOpDialog::new(kind, table, n_documents, active));
+            };
+            let several = n_documents > 1;
+            ui.menu_button("Rows", |ui| {
+                for (kind, label, tip) in [
+                    (TableOpKind::Sort, "Sort…", "Order rows by one or more columns; undoable"),
+                    (
+                        TableOpKind::RemoveDuplicates,
+                        "Remove duplicates…",
+                        "Keep the first of each set of repeated rows; undoable",
+                    ),
+                    (
+                        TableOpKind::Subset,
+                        "Subset and sample…",
+                        "Chosen rows and columns, or a random sample, as a new table",
+                    ),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        open(kind);
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .button("Use row as column names")
+                    .on_hover_text(
+                        "The row of the cell cursor (or the one selected row) becomes the column names and \
+                         is removed; undoable",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::UseRowAsNames);
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("Reshape", |ui| {
+                for (kind, label, tip) in [
+                    (
+                        TableOpKind::Stack,
+                        "Stack columns…",
+                        "Wide to long: columns become a label and a value column",
+                    ),
+                    (
+                        TableOpKind::Unstack,
+                        "Unstack by label…",
+                        "Long to wide: one column per level of a label column",
+                    ),
+                    (TableOpKind::Transpose, "Transpose…", "Rows become columns"),
+                    (
+                        TableOpKind::DistanceMatrix,
+                        "Distance matrix…",
+                        "The distance between every pair of rows (Euclidean, Gower, Jaccard, Bray–Curtis…) \
+                         as a new table",
+                    ),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        open(kind);
+                        ui.close_menu();
+                    }
+                }
+            });
+            ui.menu_button("Merge", |ui| {
+                let tip = if several { "" } else { " (open another table first)" };
+                for (kind, label, what) in [
+                    (
+                        TableOpKind::CombineRows,
+                        "Combine rows…",
+                        "Append other tables' rows, matching columns by name",
+                    ),
+                    (TableOpKind::Join, "Join…", "Match rows of another table by key columns"),
+                ] {
+                    if ui
+                        .add_enabled(several, Item::new(label))
+                        .on_hover_text(format!("{what}{tip}"))
+                        .on_disabled_hover_text(format!("{what}{tip}"))
+                        .clicked()
+                    {
+                        open(kind);
+                        ui.close_menu();
+                    }
+                }
+            });
+            if ui
+                .button("Summarize by group…")
+                .on_hover_text("Statistics of columns for each group, as a new table")
+                .clicked()
+            {
+                open(TableOpKind::Summarize);
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(doc.table.n_cols() > 0, Item::new("Recode values…"))
+                .on_hover_text("Give each distinct value of a column a new one: merge categories, fix spelling")
+                .clicked()
+            {
+                let column = doc.grid.current_column().unwrap_or(0);
+                actions.push(Action::Grid(vec![GridRequest::Recode(column)]));
+                ui.close_menu();
+            }
+            if ui
+                .add_enabled(doc.table.n_cols() > 0, Item::new("Value labels…"))
+                .on_hover_text(
+                    "Name what stored values stand for (1 = Treatment); analyses, plots and keys show the names",
+                )
+                .clicked()
+            {
+                let column = doc.grid.current_column().unwrap_or(0);
+                actions.push(Action::Grid(vec![GridRequest::ValueLabels(column)]));
+                ui.close_menu();
+            }
+            if ui
+                .add_enabled(doc.table.n_cols() > 0, Item::new("Impute missing values…"))
+                .on_hover_text(
+                    "Fill in missing values of numeric columns from each row's other values (EM, low-rank \
+                     SVD, or the column mean or median); see the missing-data patterns",
+                )
+                .clicked()
+            {
+                self.imputation_dialog = opened!(
+                    self.dialog_memory,
+                    doc,
+                    crate::imputation_dialog::ImputationDialog::new(&doc.table)
+                );
+                ui.close_menu();
+            }
+            if ui
+                .button("New random column…")
+                .on_hover_text("A seeded column of random draws from any distribution; undoable")
+                .clicked()
+            {
+                self.compare_dialog =
+                    opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::RandomColumn, &doc.table));
+                ui.close_menu();
+            }
+            if ui
+                .button("New rank column…")
+                .on_hover_text(
+                    "A formula column of the ranks of a numeric column, optionally within groups, with a \
+                     choice of how ties are ranked",
+                )
+                .clicked()
+            {
+                let column = doc.grid.current_column();
+                self.rank_dialog = Some(table_view::rank::RankDialog::new(doc.id, &doc.table, column));
+                ui.close_menu();
+            }
+        });
+        let table = &doc.table;
+        // The menu row in the window folds the analysis menus under
+        // Analyze, so the row fits the window; Design then follows it. The
+        // system menu bar (macOS) keeps them as menus of their own.
+        let analyze = ui.is_egui().then_some("Analyze");
+        // The Design menu, drawn where the bar puts it.
+        macro_rules! design {
+            ($ui:expr) => {
+                design_menu(
+                    $ui,
+                    &self.dialog_memory,
+                    &mut self.design_dialog,
+                    &mut self.mixture_design_dialog,
+                    &mut self.sheet_dialog,
+                    Some(DesignTableTools {
+                        table,
+                        study: &mut self.study_dialog,
+                        augment: &mut self.augment_dialog,
+                        simulate: &mut self.simulate_dialog,
+                        evaluation: &mut self.evaluation_dialog,
+                        factorial: &mut self.factorial_dialog,
+                        sequential: &mut self.sequential_dialog,
+                    }),
+                )
+            };
+        }
+        ui.grouped(analyze, |ui| {
+            ui.top_menu("Describe", |ui| {
+                if ui.button("Distribution…").clicked() {
+                    self.distribution_dialog = opened!(self.dialog_memory, doc, DistributionDialog::new(table));
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Identify distribution…")
+                    .on_hover_text("Fit fourteen distributions to one column and rank them by goodness of fit")
+                    .clicked()
+                {
+                    let current = doc.grid.current_column();
+                    self.distribution_fit_dialog =
+                        opened!(self.dialog_memory, doc, DistributionFitDialog::new(table, current));
+                    ui.close_menu();
+                }
+                if ui.button("Bivariate…").clicked() {
+                    self.bivariate_dialog = opened!(self.dialog_memory, doc, BivariateDialog::default());
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Multi-way table…")
+                    .on_hover_text(
+                        "Counts, percentages and summary statistics by several nested row and column \
+                         classifications",
+                    )
+                    .clicked()
+                {
+                    self.tabulation_dialog = opened!(
+                        self.dialog_memory,
+                        doc,
+                        crate::tabulation_dialog::TabulationDialog::new(
+                            crate::tabulation_dialog::TabulationTool::MultiwayTable,
+                        )
+                    );
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Multiple response…")
+                    .on_hover_text(
+                        "Check-all-that-apply answers: how often each item was picked, as a share of cases \
+                         and of picks, with a cross-tab and tests by group",
+                    )
+                    .clicked()
+                {
+                    self.compare_dialog = opened!(
+                        self.dialog_memory,
+                        doc,
+                        CompareDialog::new(CompareKind::MultipleResponseItems, table)
+                    );
+                    ui.close_menu();
+                }
+                // Also Data ▸ Summarize by group…: where a summary-statistics table is looked for first.
+                if ui
+                    .button("Summarize by group…")
+                    .on_hover_text("Statistics of columns for each group, as a new table")
+                    .clicked()
+                {
+                    self.table_op_dialog = opened!(
+                        self.dialog_memory,
+                        doc,
+                        TableOpDialog::new(TableOpKind::Summarize, table, n_documents, active)
+                    );
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Area under a curve…")
+                    .on_hover_text(
+                        "Trapezoid area of sampled x–y data above a baseline, with its standard error from \
+                         replicates and the peaks above the baseline",
+                    )
+                    .clicked()
+                {
+                    self.compare_dialog =
+                        opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Area, table));
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Pharmacokinetic parameters…")
+                    .on_hover_text(
+                        "Non-compartmental analysis of concentration–time profiles: Cmax, Tmax, AUC, terminal \
+                         half-life, clearance and volume per subject, geometric means by treatment",
+                    )
+                    .clicked()
+                {
+                    self.reliability_dialog =
+                        opened!(self.dialog_memory, doc, ReliabilityDialog::pharmacokinetics());
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui
+                    .button("Distribution calculator…")
+                    .on_hover_text("Probabilities, quantiles and density of any of 22 distributions; uses no data")
+                    .clicked()
+                {
+                    self.compare_dialog =
+                        opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Calculator, table));
+                    ui.close_menu();
+                }
+            });
+            ui.top_menu("Compare", |ui| {
+                let items = [
+                    (
+                        CompareKind::OneSample,
+                        "One sample vs a value…",
+                        "t, z, signed-rank, sign and standard-deviation tests; equivalence",
+                    ),
+                    (
+                        CompareKind::Groups,
+                        "Two or more groups…",
+                        "t tests, ANOVA, rank tests, equal variances, all-pairs comparisons",
+                    ),
+                    (
+                        CompareKind::ManyTests,
+                        "Two groups, many variables…",
+                        "A t or rank-sum test of two groups for every chosen column, with adjusted p-values and \
+                         a volcano plot",
+                    ),
+                    (
+                        CompareKind::Paired,
+                        "Paired or repeated measures…",
+                        "Paired t, signed-rank, sign test; repeated-measures ANOVA, Friedman",
+                    ),
+                    (
+                        CompareKind::FactorialRepeated,
+                        "Factorial repeated measures…",
+                        "Two- and three-way repeated-measures ANOVA with sphericity corrections and simple effects",
+                    ),
+                    (
+                        CompareKind::Nested,
+                        "Nested comparison…",
+                        "Nested t test or one-way ANOVA: several measurements per subject, subjects within groups",
+                    ),
+                    (
+                        CompareKind::Proportions,
+                        "Proportions…",
+                        "Exact binomial, two-proportion, Fisher exact and McNemar tests",
+                    ),
+                    (CompareKind::Rates, "Event rates…", "Exact Poisson tests of rates and rate ratios"),
+                    (
+                        CompareKind::GoodnessOfFit,
+                        "Goodness of fit for counts…",
+                        "Chi-square tests of categories against given proportions, or counts against a Poisson",
+                    ),
+                    (
+                        CompareKind::Crossover,
+                        "Crossover trial and equivalence…",
+                        "Two-period crossover: treatment, period and carryover effects; average equivalence",
+                    ),
+                ];
+                for (kind, label, tip) in items {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        self.compare_dialog = opened!(self.dialog_memory, doc, CompareDialog::new(kind, table));
+                        ui.close_menu();
+                    }
+                }
+                if ui
+                    .button("Stratified tables and exact tests…")
+                    .on_hover_text(
+                        "Cochran–Mantel–Haenszel tests, the common odds ratio and Breslow–Day test across \
+                         strata; Fisher's exact test for r × c tables",
+                    )
+                    .clicked()
+                {
+                    self.tabulation_dialog = opened!(
+                        self.dialog_memory,
+                        doc,
+                        crate::tabulation_dialog::TabulationDialog::new(
+                            crate::tabulation_dialog::TabulationTool::Stratified,
+                        )
+                    );
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Permutation test…")
+                    .on_hover_text(
+                        "Two groups, paired columns or a correlation, against every rearrangement of the data \
+                         (or random ones): no normal assumption",
+                    )
+                    .clicked()
+                {
+                    self.permutation_dialog =
+                        opened!(self.dialog_memory, doc, crate::resampling_dialogs::PermutationDialog::default());
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Adjust and combine p-values…")
+                    .on_hover_text(
+                        "A column of p-values adjusted for multiple testing (Bonferroni, Holm, Benjamini–Hochberg, \
+                         q-values and more) and combined by Fisher's and Stouffer's methods",
+                    )
+                    .clicked()
+                {
+                    self.compare_dialog =
+                        opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::PValues, table));
+                    ui.close_menu();
+                }
+                if let Some(tool) = bayes_submenu(ui) {
+                    self.bayes_dialog =
+                        opened!(self.dialog_memory, doc, crate::bayes_dialog::BayesDialog::new(tool, table));
+                }
+                ui.separator();
+                if ui
+                    .button("Power and sample size…")
+                    .on_hover_text("Plan a study: power, required sample size, or detectable difference")
+                    .clicked()
+                {
+                    self.compare_dialog =
+                        opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Power, table));
+                    ui.close_menu();
+                }
+            });
+            ui.top_menu("Model", |ui| {
+                ui.menu_button("Linear models", |ui| {
                     if ui.button("Linear model…").clicked() {
                         self.dialog = opened!(self.dialog_memory, doc, ModelDialog::new(table));
                         ui.close_menu();
@@ -4442,11 +4862,62 @@ impl StatsApp {
                             opened!(self.dialog_memory, doc, CompareDialog::new(CompareKind::Screening, table));
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Generalized, nonlinear and mixed");
+                    for (label, hover, family) in [
+                        (
+                            "Quantile regression…",
+                            "Lines for the median or other quantiles of the response instead of its mean, with \
+                             the slopes across quantiles",
+                            ModelFamily::Quantile,
+                        ),
+                        (
+                            "Robust regression…",
+                            "A linear model that down-weights outlying responses (Huber or bisquare \
+                             M-estimation), beside least squares",
+                            ModelFamily::Robust,
+                        ),
+                    ] {
+                        if ui.button(label).on_hover_text(hover).clicked() {
+                            self.regression_dialog = opened!(self.dialog_memory, doc, RegressionDialog::model(family));
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.menu_button("Generalized, nonlinear and mixed", |ui| {
                     if ui.button("Generalized linear model…").clicked() {
                         self.phase2_dialog =
                             opened!(self.dialog_memory, doc, Phase2Dialog::new(Phase2Kind::Glm, table));
                         ui.close_menu();
+                    }
+                    for (label, hover, family) in [
+                        (
+                            "Count regression (overdispersed, extra zeros)…",
+                            "Negative binomial, zero-inflated and hurdle models for counts that vary more than a \
+                             Poisson model allows or have more zeros than it expects",
+                            ModelFamily::Count,
+                        ),
+                        (
+                            "Beta regression…",
+                            "Rates and proportions strictly between 0 and 1, with a model for the mean and \
+                             optionally the precision",
+                            ModelFamily::Beta,
+                        ),
+                        (
+                            "Tweedie regression…",
+                            "Non-negative amounts with exact zeros, such as claim costs or rainfall: a compound \
+                             Poisson–gamma model with a log link",
+                            ModelFamily::Tweedie,
+                        ),
+                        (
+                            "Firth logistic regression…",
+                            "Logistic regression for few events or perfect separation, with bias-reduced \
+                             estimates and profile penalized likelihood intervals",
+                            ModelFamily::Firth,
+                        ),
+                    ] {
+                        if ui.button(label).on_hover_text(hover).clicked() {
+                            self.regression_dialog = opened!(self.dialog_memory, doc, RegressionDialog::model(family));
+                            ui.close_menu();
+                        }
                     }
                     if ui
                         .button("Ordinal or nominal logistic regression…")
@@ -4538,7 +5009,8 @@ impl StatsApp {
                             opened!(self.dialog_memory, doc, crate::treatment_dialog::TreatmentDialog::new(table));
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Method comparison and stability");
+                });
+                ui.menu_button("Method comparison and stability", |ui| {
                     for (label, hover, open) in [
                         (
                             "Method comparison…",
@@ -4558,7 +5030,8 @@ impl StatsApp {
                             ui.close_menu();
                         }
                     }
-                    menu_heading(ui, "Predictive models");
+                });
+                ui.menu_button("Predictive models", |ui| {
                     if ui.button("Penalized regression (lasso, ridge)…").clicked() {
                         self.phase2_dialog =
                             opened!(self.dialog_memory, doc, Phase2Dialog::new(Phase2Kind::Regularized, table));
@@ -4688,7 +5161,8 @@ impl StatsApp {
                         );
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Compare and optimize");
+                });
+                ui.menu_button("Compare and optimize", |ui| {
                     if ui
                         .button("Compare models…")
                         .on_hover_text(
@@ -4715,9 +5189,10 @@ impl StatsApp {
                         ui.close_menu();
                     }
                 });
-                crate::menus::menu_button(ui, "Multivariate", |ui| {
-                    use crate::multivariate_methods_dialog::{MethodDialog, MethodKind};
-                    menu_heading(ui, "Relationships");
+            });
+            ui.top_menu("Multivariate", |ui| {
+                use crate::multivariate_methods_dialog::{MethodDialog, MethodKind};
+                ui.menu_button("Relationships", |ui| {
                     for (label, hint, kind) in [
                         (
                             "Correlations…",
@@ -4747,7 +5222,8 @@ impl StatsApp {
                             ui.close_menu();
                         }
                     }
-                    menu_heading(ui, "Reduce dimensions");
+                });
+                ui.menu_button("Reduce dimensions", |ui| {
                     if ui.button("Principal components…").clicked() {
                         self.phase2_dialog =
                             opened!(self.dialog_memory, doc, Phase2Dialog::new(Phase2Kind::Pca, table));
@@ -4794,7 +5270,8 @@ impl StatsApp {
                             opened!(self.dialog_memory, doc, ReliabilityDialog::principal_coordinates());
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Clusters");
+                });
+                ui.menu_button("Clusters", |ui| {
                     if ui.button("Clustering…").clicked() {
                         self.phase2_dialog =
                             opened!(self.dialog_memory, doc, Phase2Dialog::new(Phase2Kind::Cluster, table));
@@ -4823,7 +5300,8 @@ impl StatsApp {
                             }
                         }
                     }
-                    menu_heading(ui, "Groups");
+                });
+                ui.menu_button("Groups", |ui| {
                     if ui
                         .button("Multivariate analysis of variance…")
                         .on_hover_text(
@@ -4851,7 +5329,8 @@ impl StatsApp {
                         );
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Text");
+                });
+                ui.menu_button("Text", |ui| {
                     {
                         use crate::text_dialog::{TextDialog, TextKind};
                         for (label, hint, kind) in [
@@ -4880,40 +5359,28 @@ impl StatsApp {
                             }
                         }
                     }
-                    menu_heading(ui, "Curves");
-                    if ui
-                        .button("Functional data…")
-                        .on_hover_text(
-                            "Each curve (rows sharing an identifier, measured over time) as one observation: \
-                             smoothing in a B-spline or Fourier basis, landmark and continuous registration, \
-                             functional principal components, and the scores modelled on curve-level factors with \
-                             a profiler of the predicted curve",
-                        )
-                        .clicked()
-                    {
-                        self.functional_dialog =
-                            opened!(self.dialog_memory, doc, crate::functional_dialog::FunctionalDialog::new(table));
-                        ui.close_menu();
-                    }
                 });
-                design_menu(
-                    ui,
-                    &self.dialog_memory,
-                    &mut self.design_dialog,
-                    &mut self.mixture_design_dialog,
-                    &mut self.sheet_dialog,
-                    Some(DesignTableTools {
-                        table,
-                        study: &mut self.study_dialog,
-                        augment: &mut self.augment_dialog,
-                        simulate: &mut self.simulate_dialog,
-                        evaluation: &mut self.evaluation_dialog,
-                        factorial: &mut self.factorial_dialog,
-                        sequential: &mut self.sequential_dialog,
-                    }),
-                );
-                crate::menus::menu_button(ui, "Quality", |ui| {
-                    menu_heading(ui, "Control charts");
+                ui.separator();
+                if ui
+                    .button("Functional data…")
+                    .on_hover_text(
+                        "Each curve (rows sharing an identifier, measured over time) as one observation: \
+                         smoothing in a B-spline or Fourier basis, landmark and continuous registration, \
+                         functional principal components, and the scores modelled on curve-level factors with \
+                         a profiler of the predicted curve",
+                    )
+                    .clicked()
+                {
+                    self.functional_dialog =
+                        opened!(self.dialog_memory, doc, crate::functional_dialog::FunctionalDialog::new(table));
+                    ui.close_menu();
+                }
+            });
+            if analyze.is_none() {
+                design!(ui);
+            }
+            ui.top_menu("Quality", |ui| {
+                ui.menu_button("Control charts", |ui| {
                     if ui
                         .button("Control chart…")
                         .on_hover_text(
@@ -4993,7 +5460,8 @@ impl StatsApp {
                         );
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Process capability");
+                });
+                ui.menu_button("Process capability", |ui| {
                     if ui
                         .button("Process capability…")
                         .on_hover_text("Cp, Cpk, Pp, Ppk and nonconforming rates against specification limits")
@@ -5035,7 +5503,8 @@ impl StatsApp {
                             opened!(self.dialog_memory, doc, QualityToolDialog::new(QualityTool::AttributeCapability));
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Measurement systems");
+                });
+                ui.menu_button("Measurement systems", |ui| {
                     if ui
                         .button("Gauge R&R…")
                         .on_hover_text("Crossed, nested (destructive) or expanded gauge studies")
@@ -5093,17 +5562,8 @@ impl StatsApp {
                             ui.close_menu();
                         }
                     }
-                    menu_heading(ui, "Acceptance sampling");
-                    if ui
-                        .button("Acceptance sampling plan…")
-                        .on_hover_text("Single, double and variables plans from risk points; OC, AOQ and ATI curves")
-                        .clicked()
-                    {
-                        self.quality_tool_dialog =
-                            opened!(self.dialog_memory, doc, QualityToolDialog::new(QualityTool::Acceptance));
-                        ui.close_menu();
-                    }
-                    menu_heading(ui, "Problem-solving tools");
+                });
+                ui.menu_button("Problem-solving tools", |ui| {
                     if ui
                         .button("Analysis of means…")
                         .on_hover_text(
@@ -5140,8 +5600,19 @@ impl StatsApp {
                         ui.close_menu();
                     }
                 });
-                crate::menus::menu_button(ui, "Reliability", |ui| {
-                    menu_heading(ui, "Life data");
+                ui.separator();
+                if ui
+                    .button("Acceptance sampling plan…")
+                    .on_hover_text("Single, double and variables plans from risk points; OC, AOQ and ATI curves")
+                    .clicked()
+                {
+                    self.quality_tool_dialog =
+                        opened!(self.dialog_memory, doc, QualityToolDialog::new(QualityTool::Acceptance));
+                    ui.close_menu();
+                }
+            });
+            ui.top_menu("Reliability", |ui| {
+                ui.menu_button("Life data", |ui| {
                     if ui
                         .button("Survival curves…")
                         .on_hover_text("Kaplan–Meier curves, log-rank test, quick Weibull and lognormal fits")
@@ -5174,7 +5645,8 @@ impl StatsApp {
                             opened!(self.dialog_memory, doc, ReliabilityDialog::competing_risks());
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Life data with predictors");
+                });
+                ui.menu_button("Life data with predictors", |ui| {
                     if ui
                         .button("Proportional hazards…")
                         .on_hover_text(
@@ -5233,7 +5705,8 @@ impl StatsApp {
                         self.reliability_dialog = opened!(self.dialog_memory, doc, ReliabilityDialog::degradation());
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Field and repair data");
+                });
+                ui.menu_button("Field and repair data", |ui| {
                     if ui
                         .button("Warranty returns…")
                         .on_hover_text(
@@ -5267,21 +5740,22 @@ impl StatsApp {
                         self.reliability_dialog = opened!(self.dialog_memory, doc, ReliabilityDialog::growth());
                         ui.close_menu();
                     }
-                    menu_heading(ui, "Planning");
-                    if ui
-                        .button("Test plans…")
-                        .on_hover_text(
-                            "Demonstration, estimation and accelerated life test plans: how many units, for how long",
-                        )
-                        .clicked()
-                    {
-                        self.reliability_dialog = opened!(self.dialog_memory, doc, ReliabilityDialog::test_plan());
-                        ui.close_menu();
-                    }
                 });
-                crate::menus::menu_button(ui, "Series and Signals", |ui| {
-                    use crate::series_explore_dialog::{ExploreKind, SeriesExploreDialog};
-                    menu_heading(ui, "Explore");
+                ui.separator();
+                if ui
+                    .button("Test plans…")
+                    .on_hover_text(
+                        "Demonstration, estimation and accelerated life test plans: how many units, for how long",
+                    )
+                    .clicked()
+                {
+                    self.reliability_dialog = opened!(self.dialog_memory, doc, ReliabilityDialog::test_plan());
+                    ui.close_menu();
+                }
+            });
+            ui.top_menu("Series and Signals", |ui| {
+                use crate::series_explore_dialog::{ExploreKind, SeriesExploreDialog};
+                ui.menu_button("Explore", |ui| {
                     for (kind, label, tip) in [
                         (
                             ExploreKind::Describe,
@@ -5314,8 +5788,8 @@ impl StatsApp {
                             ui.close_menu();
                         }
                     }
-                    ui.separator();
-                    menu_heading(ui, "Forecasting models");
+                });
+                ui.menu_button("Forecasting models", |ui| {
                     if ui
                         .button("Exponential smoothing…")
                         .on_hover_text(
@@ -5340,8 +5814,8 @@ impl StatsApp {
                         self.forecast_dialog = opened!(self.dialog_memory, doc, fresh);
                         ui.close_menu();
                     }
-                    ui.separator();
-                    menu_heading(ui, "Signals and spectra");
+                });
+                ui.menu_button("Signals and spectra", |ui| {
                     for (kind, label, tip) in crate::signal_dialog::MENU {
                         if ui.button(label).on_hover_text(tip).clicked() {
                             let fresh = crate::signal_dialog::SignalDialog::new(kind, &doc.table);
@@ -5356,8 +5830,8 @@ impl StatsApp {
                             ui.close_menu();
                         }
                     }
-                    ui.separator();
-                    menu_heading(ui, "Images");
+                });
+                ui.menu_button("Images", |ui| {
                     for kind in crate::image_analysis_dialog::ImageKind::ALL {
                         if ui.button(kind.menu_label()).on_hover_text(kind.hint()).clicked() {
                             let fresh = crate::image_analysis_dialog::ImageAnalysisDialog::new(kind, &doc.table);
@@ -5366,88 +5840,91 @@ impl StatsApp {
                         }
                     }
                 });
-                crate::menus::menu_button(ui, "Visualize", |ui| {
-                    if ui
-                        .button("Graph canvas…")
-                        .on_hover_text(
-                            "Drag columns onto axis, panel, color, size and shape shelves; combine points, \
-                             smoothers, fit lines and box plots",
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::NewGraph);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Graph from pipeline file…")
-                        .on_hover_text("Rebuild a graph saved with “Save as graph pipeline” on this dataset")
-                        .clicked()
-                    {
-                        actions.push(Action::GraphFromPipeline);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .button("3-D scatter plot…")
-                        .on_hover_text("Rows placed by three columns in a box you can turn; colour, size and shape")
-                        .clicked()
-                    {
-                        use crate::plot3d_dialog::{Plot3dDialog, Plot3dKind};
-                        self.plot3d_dialog = opened!(self.dialog_memory, doc, Plot3dDialog::new(Plot3dKind::Scatter));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Contour and surface plot…")
-                        .on_hover_text(
-                            "A response over two columns: contour plot and rotatable surface through the data \
-                             (triangulation or thin-plate spline)",
-                        )
-                        .clicked()
-                    {
-                        use crate::plot3d_dialog::{Plot3dDialog, Plot3dKind};
-                        self.plot3d_dialog = opened!(self.dialog_memory, doc, Plot3dDialog::new(Plot3dKind::Surface));
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("Image plot…")
-                        .on_hover_text(
-                            "A column drawn as a picture over x and y (an image opened as a table, or any evenly \
-                             spaced grid), with a colour bar; select pixels by dragging a box",
-                        )
-                        .clicked()
-                    {
-                        let fresh = crate::plot3d_dialog::Plot3dDialog::image(&doc.table);
-                        self.plot3d_dialog = opened!(self.dialog_memory, doc, fresh);
-                        ui.close_menu();
-                    }
-                    // Also Multivariate ▸ Scatterplot matrix…
-                    if ui
-                        .button("Scatterplot matrix…")
-                        .on_hover_text("Every pair of columns in a grid of linked plots, with density ellipses and histograms")
-                        .clicked()
-                    {
-                        use crate::multivariate_methods_dialog::{MethodDialog, MethodKind};
-                        self.method_dialog =
-                            opened!(self.dialog_memory, doc, MethodDialog::new(MethodKind::ScatterMatrix, &doc.table));
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Figure page…")
-                        .on_hover_text(
-                            "Several plots on one page with panel letters, saved as one PNG, SVG, PDF or EPS file \
-                             at a size in millimetres or inches",
-                        )
-                        .clicked()
-                    {
-                        self.figure_page.open = true;
-                        ui.close_menu();
-                    }
-                });
-                self.scripts_menu(ui, actions);
-                self.help_menu(ui, actions);
             });
         });
+        if analyze.is_some() {
+            design!(ui);
+        }
+        ui.top_menu("Visualize", |ui| {
+            if ui
+                .button("Graph canvas…")
+                .on_hover_text(
+                    "Drag columns onto axis, panel, color, size and shape shelves; combine points, \
+                     smoothers, fit lines and box plots",
+                )
+                .clicked()
+            {
+                actions.push(Action::NewGraph);
+                ui.close_menu();
+            }
+            if ui
+                .button("Graph from pipeline file…")
+                .on_hover_text("Rebuild a graph saved with “Save as graph pipeline” on this dataset")
+                .clicked()
+            {
+                actions.push(Action::GraphFromPipeline);
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui
+                .button("3-D scatter plot…")
+                .on_hover_text("Rows placed by three columns in a box you can turn; colour, size and shape")
+                .clicked()
+            {
+                use crate::plot3d_dialog::{Plot3dDialog, Plot3dKind};
+                self.plot3d_dialog = opened!(self.dialog_memory, doc, Plot3dDialog::new(Plot3dKind::Scatter));
+                ui.close_menu();
+            }
+            if ui
+                .button("Contour and surface plot…")
+                .on_hover_text(
+                    "A response over two columns: contour plot and rotatable surface through the data \
+                     (triangulation or thin-plate spline)",
+                )
+                .clicked()
+            {
+                use crate::plot3d_dialog::{Plot3dDialog, Plot3dKind};
+                self.plot3d_dialog = opened!(self.dialog_memory, doc, Plot3dDialog::new(Plot3dKind::Surface));
+                ui.close_menu();
+            }
+            if ui
+                .button("Image plot…")
+                .on_hover_text(
+                    "A column drawn as a picture over x and y (an image opened as a table, or any evenly \
+                     spaced grid), with a colour bar; select pixels by dragging a box",
+                )
+                .clicked()
+            {
+                let fresh = crate::plot3d_dialog::Plot3dDialog::image(&doc.table);
+                self.plot3d_dialog = opened!(self.dialog_memory, doc, fresh);
+                ui.close_menu();
+            }
+            // Also Multivariate ▸ Relationships ▸ Scatterplot matrix…
+            if ui
+                .button("Scatterplot matrix…")
+                .on_hover_text("Every pair of columns in a grid of linked plots, with density ellipses and histograms")
+                .clicked()
+            {
+                use crate::multivariate_methods_dialog::{MethodDialog, MethodKind};
+                self.method_dialog =
+                    opened!(self.dialog_memory, doc, MethodDialog::new(MethodKind::ScatterMatrix, &doc.table));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui
+                .button("Figure page…")
+                .on_hover_text(
+                    "Several plots on one page with panel letters, saved as one PNG, SVG, PDF or EPS file \
+                     at a size in millimetres or inches",
+                )
+                .clicked()
+            {
+                self.figure_page.open = true;
+                ui.close_menu();
+            }
+        });
+        self.scripts_menu(ui, actions);
+        self.help_menu(ui, actions);
     }
 
     /// Re-check the active document for unsaved changes when something that
@@ -5459,9 +5936,13 @@ impl StatsApp {
     fn refresh_modified_marks(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         self.modified_marks.retain(|id, _| self.projects.iter().any(|p| p.id == *id));
-        let mut projects: Vec<u64> =
+        // Every open project is compared by its revisions (a script, an
+        // agent or Update from source may change one in the background);
+        // only the ones in view are also re-checked on the timer.
+        let mut in_view: Vec<u64> =
             [self.active, self.shown].iter().filter_map(|&i| self.documents.get(i)).map(|d| d.project).collect();
-        projects.dedup();
+        in_view.dedup();
+        let projects: Vec<u64> = self.projects.iter().map(|p| p.id).collect();
         for id in projects {
             let key: Vec<ModifiedKey> = self
                 .documents
@@ -5481,7 +5962,9 @@ impl StatsApp {
                         .collect(),
                 })
                 .collect();
-            let stale = self.modified_marks.get(&id).is_none_or(|m| m.key != key || now - m.checked_at > 2.0);
+            let timer = in_view.contains(&id);
+            let stale =
+                self.modified_marks.get(&id).is_none_or(|m| m.key != key || (timer && now - m.checked_at > 2.0));
             if stale {
                 let modified = self.project_modified(id);
                 self.modified_marks.insert(id, ModifiedMark { key, checked_at: now, modified });
@@ -5500,8 +5983,8 @@ impl StatsApp {
     }
 
     /// The Scripts menu: the Script window, script files and recording.
-    fn scripts_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        crate::menus::menu_button(ui, "Scripts", |ui| {
+    fn scripts_menu(&mut self, ui: &mut MenuUi<'_>, actions: &mut Vec<Action>) {
+        ui.top_menu("Scripts", |ui| {
             if ui
                 .button("Script window")
                 .on_hover_text("Write and run Rhai scripts that work on the open tables")
@@ -5537,7 +6020,7 @@ impl StatsApp {
             match &self.recorder {
                 None => {
                     if ui
-                        .button("⏺ Record actions")
+                        .add(Item::new("⏺ Record actions").id("record"))
                         .on_hover_text(
                             "Write what you do from now on (opening tables, edits, row states, analyses \
                                      and their options, table operations, saving) as a script that repeats it",
@@ -5550,7 +6033,7 @@ impl StatsApp {
                 }
                 Some(r) => {
                     if ui
-                        .button(format!("⏹ Stop recording ({} lines)", r.len()))
+                        .add(Item::new(format!("⏹ Stop recording ({} lines)", r.len())).id("record"))
                         .on_hover_text("Stop and show the script in the Script window")
                         .clicked()
                     {
@@ -5562,9 +6045,17 @@ impl StatsApp {
         });
     }
 
-    /// The Help menu: the two manuals, keyboard shortcuts and About.
-    fn help_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        crate::menus::menu_button(ui, "Help", |ui| {
+    /// The Help menu: the two manuals, the validation study, keyboard shortcuts and About.
+    fn help_menu(&mut self, ui: &mut MenuUi<'_>, actions: &mut Vec<Action>) {
+        ui.top_menu("Help", |ui| {
+            if ui
+                .add(Item::new("Ask the manual…").shortcut(&ASK_MANUAL_SHORTCUT))
+                .on_hover_text("Type a question in your own words and read the sections of both manuals that answer it")
+                .clicked()
+            {
+                actions.push(Action::AskManual);
+                ui.close_menu();
+            }
             if ui
                 .button("Quick guide")
                 .on_hover_text("Every menu item in plain language, for new users; opens as a PDF in your PDF viewer")
@@ -5581,6 +6072,17 @@ impl StatsApp {
                 actions.push(Action::OpenManual(manuals::Manual::Reference));
                 ui.close_menu();
             }
+            if ui
+                .button("Validation study")
+                .on_hover_text(
+                    "The paper reporting how the accuracy of AnovaCraft's results was checked against reference \
+                     values, and the accuracy they reach; opens as a PDF in your PDF viewer",
+                )
+                .clicked()
+            {
+                actions.push(Action::OpenManual(manuals::Manual::ValidationStudy));
+                ui.close_menu();
+            }
             if ui.button("Keyboard shortcuts").clicked() {
                 self.help_window = Some(HelpWindow::Shortcuts);
                 ui.close_menu();
@@ -5594,7 +6096,7 @@ impl StatsApp {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("About AnovaCraft").clicked() {
+            if ui.add(Item::new("About AnovaCraft").id("about")).clicked() {
                 self.help_window = Some(HelpWindow::About);
                 ui.close_menu();
             }
@@ -5606,7 +6108,7 @@ impl StatsApp {
         let Some(which) = self.help_window else { return };
         let mut open = true;
         if which == HelpWindow::Licences {
-            egui::Window::new("Open-source licences")
+            crate::dialog_window::DialogWindow::new("Open-source licences")
                 .open(&mut open)
                 .collapsible(false)
                 .default_size([720.0, 560.0])
@@ -5622,7 +6124,7 @@ impl StatsApp {
             HelpWindow::Licences => unreachable!(),
         };
         let mut show_licences = false;
-        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| match which {
+        crate::dialog_window::DialogWindow::new(title).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| match which {
             HelpWindow::Shortcuts => shortcut_table(ui),
             HelpWindow::About => {
                 ui.heading("AnovaCraft");
@@ -5678,23 +6180,117 @@ impl StatsApp {
     /// The left sidebar: open projects and their tables (right-click for
     /// file actions), then the active table's variables and row counts.
     fn sidebar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        egui::SidePanel::left("variables").resizable(true).default_width(230.0).show(ctx, |ui| {
-            ui.add_space(4.0);
+        // The sidebar sits a step back from the content, on its own fill.
+        // Under a macOS title bar, its top is kept clear for the window buttons.
+        let under_title_bar = self.under_title_bar(ctx);
+        let top = if under_title_bar { 12 + window_frame::MAC_TITLE_BAR as i8 } else { 12 };
+        let margin = egui::Margin { left: 10, right: 10, top, bottom: 10 };
+        let frame = egui::Frame::side_top_panel(&ctx.style()).fill(theme::Chrome::of_ctx(ctx).sidebar).inner_margin(margin);
+        if is_compact(ctx) {
+            return self.sidebar_overlay(ctx, frame, actions);
+        }
+        // Wider at first in the touch layout, for its larger text.
+        let default_width = if theme::is_touch(ctx) {
+            TOUCH_SIDEBAR_WIDTH
+        } else {
+            self.settings.sidebar_width.map_or(SIDEBAR_DEFAULT_WIDTH, f32::from)
+        };
+        let panel = egui::SidePanel::left("variables")
+            .resizable(true)
+            .width_range(SIDEBAR_MIN_WIDTH..=f32::INFINITY)
+            .default_width(default_width.max(SIDEBAR_MIN_WIDTH))
+            .frame(frame);
+        let resize_id = egui::Id::new("variables").with("__resize");
+        let dragging = ctx.is_being_dragged(resize_id);
+        let shown = panel.show(ctx, |ui| {
+            dialog_kit::within_width(ui, |ui| {
+                if under_title_bar {
+                    self.sidebar_title_strip(ui, margin);
+                }
+                self.sidebar_contents(ui, actions);
+            })
+        });
+        // Remember the width the user dragged to, once the drag ends.
+        if dragging {
+            self.sidebar_resizing = true;
+        } else if std::mem::take(&mut self.sidebar_resizing) {
+            let width = shown.response.rect.width().round().clamp(0.0, f32::from(u16::MAX)) as u16;
+            if self.settings.sidebar_width != Some(width) {
+                self.settings.sidebar_width = Some(width);
+                if let Err(e) = save_settings(&self.settings) {
+                    self.error(format!("The sidebar's width could not be saved for next time: {e}"));
+                }
+            }
+        }
+    }
+
+    /// In the touch layout, a table that would open Side by side in a window
+    /// narrower than [`TOUCH_SIDE_BY_SIDE_WIDTH`] opens on Results instead,
+    /// once (choosing Side by side afterwards keeps it).
+    fn fit_workspaces(&mut self, ctx: &egui::Context) {
+        let narrow = theme::is_touch(ctx) && ctx.screen_rect().width() < TOUCH_SIDE_BY_SIDE_WIDTH;
+        for doc in &mut self.documents {
+            if self.fitted_workspaces.insert(doc.id) && narrow && doc.workspace == Workspace::SideBySide {
+                doc.workspace = Workspace::Results;
+            }
+        }
+    }
+
+    /// The sidebar in a narrow window: hidden until the menu bar's sidebar
+    /// button shows it over the workspace, and hidden again after a pick in
+    /// it or a click outside it.
+    fn sidebar_overlay(&mut self, ctx: &egui::Context, frame: egui::Frame, actions: &mut Vec<Action>) {
+        if !self.sidebar_shown {
+            return;
+        }
+        let area = ctx.available_rect();
+        let before = (actions.len(), self.active);
+        let size = egui::vec2(SIDEBAR_OVERLAY_WIDTH.min(area.width() - 48.0), area.height());
+        let shown = egui::Area::new(egui::Id::new("sidebar_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(area.min)
+            .show(ctx, |ui| {
+                let inner = size - frame.total_margin().sum();
+                frame.shadow(ui.style().visuals.popup_shadow).show(ui, |ui| {
+                    ui.allocate_ui(inner, |ui| {
+                        ui.set_min_size(inner);
+                        self.sidebar_contents(ui, actions);
+                    });
+                })
+            });
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| area.contains(p) && !shown.response.rect.contains(p))
+        });
+        if (actions.len(), self.active) != before || outside {
+            self.sidebar_shown = false;
+        }
+    }
+
+    /// The sidebar's contents: open projects and their tables, the script
+    /// library, then the active table's variables over a footer with its
+    /// row counts, subset and notes.
+    fn sidebar_contents(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        {
+            // The button goes at the right end first and the heading fills
+            // the room left (shortened when the sidebar is narrow).
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Open projects").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Open…").on_hover_text("Open data files or projects in new tabs").clicked() {
                         actions.push(Action::PickAndOpen);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(theme::kicker_text(ui, "Open projects")).truncate());
+                    });
                 });
             });
-            egui::ScrollArea::vertical().id_salt("documents_scroll").max_height(200.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("documents_scroll").max_height(260.0).show(ui, |ui| {
                 self.project_list(ui, actions);
                 if self.documents.is_empty() {
                     ui.label(RichText::new("None — use File ▸ Open…").weak());
                 }
             });
-            ui.separator();
+            ui.add_space(6.0);
             let project = self
                 .documents
                 .get(self.active)
@@ -5705,20 +6301,41 @@ impl StatsApp {
             for request in self.script_library.show(ui, folder, project) {
                 actions.push(Action::Library(request));
             }
-            ui.separator();
+            ui.add_space(4.0);
+            let room = ui.available_height();
+            // The footer, pinned to the sidebar's bottom edge: the active
+            // table's rows in one line, its subset, and the project's notes.
+            egui::TopBottomPanel::bottom("sidebar_footer")
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, ..Default::default() }))
+                .show_inside(ui, |ui| {
+                    if let Some(doc) = self.documents.get(self.active) {
+                        // Rows you excluded or hid yourself; rows outside the active subset are counted apart.
+                        let (c, (excluded, hidden)) = row_tallies(doc);
+                        let mut parts =
+                            vec![count(c.total, "row", "rows"), format!("{} selected", c.selected), format!("{excluded} excluded")];
+                        if hidden > 0 {
+                            parts.push(format!("{hidden} hidden"));
+                        }
+                        if c.outside_subset > 0 {
+                            parts.push(format!("{} outside subset", c.outside_subset));
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(parts.join(" · ")).color(theme::Chrome::of(ui).secondary))
+                                .wrap(),
+                        )
+                        .on_hover_text(format!(
+                            "Rows of {}: excluded rows are left out of analyses; hidden rows are left out of plots",
+                            doc.name()
+                        ));
+                    }
+                    self.subset_sidebar(ui);
+                    self.notes_section(ui, room);
+                });
             let target_elsewhere = self.active != self.shown;
             let made_from = self.documents.get(self.active).and_then(|d| self.made_from(d));
             let Some(doc) = self.documents.get_mut(self.active) else { return };
-            ui.heading(doc.name());
-            if let Some(made_from) = made_from {
-                ui.label(RichText::new(made_from).weak().small());
-            }
-            if target_elsewhere {
-                // The main window shows another document: say which one this is about.
-                ui.label(RichText::new("From the window you used last; menus act on this dataset").weak().small());
-            }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Variables").strong());
+                ui.label(theme::kicker_text(ui, "Variables"));
                 if doc.table.n_cols() > 8 || !self.variable_filter.is_empty() {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.variable_filter)
@@ -5728,13 +6345,28 @@ impl StatsApp {
                     .on_hover_text("Show only variables whose names contain this text");
                 }
             });
+            if target_elsewhere {
+                // The main window shows another table: say which one the list is about.
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Of {}, from the window you used last; menus act on this table", doc.name()))
+                            .weak()
+                            .small(),
+                    )
+                    .wrap(),
+                );
+            }
+            // Wrapped to the sidebar: one wide line would widen every row.
+            if let Some(made_from) = made_from {
+                ui.add(egui::Label::new(RichText::new(made_from).weak().small()).wrap());
+            }
             let filter = self.variable_filter.to_lowercase();
             let mut requests = Vec::new();
             let mut focus = None;
             let (table, grid) = (&doc.table, &mut doc.grid);
             egui::ScrollArea::vertical()
                 .id_salt(("variables_scroll", doc.id))
-                .max_height(ui.available_height() * 0.6)
+                .max_height(ui.available_height())
                 .show(ui, |ui| {
                     let mut shown = 0;
                     for (j, col) in table.columns().iter().enumerate() {
@@ -5742,20 +6374,27 @@ impl StatsApp {
                             continue;
                         }
                         shown += 1;
-                        let payload = ColumnDrag { name: col.name.clone(), from: None };
+                        let payload = ColumnDrag { name: col.name.clone(), from: None, graph: 0 };
                         let drag = ui
                             .dnd_drag_source(egui::Id::new(("variable", doc.id, col.name.as_str())), payload, |ui| {
-                                ui.horizontal(|ui| {
+                                dialog_kit::sidebar_row(ui, |ui| {
+                                    ui.add_space(4.0);
                                     table_view::level_badge(ui, col.level);
-                                    ui.label(&col.name);
-                                    if col.temporal().is_some() {
-                                        ui.label(
-                                            RichText::new(table_view::kind_description(col.kind())).weak().small(),
-                                        );
-                                    }
-                                    if col.formula.is_some() {
-                                        ui.label(RichText::new("ƒ").weak().italics());
-                                    }
+                                    // Marks at the right end first, then the name in
+                                    // the room left, shortened ("…") when it does not fit.
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if col.formula.is_some() {
+                                            ui.label(RichText::new("ƒ").weak().italics());
+                                        }
+                                        if col.temporal().is_some() {
+                                            ui.label(
+                                                RichText::new(table_view::kind_description(col.kind())).weak().small(),
+                                            );
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.add(egui::Label::new(col.name.as_str()).truncate());
+                                        });
+                                    });
                                 })
                             })
                             .response;
@@ -5775,7 +6414,7 @@ impl StatsApp {
                         if click.clicked() {
                             focus = Some(j);
                         }
-                        click.context_menu(|ui| table_view::column_menu(ui, j, col, grid, &mut requests));
+                        click.styled_context_menu(|ui| table_view::column_menu(ui, j, col, grid, &mut requests));
                     }
                     if shown == 0 && !filter.is_empty() {
                         ui.label(RichText::new("No variable names contain that text").weak());
@@ -5794,29 +6433,7 @@ impl StatsApp {
             if reveal {
                 self.reveal(self.active, View::Data);
             }
-            let doc = &self.documents[self.active];
-            ui.separator();
-            ui.label(RichText::new("Rows").strong());
-            let c = doc.rows.counts();
-            // Rows you excluded or hid yourself; rows outside the active subset are counted apart.
-            let excluded = (0..c.total).filter(|&r| doc.rows.is_excluded_flag(r)).count();
-            let hidden = (0..c.total).filter(|&r| doc.rows.is_hidden_flag(r)).count();
-            egui::Grid::new("row_counts").num_columns(2).spacing([24.0, 2.0]).show(ui, |ui| {
-                let mut lines =
-                    vec![("Total", c.total), ("Selected", c.selected), ("Excluded", excluded), ("Hidden", hidden)];
-                if c.outside_subset > 0 {
-                    lines.push(("Outside subset", c.outside_subset));
-                }
-                for (label, value) in lines {
-                    ui.label(label);
-                    ui.monospace(value.to_string());
-                    ui.end_row();
-                }
-            });
-            self.subset_sidebar(ui);
-            ui.separator();
-            self.notes_section(ui);
-        });
+        }
     }
 
     /// One tab per open document along the bottom edge of the window, a
@@ -5824,7 +6441,11 @@ impl StatsApp {
     /// header. The × closes a tab; right-click offers the same actions as
     /// the sidebar.
     fn document_tabs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        egui::TopBottomPanel::bottom("document_tabs").show(ctx, |ui| {
+        // A quiet strip in the sidebar's grey, under the status line.
+        let frame = egui::Frame::side_top_panel(&ctx.style())
+            .fill(theme::Chrome::of_ctx(ctx).sidebar)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        egui::TopBottomPanel::bottom("document_tabs").frame(frame).show_separator_line(false).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("document_tabs_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for project in self.project_order() {
@@ -5839,19 +6460,23 @@ impl StatsApp {
     }
 
     fn status_bar(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        let chrome = theme::Chrome::of_ctx(ctx);
+        let frame = egui::Frame::side_top_panel(&ctx.style()).fill(chrome.sidebar).inner_margin(egui::Margin::symmetric(10, 3));
+        egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
+            ui.visuals_mut().override_text_color = Some(chrome.secondary);
             // Row counts sit at the right edge; the rest fills what is left,
             // with a long message shortened ("…") rather than running under
             // the counts or off the window.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+                self.agents_status(ui, actions);
                 if self.settings.show_frame_time {
                     ui.label(RichText::new(frame_time_text(ctx, self.last_frame_time)).monospace().small())
                         .on_hover_text("Time the last frame took to draw, and the report that took longest in it");
                     ui.separator();
                 }
                 if let Some(doc) = self.documents.get(self.active) {
-                    let c = doc.rows.counts();
-                    let (excluded, hidden) = doc.rows.own_flag_counts();
+                    let (c, (excluded, hidden)) = row_tallies(doc);
                     let mut parts = vec![format!("{} selected", c.selected)];
                     if excluded > 0 {
                         parts.push(format!("{excluded} excluded"));
@@ -5884,23 +6509,14 @@ impl StatsApp {
                             .on_hover_text("The cell at the grid's cursor");
                     }
                     ui.separator();
-                    ui.add(egui::Label::new(RichText::new("Selecting rows ?").weak()).extend()).on_hover_text(
-                        "Select rows by clicking or dragging in a plot or on the row numbers · Shift adds (a run, \
-                         on row numbers) · ⌘/Ctrl toggles · ⌥/Alt removes",
+                    dialog_kit::help_button(
+                        ui,
+                        "Selecting rows",
+                        "Selecting rows: click or drag in a plot or on the row numbers · Shift adds (a run, on row \
+                         numbers) · ⌘/Ctrl toggles · ⌥/Alt removes",
                     );
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if let Some(removed) = &self.removed_report {
-                        let left = UNDO_REMOVE_SECONDS - (ui.input(|i| i.time) - removed.at);
-                        if left > 0.0 {
-                            ui.label(format!("Removed “{}”", removed.title));
-                            if ui.link("Undo remove").on_hover_text("Put the report back where it was").clicked() {
-                                actions.push(Action::UndoRemoveReport);
-                            }
-                            ui.separator();
-                            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
-                        }
-                    }
                     if let Some(r) = &self.recorder {
                         ui.label(RichText::new("⏺ Recording").color(theme::ERROR).strong()).on_hover_text(format!(
                             "{} lines so far · Scripts ▸ Stop recording shows the script",
@@ -5936,26 +6552,104 @@ impl StatsApp {
         });
     }
 
+    /// "Removed “…” · Undo remove" after a report is removed: a pill
+    /// floating just above the status bar, centred over the workspace, so it
+    /// never crowds the status bar's messages and counts. It goes after
+    /// [`UNDO_REMOVE_SECONDS`].
+    fn undo_remove_pill(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some(removed) = &self.removed_report else { return };
+        let left = UNDO_REMOVE_SECONDS - (ctx.input(|i| i.time) - removed.at);
+        if left <= 0.0 {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        let room = ctx.available_rect();
+        let chrome = theme::Chrome::of_ctx(ctx);
+        egui::Area::new(egui::Id::new("undo_remove_pill"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(room.center().x, room.bottom() - 10.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(chrome.content)
+                    .corner_radius(egui::CornerRadius::same(255))
+                    .inner_margin(egui::Margin::symmetric(14, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let title = dialog_kit::middle_truncated(&removed.title, 48);
+                            ui.label(format!("Removed “{title}”"));
+                            if ui.link("Undo remove").on_hover_text("Put the report back where it was").clicked() {
+                                actions.push(Action::UndoRemoveReport);
+                            }
+                        });
+                    });
+            });
+    }
+
     fn workspace_tabs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let show_tips = !self.settings.tips_dismissed;
         let mut dismiss = false;
+        let under_title_bar = self.under_title_bar(ctx);
         let Some(doc) = self.documents.get_mut(self.shown) else { return };
-        egui::TopBottomPanel::top("workspace_tabs").show(ctx, |ui| {
+        // A toolbar: the table's name and size at the left, the view switcher
+        // as one segmented control in the middle, window commands at the
+        // right, over a hairline. Under a macOS title bar its empty part
+        // moves the window.
+        let margin = egui::Margin::symmetric(16, 7);
+        let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin);
+        egui::TopBottomPanel::top("workspace_tabs").frame(frame).show(ctx, |ui| {
+            let strip = under_title_bar.then(|| window_frame::drag_strip(ui, ui.max_rect() + margin, "toolbar"));
+            let mut controls = Vec::new();
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut doc.workspace, Workspace::Data, "Data");
-                ui.selectable_value(&mut doc.workspace, Workspace::Results, format!("Results ({})", doc.reports.len()));
-                ui.selectable_value(&mut doc.workspace, Workspace::SideBySide, "Side by side");
-                ui.separator();
-                let (view, tip) = match doc.workspace {
-                    Workspace::Data => (View::Data, "Show the data grid in a window of its own"),
-                    _ => (View::Results, "Show the results in a window of its own"),
-                };
-                if windows::new_window_button(ui).on_hover_text(tip).clicked() {
-                    actions.push(Action::PopOut { doc: doc.id, view });
-                }
+                let views = [
+                    (Workspace::Data, "Data".to_owned()),
+                    (Workspace::Results, format!("Results ({})", doc.reports.len())),
+                    (Workspace::SideBySide, "Side by side".to_owned()),
+                ];
+                let switcher = dialog_kit::segmented_size(ui, views.iter().map(|(_, l)| l.as_str()));
+                let middle = ui.max_rect().center().x;
+                let left = ui.cursor().left();
+                // The name may use the room left of the switcher, less a gap.
+                let room = (middle - switcher.x / 2.0 - left - 16.0).max(60.0);
+                ui.allocate_ui(egui::vec2(room, switcher.y), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let name = RichText::new(doc.name()).font(theme::strong_font(ui, 14.0 * theme::text_scale(ui)));
+                        ui.add(egui::Label::new(name).truncate());
+                        let detail = format!(
+                            "{} · {}",
+                            count(doc.table.n_rows(), "row", "rows"),
+                            count(doc.reports.len(), "report", "reports")
+                        );
+                        ui.add(
+                            egui::Label::new(RichText::new(detail).small().color(theme::Chrome::of(ui).tertiary))
+                                .truncate(),
+                        );
+                    });
+                });
+                let at = (middle - switcher.x / 2.0).max(ui.cursor().left());
+                ui.add_space(at - ui.cursor().left());
+                controls.push(ui.scope(|ui| dialog_kit::segmented(ui, &mut doc.workspace, &views)).response.rect);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (view, tip) = match doc.workspace {
+                        Workspace::Data => (View::Data, "Show the data grid in a window of its own"),
+                        _ => (View::Results, "Show the results in a window of its own"),
+                    };
+                    let button = windows::new_window_button(ui).on_hover_text(tip);
+                    controls.push(button.rect);
+                    if button.clicked() {
+                        actions.push(Action::PopOut { doc: doc.id, view });
+                    }
+                });
             });
             if show_tips {
-                dismiss = getting_started_tips(ui);
+                let tips = ui.scope(getting_started_tips);
+                dismiss = tips.inner;
+                controls.push(tips.response.rect);
+            }
+            if let Some(strip) = strip {
+                window_frame::move_or_zoom(ctx, &strip, &controls);
             }
         });
         if dismiss {
@@ -5983,7 +6677,8 @@ impl StatsApp {
         };
         let Some(doc) = self.documents.get_mut(self.shown) else {
             let data = self.welcome_data();
-            egui::CentralPanel::default().show(ctx, |ui| welcome::welcome_page(ui, &data, actions));
+            let overflow = egui::CentralPanel::default().show(ctx, |ui| welcome::welcome_page(ui, &data, actions)).inner;
+            self.fit_window_to_start_page(ctx, overflow);
             return;
         };
         let shown = self.shown;
@@ -6216,7 +6911,7 @@ impl StatsApp {
             new_reports.push((ReportRequest::Nonlinear(request), place));
         }
         if let Some((request, place)) =
-            drive(&mut self.curve_template_dialog, memory, doc_id, table, |d| d.show(ctx, table))
+            drive(&mut self.curve_template_dialog, memory, doc_id, table, |d| d.show(ctx, table, &doc.rows))
         {
             new_reports.push((ReportRequest::Nonlinear(request), place));
         }
@@ -6450,7 +7145,7 @@ impl StatsApp {
         if let Some(dialog) = self.augment_dialog.take_if(|d| d.needs_recall()) {
             self.augment_dialog = Some(memory.recall(doc_id, dialog, Some(table), doc.grid.selected_columns()));
         }
-        let augmented = drive(&mut self.augment_dialog, memory, doc_id, table, |d| d.show(ctx, table));
+        let augmented = drive(&mut self.augment_dialog, memory, doc_id, table, |d| d.show(ctx, table, &doc.rows));
         if let Some(dialog) = self.simulate_dialog.take_if(|d| d.needs_recall()) {
             self.simulate_dialog = Some(memory.recall(doc_id, dialog, Some(table), doc.grid.selected_columns()));
         }
@@ -6458,8 +7153,8 @@ impl StatsApp {
         for (request, place) in new_reports {
             self.place_report(request, place);
         }
-        if let Some(((table, description, keep), _)) = augmented {
-            self.open_augmented(table, description, doc_id, keep);
+        if let Some(((table, rows, description, keep), _)) = augmented {
+            self.open_augmented(table, rows, description, doc_id, keep);
         }
         if let Some((outcome, _)) = simulated {
             self.add_simulated(outcome, doc_id);
@@ -6497,7 +7192,7 @@ impl StatsApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 let when = if quitting { "before quitting" } else { "before closing" };
                 ui.label(RichText::new(format!("Save the changes to “{name}” {when}?")).strong());
                 ui.label(if sample {
@@ -6543,6 +7238,18 @@ impl StatsApp {
     /// close the window.
     fn continue_quit(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed {
+            // Entries typed but not stored yet are part of the projects asked about.
+            let ids: Vec<u64> = self.projects.iter().map(|p| p.id).collect();
+            // One with nothing else to ask about would close without its entry.
+            let refused: Vec<String> = ids
+                .into_iter()
+                .filter_map(|id| self.store_typed_in_project(id).err().filter(|_| !self.project_modified(id)))
+                .collect();
+            if let Some(message) = refused.into_iter().next() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.error(message);
+                return;
+            }
             if self.projects.iter().any(|p| self.project_modified(p.id)) || self.script.is_modified() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.quitting = true;
@@ -6591,6 +7298,17 @@ impl StatsApp {
 }
 
 impl eframe::App for StatsApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::tooltips::hold_press_on_tooltip(ctx, raw_input, &mut self.held_input);
+        // iPad trackpads and mouse wheels scroll like a Mac's.
+        #[cfg(target_os = "ios")]
+        {
+            let scale = ctx.native_pixels_per_point().unwrap_or(1.0) / ctx.pixels_per_point();
+            let events = crate::ios_scroll::to_events(&crate::ios_scroll::take(), scale, raw_input.modifiers);
+            raw_input.events.extend(events);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.viewer.is_some() {
             return self.viewer_frame(ctx);
@@ -6623,8 +7341,31 @@ impl eframe::App for StatsApp {
             self.run_queued_script(ctx);
         }
         self.poll_notebooks(ctx);
+        // Tool calls from AI agents (Settings ▸ AI agents).
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        self.agents_frame(ctx);
 
         let mut actions = Vec::new();
+        // Files picked in the iPad's document picker since the last frame.
+        #[cfg(target_os = "ios")]
+        {
+            let (files, into) = crate::ios_documents::frame();
+            if !files.is_empty() {
+                self.into_project = into;
+                self.open_paths(files);
+                self.into_project = None;
+            }
+            // Commands that asked for one file run again once it is picked.
+            if file_io::answer_waiting("Open script") {
+                actions.push(Action::OpenScript);
+            }
+            if file_io::answer_waiting(report_view::PIPELINE_TITLE) {
+                actions.push(Action::GraphFromPipeline);
+            }
+            if file_io::answer_waiting(reuse::TEMPLATE_TITLE) {
+                actions.push(Action::NewFromTemplate);
+            }
+        }
         // Files opened from Finder while running (double-click, Open With, Dock).
         #[cfg(target_os = "macos")]
         {
@@ -6641,23 +7382,53 @@ impl eframe::App for StatsApp {
             self.main_focus_pending = false;
             self.set_target(self.shown);
         }
+        // Picks in the system menu bar: shortcuts become key presses before
+        // the keys are handled; clicks run where the menus are read.
+        self.menu.in_system_bar = self.settings.system_menu_bar;
+        let picks = self.menu.take_picks();
+        self.take_menu_picks(ctx, picks);
         let mut keys = Vec::new();
         self.keyboard_shortcuts(ctx, &mut keys, self.active, window);
-        self.menu_bar(ctx, &mut actions);
+        // iPad: keep clear of the status bar, home indicator and rounded corners.
+        #[cfg(target_os = "ios")]
+        safe_area_margins(ctx, crate::ios_scene::safe_area());
+        self.fit_workspaces(ctx);
+        if self.menu.is_native() {
+            if self.system_menu_frame(ctx, &mut actions) {
+                self.menu.show_native();
+            }
+        } else {
+            match self.window_frame {
+                WindowFrame::Drawn => self.title_bar(ctx, &mut actions),
+                WindowFrame::Unified => self.mac_title_bar(ctx, &mut actions),
+                WindowFrame::System => self.menu_bar(ctx, &mut actions),
+            }
+            self.app_menu_frame(ctx, &mut actions);
+        }
         // Bottom panels: the first added sits lowest, so the tabs run along the window's bottom edge.
         self.document_tabs(ctx, &mut actions);
         self.status_bar(ctx, &mut actions);
         self.sidebar(ctx, &mut actions);
+        self.undo_remove_pill(ctx, &mut actions);
         if let Some(doc) = self.documents.get(self.active) {
-            let counts = doc.rows.counts();
+            let counts = row_tallies(doc).0;
             dialog_kit::set_row_counts(ctx, dialog_kit::RowCounts { total: counts.total, excluded: counts.excluded });
-            let names = doc.table.columns().iter().map(|c| c.name.clone()).collect();
-            dialog_kit::set_column_names(ctx, std::sync::Arc::new(names));
+            // The names again only when the table changed.
+            let key = (doc.id, doc.table.revision());
+            if self.column_names_for != Some(key) {
+                let names = doc.table.columns().iter().map(|c| c.name.clone()).collect();
+                dialog_kit::set_column_names(ctx, std::sync::Arc::new(names));
+                self.column_names_for = Some(key);
+            }
             dialog_kit::set_project_name(ctx, self.project_name(doc.project));
         }
+        // A column dragged from the sidebar and let go over a dialog in a window of its own.
+        crate::dialog_window::forward_drop(ctx);
         self.analysis_dialogs(ctx);
         self.recovery_window(ctx);
         self.recovery_tick(ctx);
+        #[cfg(target_os = "ios")]
+        self.ios_session_tick();
         self.external_data_dialog(ctx);
         self.open_data_dialog(ctx);
         self.open_image_dialog(ctx);
@@ -6735,6 +7506,11 @@ impl eframe::App for StatsApp {
             self.workspace_tabs(ctx, &mut actions);
             self.source_banner(ctx, &mut actions);
         }
+        // Without the toolbar, a strip stands in for the title bar it runs under.
+        let no_toolbar = self.shown_dashboard().is_some() || self.documents.get(self.shown).is_none();
+        if no_toolbar && self.under_title_bar(ctx) {
+            self.title_strip(ctx);
+        }
         self.workspace_panes(ctx, &mut actions);
         self.continue_quit(ctx);
         self.close_confirmation(ctx);
@@ -6743,8 +7519,15 @@ impl eframe::App for StatsApp {
         self.dashboard_removal_confirmation(ctx);
         self.project_scripts_question(ctx);
         self.settings_window(ctx);
+        self.ai_help_window(ctx);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        self.agents_window(ctx);
         self.export_dialog_window(ctx, None);
         self.help_windows(ctx, &mut actions);
+        self.ask_manual_window(ctx, &mut actions);
+        if self.window_frame == WindowFrame::Drawn {
+            self.window_edges(ctx);
+        }
 
         // Keys act for the window they were pressed in.
         self.acting_window = window;
@@ -6761,7 +7544,6 @@ impl eframe::App for StatsApp {
         self.show_windows(ctx);
         self.show_notes_window(ctx);
         self.viewer_build_window(ctx);
-        self.raise_main_for_new_dialog(ctx);
         if self.stop_recording_requested {
             self.stop_recording_requested = false;
             self.stop_recording(ctx);
@@ -6802,17 +7584,16 @@ impl eframe::App for StatsApp {
 /// when it holds other tables too: Close then removes just this table, and
 /// Close project closes them all.
 fn document_file_items(
-    ui: &mut egui::Ui,
+    ui: &mut MenuUi<'_>,
     index: usize,
     scripts: &[ProjectScript],
     several: Option<u64>,
     actions: &mut Vec<Action>,
     shortcuts: bool,
 ) {
-    let ctx = ui.ctx().clone();
-    let mut save = egui::Button::new("Save project");
+    let mut save = Item::new("Save project");
     if shortcuts {
-        save = save.shortcut_text(ctx.format_shortcut(&SAVE_SHORTCUT));
+        save = save.shortcut(&SAVE_SHORTCUT);
     }
     let what = if several.is_some() {
         "Every table of the project, with its row states and reports and the window layout, in one file"
@@ -6864,9 +7645,9 @@ fn document_file_items(
             ui.data_mut(|d| d.insert_persisted(labels_id, labels));
         }
     });
-    let mut export = egui::Button::new("Export reports…");
+    let mut export = Item::new("Export reports…");
     if shortcuts {
-        export = export.shortcut_text(ctx.format_shortcut(&EXPORT_REPORTS_SHORTCUT));
+        export = export.shortcut(&EXPORT_REPORTS_SHORTCUT);
     }
     if ui
         .add(export)
@@ -6907,9 +7688,9 @@ fn document_file_items(
         });
     }
     ui.separator();
-    let mut close = egui::Button::new(if several.is_some() { "Remove table from project" } else { "Close" });
+    let mut close = Item::new(if several.is_some() { "Remove table from project" } else { "Close" }).id("close");
     if shortcuts {
-        close = close.shortcut_text(ctx.format_shortcut(&CLOSE_SHORTCUT));
+        close = close.shortcut(&CLOSE_SHORTCUT);
     }
     let close = ui.add(close);
     let close = if several.is_some() {
@@ -6941,7 +7722,7 @@ fn document_context_menu(
         ui.close_menu();
     }
     ui.separator();
-    document_file_items(ui, index, scripts, several, actions, false);
+    document_file_items(&mut MenuUi::egui(ui), index, scripts, several, actions, false);
 }
 
 /// Draws the side-by-side divider on the left edge of the results pane: a
@@ -7062,6 +7843,7 @@ pub(crate) fn editable(saved: &app_model::SavedReport) -> bool {
             | S::Stepwise { .. }
             | S::BestSubsets { .. }
             | S::CategoricalLogistic { .. }
+            | S::RegressionModel { .. }
             | S::Distribution { .. }
             | S::Bivariate { .. }
             | S::DistributionFit { .. }
@@ -7193,25 +7975,22 @@ fn follow_columns(doc: &mut Document, shifts: Vec<ColumnShift>, before: &[String
                 report.remap_columns(shift, &doc.table, &doc.rows);
             }
         }
-    } else if before.len() == doc.table.n_cols() {
-        for (old, col) in before.iter().zip(doc.table.columns()) {
-            if *old != col.name {
-                for report in &mut doc.reports {
-                    report.rename_column(old, &col.name);
-                }
-            }
-        }
+    } else {
+        let renamed = app_model::report_transfer::renames(before, &doc.table);
+        app_model::report_transfer::rename_all(&renamed, |old, new| {
+            doc.reports.iter_mut().for_each(|report| report.rename_column(old, new));
+        });
     }
 }
 
 /// A small, faint heading over a group of related items in a menu.
-fn menu_heading(ui: &mut egui::Ui, heading: &str) {
+fn menu_heading(ui: &mut MenuUi<'_>, heading: &str) {
     ui.label(RichText::new(heading).weak().small());
 }
 
 /// The Bayesian submenu (listed under both Compare and Model): the tool
 /// whose item was clicked.
-fn bayes_submenu(ui: &mut egui::Ui) -> Option<crate::bayes_dialog::BayesTool> {
+fn bayes_submenu(ui: &mut MenuUi<'_>) -> Option<crate::bayes_dialog::BayesTool> {
     let mut chosen = None;
     ui.menu_button("Bayesian", |ui| {
         for (label, hint, tool) in crate::bayes_dialog::MENU {
@@ -7249,56 +8028,61 @@ const DESIGN_GROUPS: [(&str, &[usize]); 5] = [
 ];
 
 fn design_menu(
-    ui: &mut egui::Ui,
+    ui: &mut MenuUi<'_>,
     memory: &dialog_kit::Memory,
     dialog: &mut Option<DesignDialog>,
     mixture: &mut Option<MixtureDesignDialog>,
     sheet: &mut Option<SheetDialog>,
     tools: Option<DesignTableTools<'_>>,
 ) {
-    crate::menus::menu_button(ui, "Design", |ui| {
+    ui.top_menu("Design", |ui| {
         for (heading, kinds) in DESIGN_GROUPS {
-            menu_heading(ui, heading);
-            for &i in kinds {
-                if ui.button(format!("{}…", design_dialog::KIND_NAMES[i])).clicked() {
-                    *dialog = Some(memory.recall(0, DesignDialog::new(i), None, &[]));
+            ui.menu_button(heading, |ui| {
+                for &i in kinds {
+                    if ui.button(format!("{}…", design_dialog::KIND_NAMES[i])).clicked() {
+                        *dialog = Some(memory.recall(0, DesignDialog::new(i), None, &[]));
+                        ui.close_menu();
+                    }
+                }
+                if heading == "Optimal"
+                    && ui
+                        .button("Split-plot (hard-to-change factors)…")
+                        .on_hover_text(
+                            "D-optimal design whose hard-to-change factors stay fixed within whole plots (and very \
+                             hard ones within whole plots of subplots), with Whole Plot columns and the mixed model \
+                             to analyse it",
+                        )
+                        .clicked()
+                {
+                    *dialog = Some(memory.recall(0, DesignDialog::split_plot(), None, &[]));
+                    ui.close_menu();
+                }
+            });
+        }
+        ui.menu_button("Mixture", |ui| {
+            for (label, centroid, hint) in [
+                ("Simplex lattice…", false, "Blends in steps of 1/m; supports the Scheffé model of degree m"),
+                ("Simplex centroid…", true, "Equal parts of every subset of components; supports the special cubic"),
+            ] {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    *mixture = Some(memory.recall(0, MixtureDesignDialog::new(centroid), None, &[]));
                     ui.close_menu();
                 }
             }
-            if heading == "Optimal"
-                && ui
-                    .button("Split-plot (hard-to-change factors)…")
-                    .on_hover_text(
-                        "D-optimal design whose hard-to-change factors stay fixed within whole plots (and very hard \
-                         ones within whole plots of subplots), with Whole Plot columns and the mixed model to analyse it",
-                    )
-                    .clicked()
+            if ui
+                .button("Extreme vertices…")
+                .on_hover_text(
+                    "Vertices (and edge and face centroids) of a region with lower and upper bounds per component",
+                )
+                .clicked()
             {
-                *dialog = Some(memory.recall(0, DesignDialog::split_plot(), None, &[]));
+                *mixture = Some(memory.recall(0, MixtureDesignDialog::extreme_vertices(), None, &[]));
                 ui.close_menu();
             }
-        }
-        menu_heading(ui, "Mixture");
-        for (label, centroid, hint) in [
-            ("Simplex lattice…", false, "Blends in steps of 1/m; supports the Scheffé model of degree m"),
-            ("Simplex centroid…", true, "Equal parts of every subset of components; supports the special cubic"),
-        ] {
-            if ui.button(label).on_hover_text(hint).clicked() {
-                *mixture = Some(memory.recall(0, MixtureDesignDialog::new(centroid), None, &[]));
-                ui.close_menu();
-            }
-        }
-        if ui
-            .button("Extreme vertices…")
-            .on_hover_text(
-                "Vertices (and edge and face centroids) of a region with lower and upper bounds per component",
-            )
-            .clicked()
-        {
-            *mixture = Some(memory.recall(0, MixtureDesignDialog::extreme_vertices(), None, &[]));
-            ui.close_menu();
-        }
-        menu_heading(ui, "Robust design");
+        });
+        // Groups of one item stay in the menu itself: a submenu holding a
+        // single item would only add a step.
+        ui.separator();
         if ui
             .button("Robust design (orthogonal arrays)…")
             .on_hover_text("Control factors in an inner array crossed with noise factors in an outer array")
@@ -7307,7 +8091,6 @@ fn design_menu(
             *sheet = Some(SheetDialog::opening(SheetKind::RobustDesign));
             ui.close_menu();
         }
-        menu_heading(ui, "Measurement");
         if ui
             .button("Gauge study worksheet…")
             .on_hover_text("A new table of randomized runs for a crossed or nested gauge study")
@@ -7476,11 +8259,30 @@ fn getting_started_tips(ui: &mut egui::Ui) -> bool {
     dismiss
 }
 
+/// The texts of File ▸ Open recent, one per file: the file's name, with its
+/// folder added when two remembered files share the name (and the whole
+/// path when their folders share a name too). The texts are all different:
+/// the system menu bar finds an item by its text, so two alike would open
+/// the same file, and it shows no path on hover to tell them apart.
+fn recent_file_labels(recent: &[PathBuf]) -> Vec<String> {
+    let name = |p: &PathBuf| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let with_folder = |p: &PathBuf| match p.parent().and_then(Path::file_name) {
+        Some(folder) => format!("{} — {}", name(p), folder.to_string_lossy()),
+        None => p.display().to_string(),
+    };
+    let unique = |labels: &[String], i: usize| labels.iter().filter(|l| **l == labels[i]).count() == 1;
+    let names: Vec<String> = recent.iter().map(name).collect();
+    let folders: Vec<String> =
+        (0..recent.len()).map(|i| if unique(&names, i) { names[i].clone() } else { with_folder(&recent[i]) }).collect();
+    (0..recent.len())
+        .map(|i| if unique(&folders, i) { folders[i].clone() } else { recent[i].display().to_string() })
+        .collect()
+}
+
 /// File ▸ Open recent: one item per remembered file, most recent first.
-fn recent_files_items(ui: &mut egui::Ui, recent: &[PathBuf], actions: &mut Vec<Action>) {
-    for path in recent {
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+fn recent_files_items(ui: &mut MenuUi<'_>, recent: &[PathBuf], actions: &mut Vec<Action>) {
+    for (path, label) in recent.iter().zip(recent_file_labels(recent)) {
+        if ui.button(label).on_hover_text(path.display().to_string()).clicked() {
             actions.push(Action::OpenPaths(vec![path.clone()]));
             ui.close_menu();
         }
@@ -7504,6 +8306,7 @@ fn shortcut_table(ui: &mut egui::Ui) {
                 (key(&EXPORT_REPORTS_SHORTCUT), "Export reports (PDF, Word, PowerPoint, …)"),
                 (key(&CLOSE_SHORTCUT), "Close the dataset (in a view's own window: close that window)"),
                 (key(&SETTINGS_SHORTCUT), "Settings"),
+                (key(&ASK_MANUAL_SHORTCUT), "Ask the manual"),
             ],
         ),
         (
@@ -7561,8 +8364,8 @@ fn shortcut_table(ui: &mut egui::Ui) {
     });
 }
 
-fn planned_menu(ui: &mut egui::Ui, name: &str, why: &str) {
-    ui.add_enabled(false, egui::Button::new(name)).on_disabled_hover_text(why);
+fn planned_menu(ui: &mut MenuUi<'_>, name: &str, why: &str) {
+    ui.add_enabled(false, Item::new(name)).on_disabled_hover_text(why);
 }
 
 /// The settings saved by the last session. Tests start from the defaults,
@@ -7587,6 +8390,15 @@ fn moves_rows(edit: &Edit) -> bool {
     }
 }
 
+/// Whether `edit` moves cells to other row or column positions.
+fn moves_cells(edit: &Edit) -> bool {
+    match edit {
+        Edit::InsertColumn { .. } | Edit::RemoveColumn { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(moves_cells),
+        _ => moves_rows(edit),
+    }
+}
+
 fn load_settings() -> AppSettings {
     // The web viewer has no settings file.
     if cfg!(any(test, target_arch = "wasm32")) { AppSettings::default() } else { AppSettings::load() }
@@ -7599,12 +8411,16 @@ fn save_settings(settings: &AppSettings) -> std::io::Result<()> {
 }
 
 pub mod crash;
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod agents;
+mod ask_manual;
 mod dashboards;
 mod folders;
 #[cfg(test)]
 mod gui_tests;
 mod notebooks;
 mod manuals;
+mod menu_bar;
 mod notes;
 mod notices;
 mod projects;
@@ -7612,12 +8428,19 @@ mod recovery;
 mod renaming;
 mod reuse;
 mod row_styles;
+#[cfg(any(target_os = "ios", target_os = "macos", test))]
+#[cfg_attr(any(test, target_os = "macos"), allow(dead_code))] // tested on the desktop, used on iPad (bookmarks also on macOS)
+pub(crate) mod session;
 mod subsets;
 mod viewer;
 mod viewer_build;
 #[cfg(not(target_arch = "wasm32"))]
+pub use manuals::bundled_document;
+#[cfg(not(target_arch = "wasm32"))]
 pub use viewer::publish_sample;
 mod welcome;
+mod window_frame;
+pub(crate) use window_frame::WindowFrame;
 mod windows;
 
 /// `n` with its noun in the singular or plural ("1 row", "3 rows").

@@ -8,7 +8,7 @@ an observation between plots.
 2. **Look at the columns.** The sidebar lists `Reference` and `Reading`,
    both continuous (ruler icon). The sample also opens with a ready-made
    report; you can close it with **Remove report** and fit your own.
-3. **Fit a model.** Choose Model ▸ Linear model…, choose `Reading` as the
+3. **Fit a model.** Choose Model ▸ Linear models ▸ Linear model…, choose `Reading` as the
    response, tick `Reference` in the predictor list and click **Run**.
    The Results tab opens with the report.
 4. **Read the report.** Fit statistics (R², RMSE and others), the Effect

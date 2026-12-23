@@ -92,6 +92,9 @@ reads:
 - **Spreadsheet workbooks:** `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`.
   A workbook opens as one project named after the file, with one table per
   chosen sheet (or one table of the sheets stacked).
+- **Statistics files** from other packages, read as they are (no Open
+  Data dialog): see [Parquet, Stata and SAS transport
+  files](#parquet-stata-and-sas-transport-files) below.
 
 Text files and workbooks first show the [Open Data dialog](open-data.md):
 a preview of the cells where you say which row holds the column names,
@@ -110,7 +113,8 @@ note lists the names that were changed.
 - **Scripts** (`.rhai`) open in the Script window.
 
 File ▸ Open recent lists the last ten files you opened or saved, newest
-first; the start page shown when nothing is open lists them too, with when
+first (two files with the same name are shown with their folders, as in
+`data.csv — trial 2`); the start page shown when nothing is open lists them too, with when
 each was last used and what it holds. A file that can no longer be opened is
 dropped from the list.
 
@@ -143,6 +147,72 @@ closes by itself, so it does not linger beside your data.
   [Table operations](table-operations.md)); the new table joins its
   source's project unless you choose otherwise (see
   [Tables made from other tables](#tables-made-from-other-tables)).
+
+## Parquet, Stata and SAS transport files
+
+File ▸ Open… (and the start page's **Parquet, Stata, SAS** chip under
+Import) opens data files written by other statistics software. Each keeps the
+column types stored in the file, so it opens straight away as a new table,
+without the Open Data dialog. The application reads these formats but does
+not write them; export as CSV, JSON or `.xlsx` instead. The status line
+lists what was converted.
+
+**Apache Parquet** (`.parquet`, `.parq`). Pages compressed with Snappy,
+Zstandard or gzip, or not compressed, are read (files using another codec,
+such as LZ4 or Brotli, are refused with a message naming it).
+
+| Parquet column | Opens as |
+|---|---|
+| integers (signed or unsigned), floats, decimals | numbers (decimals scaled) |
+| booleans | numbers 0 and 1, nominal |
+| dates | dates |
+| timestamps (milliseconds, microseconds, nanoseconds; legacy INT96) | dates and times, in UTC |
+| times | times of day |
+| strings, enums, JSON, UUIDs | text |
+| fields of a struct | one column each, named `struct.field` |
+| lists and maps | left out, with a note |
+
+Nulls are missing values. A dictionary-encoded (categorical) column opens as
+text. The `__index_level_0__` column pandas adds for a row index is left out.
+
+**Stata** (`.dta`, formats 113 to 119: files saved by Stata 8 and later, in
+either byte order). Byte, int, long, float and double variables become
+numbers; `str` and `strL` variables become text (UTF-8 from format 118 on,
+Windows-1252 before). Stata's missing value `.` and the extended missing
+values `.a` to `.z` are all missing (the note counts the extended ones).
+Variables displayed with a date format become dates: `%td` (days), `%tc`
+and `%tC` (milliseconds; dates and times), and `%tw`, `%tm`, `%tq`, `%th`
+and `%ty` (the first day of the week, month, quarter, half-year or year);
+Stata counts from 1 January 1960.
+
+A variable with **value labels** keeps its numeric codes in the cells and
+the labels as the column's value labels, and is set nominal: tables,
+analyses, plots and keys name each level by its label (`Control`,
+`Low dose`), while formulas and the data grid see the codes. Right-click the
+column ▸ Value labels to see or change them, and Export ▸ with value labels
+to write the labels instead of the codes.
+
+**SAS transport** (`.xpt`, the XPORT format, version 5 and the version 8
+extension with long names and labels). Numeric variables (IBM floating point,
+2 to 8 bytes) become numbers and character variables text; `.`, `._` and
+`.A` to `.Z` are missing. Numeric variables displayed with a SAS date format
+(`DATE`, `MMDDYY`, `YYMMDD`, `E8601DA` and similar) become dates, with a
+date-time format (`DATETIME`, `E8601DT`) dates and times, and with a time
+format (`TIME`, `HHMM`) times of day. A transport library holding several
+data sets opens as one project with a table for each, named
+`file – data set`.
+
+Variable labels (Stata and SAS) are not kept: columns are named by their
+variable names, and the note says how many labels there were.
+
+In scripts, `open_table(path)` opens any of these files (the first data set
+of a transport library); `open_table("trial.xpt", "AE")` or
+`open_table("trial.xpt", #{ member: "AE" })` picks a data set by name, and
+`open_workbook(path)` returns every data set. See
+[Scripting and recording](../reference/scripting.md).
+
+Example files to try: `examples/data/clinic_study.dta`,
+`examples/data/clinic_study.parquet` and `examples/data/clinic_study.xpt`.
 
 ## Exporting data
 
@@ -189,6 +259,10 @@ Older files still open.
 A report that cannot be restored (for example one naming a column the
 table no longer has, in a file edited by hand) is left out, and a note at
 the bottom of the window says which; the table and its other reports open.
+Saving checks the same way: a report or dashboard tile that names a column
+its table does not have cannot be written, so it is left out of the file
+and the note at the bottom of the window (on iPhone, a message) names it.
+Folders and report windows still open the right reports.
 Formula columns whose formulas cannot be computed (one that refers to
 itself through other formula columns, or one that does not compile) keep
 their saved values, also with a note.
@@ -224,14 +298,18 @@ styles, and for each table only the columns they read (names, kinds and
 measurement levels) and the formula columns they use, with no data, row
 states or window layout. Tables made from other tables are left out (the
 status line says so). File ▸ **New project from template…** asks for a
-template, then for each of its tables an open table or a **Data file…**
+template (opening a `.acrafttemplate` file from the Finder or Explorer, or
+dropping it on the window, does the same with that template), then for each of its tables an open table or a **Data file…**
 (a one-table template starts on the table shown when it fits), with the same
 column lists as Duplicate for names that differ. For a one-table template,
 **Each data file in a folder** makes one project with a table per file: the
 choices made on the first file apply to all, and a file they do not fit is
 matched by name or left out with a note. The template's formula columns are
 computed again on the new data, renamed columns are followed in formulas,
-reports and dashboard filters, and the new project starts unsaved.
+reports and dashboard filters, and the new project starts unsaved. With
+several tables, a dashboard filter or column picker follows a column only
+when every table that has it gives it the same name; otherwise it keeps the
+template's name and a note says so.
 
 Scripts and notebooks are copied as they are; ones that name columns by
 their old names need editing. The sample project **Tensile tests
@@ -298,10 +376,10 @@ outline) or a **single report** — a graph canvas, a model with its Response
 Explorer, a 3-D surface — can each be shown in a window of its own, for
 example to keep the grid on one screen and the reports on another.
 
-- **New window**, beside the Data / Results / Side by side tabs, moves the
+- **Open in window**, beside the Data / Results / Side by side tabs, moves the
   data grid into its own window when Data is shown, and the results when
   Results or Side by side is shown.
-- **Open in new window**, in a report's ⋯ Options menu and in the menu you
+- **Open in window**, in a report's ⋯ Options menu and in the menu you
   get by right-clicking the report's title, moves that one report.
 
 Each window is titled with the dataset and what it shows, such as
@@ -337,7 +415,8 @@ main window shows; the sidebar then names it ("From the window you used
 last") and the status bar puts its name before the row counts. Clicking in
 the main window's grid or results (or choosing a dataset in the list or the
 tabs) makes the main window's dataset the target again, and so does editing
-a cell there; using the menu bar does not. Dialogs always open in the main window, which comes to the front.
+a cell there; using the menu bar does not. Dialogs open in windows of their own (see
+[Moving and resizing](../getting-started/dialogs.md#moving-and-resizing)).
 
 **Shortcuts** work in every window and act on that window's dataset: undo
 and redo, copy, cut and paste, Find, Select all, Save, and ⌘W / Ctrl+W, which

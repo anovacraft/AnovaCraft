@@ -1,4 +1,4 @@
-//! Quality ▸ Principal-components control chart and Monitoring alert and
+//! Quality ▸ Control charts ▸ Principal-components control chart and Monitoring alert and
 //! action limits: the dialogs say what is missing, run, reopen filled from
 //! their report and update it in place.
 

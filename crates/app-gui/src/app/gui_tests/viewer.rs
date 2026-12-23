@@ -121,12 +121,38 @@ fn publish_without_the_viewer_explains_how_to_build_it() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing written");
     let painted = gui.painted_text().join("\n");
     assert!(painted.contains("nothing has been published yet"), "{painted}");
-    assert!(painted.contains("build-web-viewer.sh"), "the command");
-    // This checkout has the script, so the build can run from here.
+    // This checkout has the script, so the build can run from here; the
+    // Terminal command waits behind a disclosure.
     assert!(gui.shows("Build it now"));
+    assert!(!gui.painted_text().join("\n").contains("build-web-viewer.sh"), "command folded away");
+    gui.click("Build it in Terminal instead");
+    assert!(gui.painted_text().join("\n").contains("build-web-viewer.sh"), "the command");
     gui.shot("publish-build-viewer");
     gui.click("Close");
     assert!(!gui.shows("Build it now"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A copy of the app with neither the viewer nor its source (a custom
+/// build) says so plainly: no developer command, no Build it now.
+#[test]
+fn publish_without_viewer_or_source_says_so_plainly() {
+    let mut gui = Gui::start();
+    gui.harness.set_size(egui::vec2(1500.0, 1400.0));
+    gui.perform(Action::OpenProjectSample(0));
+    crate::app::dashboards::test_bundle::set(None);
+    let dir = temp_dir("publish-no-viewer-no-source");
+    file_io::test_save_answer::set(Some(dir.clone()));
+    gui.click("Publish as web app…");
+    gui.app_mut().viewer_build.as_mut().expect("the window opened").repository = None;
+    gui.run();
+    let painted = gui.painted_text().join("\n");
+    assert!(painted.contains("built without the web viewer"), "{painted}");
+    assert!(!painted.contains("build-web-viewer.sh"), "no developer command");
+    assert!(!gui.shows("Build it now"));
+    assert!(!gui.shows("Build it in Terminal instead"));
+    gui.click("Close");
+    assert!(gui.app().viewer_build.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

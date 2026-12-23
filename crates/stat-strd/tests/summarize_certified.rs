@@ -4,6 +4,7 @@
 //! documented NumAcc3/NumAcc4 representation floors; split into groups, each
 //! group must equal the statistics of its rows computed directly.
 
+use stat_core::accuracy::{allowed_for_lre, record_value};
 use stat_core::descriptive::{QuantileMethod, moments};
 use stat_data::table_ops::{Statistic, SummarizeOptions, summarize};
 use stat_data::{Column, DataTable};
@@ -41,6 +42,10 @@ fn summarize_matches_nist_certified_values() {
         let s = summarize(&t, &rows, &options(vec![]), "s").unwrap().table;
         assert_eq!(value(&s, "y N", 0), n as f64);
         let (need_mean, need_sd) = required(d.name);
+        let quantity = format!("NIST {} mean (summarize)", d.name);
+        record_value(file!(), &quantity, value(&s, "y mean", 0), d.mean, allowed_for_lre(d.mean, need_mean));
+        let quantity = format!("NIST {} sd (summarize)", d.name);
+        record_value(file!(), &quantity, value(&s, "y SD", 0), d.std_dev, allowed_for_lre(d.std_dev, need_sd));
         let lre_mean = log_relative_error(value(&s, "y mean", 0), d.mean);
         let lre_sd = log_relative_error(value(&s, "y SD", 0), d.std_dev);
         println!("{:<9} mean LRE {lre_mean:.1}  sd LRE {lre_sd:.1}", d.name);

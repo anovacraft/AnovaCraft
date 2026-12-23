@@ -92,6 +92,10 @@ pub fn words(text: &str, options: &TokenOptions) -> Vec<Word> {
     let mut out = Vec::new();
     let mut clause = 0;
     let mut pending_break = false;
+    // The extra stop words, normalised once as the text is: trimmed, lower
+    // case, curly apostrophes made straight ("don’t" matches "don't").
+    let extra: std::collections::HashSet<String> =
+        options.extra_stop_words.iter().map(|w| w.trim().replace('\u{2019}', "'").to_lowercase()).collect();
     for segment in text.split_word_bounds() {
         if !segment.chars().any(char::is_alphanumeric) {
             if breaks_clause(segment) {
@@ -107,7 +111,7 @@ pub fn words(text: &str, options: &TokenOptions) -> Vec<Word> {
         let folded = if options.case_fold { surface.to_lowercase() } else { surface.clone() };
         let lower = if options.case_fold { folded.clone() } else { folded.to_lowercase() };
         let stop = options.remove_stop_words && is_stop_word(&lower)
-            || options.extra_stop_words.iter().any(|w| w.trim().to_lowercase() == lower);
+            || extra.contains(&lower);
         let is_term = !stop
             && folded.chars().count() >= options.min_length.max(1)
             && (options.keep_numbers || !is_number(&folded));
@@ -168,6 +172,10 @@ mod tests {
         assert_eq!(terms("The x 2024", &keep), ["the", "x", "2024"]);
         let no_fold = TokenOptions { case_fold: false, ..TokenOptions::default() };
         assert_eq!(terms("The Grinder", &no_fold), ["Grinder"]);
+        // A curly apostrophe in the list matches the text either way.
+        let curly = TokenOptions { extra_stop_words: vec![" Don\u{2019}t ".into()], ..TokenOptions::default() };
+        assert_eq!(terms("don't stop", &curly), ["stop"]);
+        assert_eq!(terms("don\u{2019}t stop", &curly), ["stop"]);
     }
 
     #[test]

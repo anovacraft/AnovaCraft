@@ -30,8 +30,15 @@ use crate::common::{check_level, increasing_root, invalid};
 use stat_core::{NoncentralChiSquared, NoncentralF, Result};
 
 /// Noncentrality interval: `λ` with `cdf(observed; λ) = 1 − α/2` and `α/2`.
-/// `cdf` decreases in `λ`.
-fn invert(level: f64, mut cdf: impl FnMut(f64) -> Result<f64>, routine: &'static str) -> Result<(f64, f64)> {
+/// `cdf` decreases in `λ`; the root search starts on `[0, max(scale, 1)]`,
+/// `scale` being the noncentrality the observed statistic suggests, so huge
+/// statistics need not be reached by doubling from 1.
+fn invert(
+    level: f64,
+    scale: f64,
+    mut cdf: impl FnMut(f64) -> Result<f64>,
+    routine: &'static str,
+) -> Result<(f64, f64)> {
     check_level(level)?;
     let alpha = 1.0 - level;
     let at_zero = cdf(0.0)?;
@@ -39,7 +46,7 @@ fn invert(level: f64, mut cdf: impl FnMut(f64) -> Result<f64>, routine: &'static
         if at_zero <= target {
             return Ok(0.0);
         }
-        increasing_root(|lambda| Ok(target - cdf(lambda)?), 0.0, 1.0, routine)
+        increasing_root(|lambda| Ok(target - cdf(lambda)?), 0.0, scale.clamp(1.0, 1e300), routine)
     };
     Ok((bound(1.0 - alpha / 2.0)?, bound(alpha / 2.0)?))
 }
@@ -53,7 +60,7 @@ pub fn f_noncentrality_interval(f: f64, df1: f64, df2: f64, level: f64) -> Resul
         return Err(invalid(format!("the F statistic must be non-negative and finite (got {f})")));
     }
     NoncentralF::new(df1, df2, 0.0)?;
-    invert(level, |lambda| NoncentralF::new(df1, df2, lambda)?.cdf(f), "noncentral F interval")
+    invert(level, df1 * f, |lambda| NoncentralF::new(df1, df2, lambda)?.cdf(f), "noncentral F interval")
 }
 
 /// Interval for the noncentrality of a χ² statistic `x` on `df` df.
@@ -65,7 +72,7 @@ pub fn chi_square_noncentrality_interval(x: f64, df: f64, level: f64) -> Result<
         return Err(invalid(format!("the χ² statistic must be non-negative and finite (got {x})")));
     }
     NoncentralChiSquared::new(df, 0.0)?;
-    invert(level, |lambda| NoncentralChiSquared::new(df, lambda)?.cdf(x), "noncentral chi-square interval")
+    invert(level, x, |lambda| NoncentralChiSquared::new(df, lambda)?.cdf(x), "noncentral chi-square interval")
 }
 
 /// Effect sizes of one ANOVA effect.
@@ -230,5 +237,19 @@ mod tests {
         let b = association_effect_size(12.0, 4.0, 100.0, 3, 3, 0.95).unwrap();
         close(b.cramers_v, (0.12_f64 / 2.0).sqrt(), 1e-14);
         assert!(association_effect_size(1.0, 1.0, 10.0, 1, 3, 0.95).is_err());
+    }
+
+    /// Two groups whose values differ only by rounding (`0.1 + 0.2` against
+    /// `0.3`) give an F near 10³²; the interval search used to hang there.
+    #[test]
+    fn near_perfect_separation_finishes() {
+        let a = [0.3, 0.1 + 0.2, 0.3];
+        let mean_a = a.iter().sum::<f64>() / 3.0;
+        let ss_error: f64 = a.iter().map(|v| (v - mean_a).powi(2)).sum();
+        assert!(ss_error > 0.0 && ss_error < 1e-30);
+        let ss_effect = 6.0 * (0.5 - (mean_a + 0.5) / 2.0).powi(2);
+        let e = anova_effect_size(ss_effect, 1.0, ss_error, 4.0, ss_effect + ss_error, 6.0, 0.95).unwrap();
+        assert!(e.f_statistic > 1e30);
+        assert!(e.partial_eta_interval.0 > 0.999 && e.partial_eta_interval.1 <= 1.0, "{e:?}");
     }
 }

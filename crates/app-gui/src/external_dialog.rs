@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use app_model::external::{
     DatabaseConnection, DatabaseKind, ExternalSource, Secrets, TlsMode, WebFormat, WebHeader, WebRead, WebRequest,
-    fill_url_secrets, is_secret_header, list_tables, strip_url_secrets, url_secret_parameters,
+    is_secret_header, list_tables, strip_url_secrets, url_secret_parameters,
 };
 use eframe::egui;
 use stat_data::DataTable;
@@ -53,6 +53,11 @@ struct Job {
     /// Listing tables, or reading the table.
     importing: bool,
     rx: Receiver<Result<JobResult, String>>,
+    /// What the job reads: the source, its secrets and the table's name,
+    /// as they were when it started (the fields stay editable meanwhile).
+    read: Option<(ExternalSource, Secrets, String)>,
+    /// The connection a table listing is for.
+    listing: Option<DatabaseConnection>,
 }
 
 pub struct ExternalDialog {
@@ -114,8 +119,16 @@ impl ExternalDialog {
                     h.value =
                         secrets.headers.iter().find(|(n, _)| n == &h.name).map(|(_, v)| v.clone()).unwrap_or_default();
                 }
-                web.url = fill_url_secrets(&web.url, &secrets.query);
-                d.query_secrets = url_secret_parameters(&web.url).into_iter().filter(|(_, v)| v.is_empty()).collect();
+                // Every secret address key gets a field, filled with the
+                // session's value, so a rejected or expired key can be retyped.
+                d.query_secrets = url_secret_parameters(&web.url)
+                    .into_iter()
+                    .filter(|(_, v)| v.is_empty())
+                    .map(|(name, _)| {
+                        let cached = secrets.query.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+                        (name, cached.unwrap_or_default())
+                    })
+                    .collect();
                 d.web = web;
             }
         }
@@ -158,6 +171,7 @@ impl ExternalDialog {
 
     fn start_import(&mut self, ctx: &egui::Context) {
         let (source, secrets, name) = (self.source(), self.secrets(), self.table_name());
+        let read = Some((source.clone(), secrets.clone(), name.clone()));
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         // A refresh reads the table as it was chosen; a new import of a web
@@ -175,19 +189,20 @@ impl ExternalDialog {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        self.job = Some(Job { importing: true, rx });
+        self.job = Some(Job { importing: true, rx, read, listing: None });
         self.error = None;
     }
 
     fn start_listing(&mut self, ctx: &egui::Context) {
         let (connection, password) = (self.connection.clone(), self.password.clone());
+        let listing = Some(connection.clone());
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         spawn(move || {
             let _ = tx.send(list_tables(&connection, &password).map(JobResult::Tables));
             ctx.request_repaint();
         });
-        self.job = Some(Job { importing: false, rx });
+        self.job = Some(Job { importing: false, rx, read: None, listing });
         self.error = None;
     }
 
@@ -204,8 +219,11 @@ impl ExternalDialog {
                     self.error = Some("the connection stopped unexpectedly".to_owned());
                 }
                 Ok(result) => {
-                    self.job = None;
+                    let Some(Job { read, listing, .. }) = self.job.take() else { unreachable!("a job was running") };
+                    let (source, secrets, name) = read.unwrap_or_else(|| (self.source(), self.secrets(), self.table_name()));
                     match result {
+                        // A listing for a connection changed meanwhile is dropped.
+                        Ok(JobResult::Tables(_)) if listing.as_ref() != Some(&self.connection) => {}
                         Ok(JobResult::Tables(tables)) => {
                             if tables.is_empty() {
                                 self.error = Some("the database has no tables".to_owned());
@@ -216,18 +234,13 @@ impl ExternalDialog {
                             return ExternalOutcome::Read {
                                 table,
                                 notes,
-                                source: Box::new(self.source()),
-                                secrets: self.secrets(),
+                                source: Box::new(source),
+                                secrets,
                                 refresh: self.refresh.as_ref().map(|(id, _)| *id),
                             };
                         }
                         Ok(JobResult::Cells(read)) => {
-                            return ExternalOutcome::Cells {
-                                read,
-                                source: Box::new(self.source()),
-                                secrets: self.secrets(),
-                                name: self.table_name(),
-                            };
+                            return ExternalOutcome::Cells { read, source: Box::new(source), secrets, name };
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -255,7 +268,20 @@ impl ExternalDialog {
                     ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(hint).desired_width(kit::em(ui) * 14.0))
                         .labelled_by(label.id);
                 });
-                kit::note(ui, "Passwords, secret header values and keys in the address (api_key=, token=…) are kept only while AnovaCraft is open; projects never store them.");
+                // What is kept from projects, in the terms of this source.
+                let secrets = match self.kind {
+                    ExternalKind::Database if self.connection.takes_password() => {
+                        Some("The password is kept only while AnovaCraft is open; projects never store it.")
+                    }
+                    ExternalKind::Database => None,
+                    ExternalKind::Web => Some(
+                        "Secret header values and keys in the address (api_key=, token=…) are kept only while \
+                         AnovaCraft is open; projects never store them.",
+                    ),
+                };
+                if let Some(secrets) = secrets {
+                    kit::note(ui, secrets);
+                }
             }
             if busy {
                 ui.horizontal(|ui| {
@@ -366,7 +392,7 @@ impl ExternalDialog {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.connection.path).desired_width(width))
                             .labelled_by(label.id);
-                        if ui.button("Browse…").clicked() {
+                        if ui.button("Browse…").clicked() || crate::file_io::answer_waiting("Open SQLite database") {
                             if let Some(path) = crate::file_io::pick_open_file(
                                 "Open SQLite database",
                                 "SQLite database",
@@ -428,10 +454,14 @@ impl ExternalDialog {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let can_list = self.job.is_none() && self.connection.kind.available();
+            // A file (SQLite) or data source name (ODBC) is needed to connect.
+            let needs_path = matches!(self.connection.kind, DatabaseKind::Sqlite | DatabaseKind::Odbc);
+            let chosen = !needs_path || !self.connection.path.trim().is_empty();
+            let can_list = self.job.is_none() && self.connection.kind.available() && chosen;
             if ui
                 .add_enabled(can_list, egui::Button::new("List tables"))
                 .on_hover_text("Connect and show the tables and views")
+                .on_disabled_hover_text(if chosen { "Connecting…" } else { "Choose the database first" })
                 .clicked()
             {
                 self.start_listing(ui.ctx());
@@ -482,7 +512,7 @@ impl ExternalDialog {
                 let label = ui.label("Table on the page:");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.web.html_table)
-                        .hint_text("found automatically")
+                        .hint_text("automatic, or 2, or an id")
                         .desired_width(kit::em(ui) * 12.0),
                 )
                 .labelled_by(label.id)
@@ -497,7 +527,7 @@ impl ExternalDialog {
                 let label = ui.label("Rows at (JSON):");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.web.json_path)
-                        .hint_text("found automatically")
+                        .hint_text("automatic, or e.g. data.items")
                         .desired_width(kit::em(ui) * 12.0),
                 )
                 .labelled_by(label.id)
@@ -519,7 +549,7 @@ impl ExternalDialog {
                         .password(h.secret)
                         .desired_width(kit::em(ui) * 12.0),
                 );
-                ui.checkbox(&mut h.secret, "Secret").on_hover_text("A credential: never saved in projects");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut h.secret, "Secret")).on_hover_text("A credential: never saved in projects");
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }

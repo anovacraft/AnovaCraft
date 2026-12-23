@@ -2,6 +2,7 @@
 //! statistics datasets (certified mean, standard deviation and lag-1
 //! autocorrelation). Run with `--nocapture` for the accuracy table.
 
+use stat_core::accuracy::{allowed_for_lre, record_value};
 use stat_core::descriptive::{lag1_autocorrelation, moments};
 use stat_strd::{MAX_LRE, log_relative_error, univariate_datasets};
 
@@ -16,6 +17,15 @@ fn descriptive_statistics_match_nist_certified_values() {
         let lre_r1 = log_relative_error(lag1_autocorrelation(&d.values).unwrap(), d.autocorrelation);
         println!("{:<9} {lre_mean:>9.1} {lre_sd:>9.1} {lre_r1:>9.1}", d.name);
         let (need_mean, need_sd) = required(d.name);
+        let r1 = lag1_autocorrelation(&d.values).unwrap_or(f64::NAN);
+        for (what, got, want, need) in [
+            ("mean", m.mean, d.mean, need_mean),
+            ("sd", m.std_dev.unwrap_or(f64::NAN), d.std_dev, need_sd),
+            ("lag-1 autocorrelation", r1, d.autocorrelation, need_sd),
+        ] {
+            let quantity = format!("NIST {} {what}", d.name);
+            record_value(file!(), &quantity, got, want, allowed_for_lre(want, need));
+        }
         for (what, got, need) in [("mean", lre_mean, need_mean), ("sd", lre_sd, need_sd), ("r1", lre_r1, need_sd)] {
             if got < need {
                 failures.push(format!("{} {what}: LRE {got:.1} < {need}", d.name));

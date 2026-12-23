@@ -1,5 +1,5 @@
-//! Help ▸ Quick guide and Help ▸ Reference manual open the PDFs built into
-//! the app (the viewer launch is recorded instead of run in tests).
+//! Help ▸ Quick guide, Help ▸ Reference manual and Help ▸ Validation study
+//! open the PDFs built into the app (the viewer launch is recorded instead of run in tests).
 
 use super::super::manuals::{self, Manual, LAUNCHED};
 use super::*;
@@ -15,7 +15,7 @@ fn assert_opened(gui: &Gui, manual: Manual) {
     assert!(message.contains(manual.title()), "{message}");
 }
 
-/// Both Help menu items write their PDF and open it; so do the start page's
+/// The Help menu items write their PDF and open it; so do the start page's
 /// buttons.
 #[test]
 fn help_opens_the_built_in_manuals() {
@@ -24,6 +24,8 @@ fn help_opens_the_built_in_manuals() {
     assert_opened(&gui, Manual::QuickGuide);
     gui.menu(&["Help", "Reference manual"]);
     assert_opened(&gui, Manual::Reference);
+    gui.menu(&["Help", "Validation study"]);
+    assert_opened(&gui, Manual::ValidationStudy);
 
     let mut gui = Gui::start();
     gui.click("Quick guide");

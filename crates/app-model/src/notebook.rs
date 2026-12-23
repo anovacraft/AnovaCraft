@@ -142,8 +142,16 @@ impl Notebook {
                     let code = cell.source.trim_end();
                     if !code.is_empty() {
                         // A last line without `;` is the cell's value; end it so the next cell parses.
-                        let ends = code.ends_with(';') || code.ends_with('}');
-                        parts.push(if ends { code.to_owned() } else { format!("{code};") });
+                        // After a comment or a closing brace (a block, or a map's) the `;` goes on a
+                        // line of its own: an empty statement after a block is harmless.
+                        let last = code.lines().last().unwrap_or("");
+                        parts.push(if code.ends_with(';') {
+                            code.to_owned()
+                        } else if code.ends_with('}') || last.contains("//") {
+                            format!("{code}\n;")
+                        } else {
+                            format!("{code};")
+                        });
                     }
                 }
             }
@@ -366,5 +374,17 @@ mod tests {
         );
         n.clear_outputs();
         assert!(n.cells.iter().all(|c| c.outputs.is_empty() && c.run.is_none()));
+    }
+
+    /// Cells ending in a comment, a map, a block or a function still parse
+    /// one after another.
+    #[test]
+    fn exported_scripts_parse() {
+        let mut n = Notebook::new("Parse");
+        for code in ["let a = 1;\na // a", "let m = #{a: 1}", "if a > 0 { a } else { 0 }", "fn f(x) { x + 1 }", "f(m.a)"] {
+            n.cells.push(NotebookCell::new(CellKind::Code, code));
+        }
+        let script = n.to_script();
+        assert!(rhai::Engine::new().compile(&script).is_ok(), "{script}");
     }
 }

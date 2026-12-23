@@ -66,13 +66,13 @@ pub fn menu_items(ui: &mut egui::Ui, key: Option<&str>, request: &mut Option<Sty
     }
     let copied = copied(ui.ctx());
     ui.add_enabled_ui(copied.is_some(), |ui| {
-        ui.menu_button("Paste plot style", |ui| {
+        crate::menus::submenu(ui, "Paste plot style", |ui| {
             let Some(copied) = &copied else { return };
             ui.label(egui::RichText::new(format!("From: {}", copied.from)).weak());
             let mut parts = parts(ui.ctx());
             let before = parts;
             for ((label, hover), flag) in StyleParts::LABELS.iter().zip(parts.flags_mut()) {
-                ui.checkbox(flag, *label).on_hover_text(*hover);
+                crate::dialog_kit::tick(ui, flag, *label).on_hover_text(*hover);
             }
             if parts != before {
                 ui.ctx().data_mut(|d| d.insert_temp(parts_id(), parts));

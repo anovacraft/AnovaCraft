@@ -18,7 +18,7 @@
 //! `[0, 3·spread]`). The start is the spectral layout: eigenvectors of the
 //! largest non-trivial eigenvalues of `D^{-1/2} W D^{-1/2}` (the smallest of
 //! the normalized graph Laplacian), scaled to a maximum absolute coordinate
-//! of 10 with N(0, 10⁻⁴²) noise, then rescaled to `[0, 10]` per axis; or
+//! of 10 with normal noise of SD 10⁻⁴, then rescaled to `[0, 10]` per axis; or
 //! seeded uniform noise on `[−10, 10]`. The cross-entropy between the two
 //! fuzzy sets is minimized by stochastic gradient descent: edge `(i, j)` is
 //! sampled every `max W / wᵢⱼ` epochs (edges below `max W / epochs` are

@@ -161,3 +161,47 @@ fn level_columns_exclusion_and_json() {
     assert_eq!(single.locations.len(), 1);
     assert_eq!(single.title(), "Monitoring Limits: Air colonies (CFU)");
 }
+
+/// Fix-plan D29: positives with mean + k SD levels use the pooled
+/// proportion (584); samples taken are checked whatever the method (585);
+/// a location in two limit groups is refused (586).
+#[test]
+fn positives_pooled_checked_and_one_group_per_location() {
+    // 1 of 10 and 0 of 990: pooled p̄ = 1/1000, not the mean proportion 0.05.
+    let table = |taken: Vec<f64>, group: Vec<&str>| {
+        DataTable::new(
+            "p",
+            vec![
+                stat_data::Column::numeric("Positive", vec![1.0, 0.0]),
+                stat_data::Column::numeric("Taken", taken),
+                stat_data::Column::text("Location", vec!["L1".into(), "L1".into()]),
+                stat_data::Column::text("Grade", group.into_iter().map(str::to_owned).collect()),
+            ],
+        )
+        .unwrap()
+    };
+    let request = MonitoringRequest {
+        kind: ReadingKind::Positives,
+        trials: SubgroupSize::Column(1),
+        limits_by: LimitsBy::All,
+        method: LevelMethod::Sigma { alert: 2.0, action: 3.0 },
+        ..MonitoringRequest::new(0, Some(2))
+    };
+    let t = table(vec![10.0, 990.0], vec!["A", "A"]);
+    let rows = RowStateManager::new(2);
+    let a = MonitoringAnalysis::run(&t, &rows, &request).unwrap();
+    let g = &a.groups[0];
+    assert!((g.mean - 0.001).abs() < 1e-15, "{}", g.mean);
+    let p = 0.001_f64;
+    let want = p + 2.0 * (p * (1.0 - p) / a.typical_trials).sqrt();
+    assert!((g.alert - want).abs() < 1e-12, "{} vs {want}", g.alert);
+    // Zero samples taken, or more positives than samples: refused.
+    for taken in [vec![0.0, 990.0], vec![0.5, 990.0]] {
+        let e = MonitoringAnalysis::run(&table(taken, vec!["A", "A"]), &rows, &request).unwrap_err().to_string();
+        assert!(e.contains("row 1"), "{e}");
+    }
+    // One location, two grades.
+    let split = MonitoringRequest { limits_by: LimitsBy::Column(3), ..request };
+    let e = MonitoringAnalysis::run(&table(vec![10.0, 990.0], vec!["A", "B"]), &rows, &split).unwrap_err().to_string();
+    assert!(e.contains("two limit groups"), "{e}");
+}

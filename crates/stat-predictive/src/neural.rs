@@ -533,7 +533,7 @@ fn lbfgs(f: &Objective<'_>, x0: Vec<f64>, max_iter: usize) -> Run {
     let mut iterations = 0;
     let mut converged = false;
     while iterations < max_iter {
-        if !fx.is_finite() {
+        if !fx.is_finite() || crate::cancelled() {
             break;
         }
         let gmax = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -637,6 +637,9 @@ fn adam(
     let mut iterations = 0;
     let mut converged = false;
     while iterations < options.max_iter {
+        if crate::cancelled() {
+            break;
+        }
         rng.shuffle(&mut order);
         let mut total = 0.0;
         for chunk in order.chunks(batch) {
@@ -771,14 +774,26 @@ impl Network {
     /// one probability per class.
     #[must_use]
     pub fn predict(&self, x: &[f64]) -> Vec<f64> {
+        self.predict_rows(std::iter::once(x)).pop().unwrap_or_default()
+    }
+
+    /// [`Network::predict`] for each row, flattening the weights and
+    /// setting up the work space once rather than per row.
+    #[must_use]
+    pub fn predict_rows<'r>(&self, rows: impl IntoIterator<Item = &'r [f64]>) -> Vec<Vec<f64>> {
+        let params = self.params();
         let mut ws = Workspace::new(&self.arch.shape);
-        self.arch.forward(&self.params(), x, &mut ws);
-        let out = &ws.acts[self.arch.shape.layers()];
-        match self.arch.output {
-            Output::Linear => vec![out[0]],
-            Output::Logistic => vec![1.0 - out[0], out[0]],
-            Output::Softmax(_) => out.clone(),
-        }
+        rows.into_iter()
+            .map(|x| {
+                self.arch.forward(&params, x, &mut ws);
+                let out = &ws.acts[self.arch.shape.layers()];
+                match self.arch.output {
+                    Output::Linear => vec![out[0]],
+                    Output::Logistic => vec![1.0 - out[0], out[0]],
+                    Output::Softmax(_) => out.clone(),
+                }
+            })
+            .collect()
     }
 
     /// The objective `E` (mean loss over every row of `task` plus the
@@ -858,9 +873,10 @@ pub fn fit_network(x: &[&[f64]], task: &NetworkTask, options: &NetworkOptions) -
     let n = task.len();
     let solver = options.solver.unwrap_or(if n <= LBFGS_ROWS { Solver::Lbfgs } else { Solver::Adam });
     let rows: Vec<usize> = (0..n).collect();
+    let interrupt = stat_core::interrupt::current();
     let runs: Vec<Run> = (0..options.starts)
         .into_par_iter()
-        .map(|s| {
+        .map(|s| crate::within(&interrupt, || {
             let mut rng = Rng::new(options.seed ^ (s as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
             let start = arch.initial(&mut rng);
             match solver {
@@ -870,8 +886,9 @@ pub fn fit_network(x: &[&[f64]], task: &NetworkTask, options: &NetworkOptions) -
                 }
                 Solver::Adam => adam(&arch, x, task, options.penalty, options, start, &mut rng),
             }
-        })
+        }))
         .collect();
+    stat_core::interrupt::check()?;
     let start_objectives: Vec<f64> = runs.iter().map(|r| r.objective).collect();
     let best_start = (0..runs.len())
         .min_by(|&a, &b| {

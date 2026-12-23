@@ -35,7 +35,8 @@ easily be due to chance alone.
 
 **p-value.** How surprising the data would be if there were really no
 effect. Small p-values (by convention, below 0.05) suggest a real effect.
-The app marks them with ★. A p-value is not the size or importance of an
+The app marks them with stars: \* below 0.05, \*\* below 0.01 and
+\*\*\* below 0.001. A p-value is not the size or importance of an
 effect.
 
 **Confidence interval.** A range of plausible values for something

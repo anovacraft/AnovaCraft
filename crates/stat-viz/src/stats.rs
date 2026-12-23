@@ -128,8 +128,11 @@ pub fn swarm_offsets(values: &[f64], radii: &[f64]) -> Vec<f64> {
     let mut candidates: Vec<f64> = Vec::new();
     for &i in &order {
         let (y, r) = (values[i], radius(i));
-        // Markers further below than any contact distance can never touch.
-        while start < placed.len() && placed[start].0 < y - (r + max_r + GAP) {
+        // Markers further below than any contact distance can never touch
+        // this or any later marker (the cut-off uses the largest radius, so
+        // a small marker does not drop large ones a later large marker
+        // still reaches).
+        while start < placed.len() && placed[start].0 < y - (2.0 * max_r + GAP) {
             start += 1;
         }
         let window = &placed[start..];
@@ -525,6 +528,75 @@ pub struct SmoothingSpline {
 /// Most distinct x for which a smoother's confidence band is computed.
 pub const MAX_BAND_KNOTS: usize = 2000;
 
+/// Most knots a smoothing spline keeps from rank groups: past this many
+/// distinct x, neighbouring x are merged in groups of about equal count
+/// (observations merged into weighted means at their weighted mean x). The
+/// Reinsch system has entries of order λ/h², so the tiny gaps between
+/// thousands of continuous x make it too ill-conditioned to solve in floating
+/// point. Groups follow the data's ranks, so dense regions keep as many knots
+/// as sparse ones; a group also ends at a gap wider than 1/1,000 of the range
+/// (so a far-off x keeps its own knot), and never spans less than 1/10,000 of
+/// it (so knots stay apart). That leaves at most twice this many knots.
+pub const MAX_SPLINE_KNOTS: usize = 1000;
+
+/// Merge knots closer than 10⁻⁶ of the range, then, when more than
+/// [`MAX_SPLINE_KNOTS`] remain, merge them in rank groups (see there).
+/// Values are merged as weighted means at their weighted mean position, and
+/// weights add.
+fn thin_knots(t: Vec<f64>, v: Vec<f64>, w: Vec<f64>) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = t.len();
+    let range = t[n - 1] - t[0];
+    if n <= 2 || !(range.is_finite() && range > 0.0) {
+        return (t, v, w);
+    }
+    let (t, v, w) = merge_runs(&t, &v, &w, |_, start, x| x - start <= 1e-6 * range);
+    let n = t.len();
+    if n <= MAX_SPLINE_KNOTS {
+        return (t, v, w);
+    }
+    let per_group = n.div_ceil(MAX_SPLINE_KNOTS);
+    let (min_span, max_gap) = (range / 10_000.0, range / 1000.0);
+    let (first, last) = (t[0], t[n - 1]);
+    let (mut t2, v2, w2) = merge_runs(&t, &v, &w, |count, start, x| {
+        x - start <= max_gap && (count < per_group || x - start < min_span)
+    });
+    // Keep the data's ends exactly, so the curve spans the same range.
+    t2[0] = first;
+    let end = t2.len() - 1;
+    t2[end] = last;
+    (t2, v2, w2)
+}
+
+/// Merge consecutive sorted knots into runs while `join(count, start, x)`
+/// holds for a run of `count` knots starting at `start` and the next knot at
+/// `x`; each run becomes one knot at its weighted mean position with the
+/// weighted mean value and the summed weight.
+fn merge_runs(
+    t: &[f64],
+    v: &[f64],
+    w: &[f64],
+    join: impl Fn(usize, f64, f64) -> bool,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (mut t2, mut v2, mut w2): (Vec<f64>, Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut count, mut start, mut pos_sum) = (0, f64::NAN, 0.0);
+    for i in 0..t.len() {
+        if count > 0 && join(count, start, t[i]) {
+            let k = t2.len() - 1;
+            w2[k] += w[i];
+            v2[k] += (v[i] - v2[k]) * w[i] / w2[k];
+            pos_sum += t[i] * w[i];
+            t2[k] = pos_sum / w2[k];
+            count += 1;
+        } else {
+            t2.push(t[i]);
+            v2.push(v[i]);
+            w2.push(w[i]);
+            (count, start, pos_sum) = (1, t[i], t[i] * w[i]);
+        }
+    }
+    (t2, v2, w2)
+}
+
 /// A smoothed curve with its optional confidence band.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmoothFit {
@@ -687,6 +759,7 @@ impl SmoothingSpline {
                 }
             }
         }
+        let (t, v, w) = thin_knots(t, v, w);
         let n = t.len();
         let range = t[n - 1] - t[0];
         let standardized: Vec<f64> =
@@ -715,10 +788,11 @@ impl SmoothingSpline {
     /// `v` with weights `w`), so `Var(ĝᵢ) = σ² Σⱼ Sᵢⱼ² / wⱼ`; `σ̂² = RSS / (n −
     /// tr S)` with `tr S` the equivalent degrees of freedom (Green & Silverman
     /// §3.3), and the band is `ĝ ± t·SE` with `n − tr S` degrees of freedom.
-    /// Between knots the standard error is interpolated linearly. The band is
-    /// left out (`None`) with more than [`MAX_BAND_KNOTS`] distinct x (the
-    /// computation is quadratic in their number) or no residual degrees of
-    /// freedom.
+    /// Between knots the variance factor is interpolated linearly (the standard
+    /// error is its square root). The band is
+    /// left out (`None`) with no residual degrees of freedom. (Knots are at
+    /// most twice [`MAX_SPLINE_KNOTS`], which is [`MAX_BAND_KNOTS`], so the
+    /// computation, quadratic in their number, stays quick.)
     #[must_use]
     pub fn fit_with_band(
         x: &[f64],
@@ -922,6 +996,16 @@ mod tests {
         // Ties spread symmetrically: 0, −d, +d, −2d, +2d.
         let tied = swarm_offsets(&[5.0; 5], &[2.0; 5]);
         assert_eq!(tied, [0.0, -4.5, 4.5, -9.0, 9.0]);
+        // Mixed sizes: a small marker between two large ones does not let
+        // the second large one overlap the first.
+        let (v, r) = ([5.0, 20.0, 20.0], [10.0, 1.0, 10.0]);
+        let x = swarm_offsets(&v, &r);
+        for i in 0..3 {
+            for j in i + 1..3 {
+                let d = ((x[i] - x[j]).powi(2) + (v[i] - v[j]).powi(2)).sqrt();
+                assert!(d >= r[i] + r[j] - 1e-6, "{i} and {j} overlap: {d} {x:?}");
+            }
+        }
         // Non-finite values stay put.
         assert_eq!(swarm_offsets(&[f64::NAN, 1.0], &[3.0, f64::NAN]), [0.0, 0.0]);
         assert_eq!(jitter_offset(JitterKind::Swarm, 0.3, 4, 0), 0.0);

@@ -57,9 +57,13 @@ pub fn read_delimited(name: &str, text: &str, delimiter: Option<char>) -> Result
 /// As for [`read_delimited`].
 pub fn read_delimited_with_notes(name: &str, text: &str, delimiter: Option<char>) -> Result<(DataTable, Vec<String>)> {
     let delimiter = delimiter.unwrap_or_else(|| detect_delimiter(text));
-    let mut records = parse_records(text, delimiter)?.into_iter();
-    let header = records.next().ok_or_else(|| invalid("the file is empty"))?;
-    let body: Vec<Vec<String>> = records.filter(|r| !(r.len() == 1 && r[0].is_empty())).collect();
+    let (records, quoted) = parse_records_marking_quotes(text, delimiter)?;
+    let mut records = records.into_iter().zip(quoted);
+    let (header, _) = records.next().ok_or_else(|| invalid("the file is empty"))?;
+    // A blank line is skipped, but `""` (how a one-column table writes a
+    // missing value) is a record.
+    let body: Vec<Vec<String>> =
+        records.filter(|(r, quoted)| *quoted || !(r.len() == 1 && r[0].is_empty())).map(|(r, _)| r).collect();
     table_from_records_with_notes(name, header, body)
 }
 
@@ -127,14 +131,25 @@ pub fn table_from_records_with_notes(
 #[must_use]
 pub fn unique_names(raw: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(raw.len());
+    // The next suffix to try for each base name: suffixes below it are taken
+    // already (names are never released), so many equal headers cost one
+    // step each instead of a scan of every earlier suffix.
+    let mut next_suffix: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (j, name) in raw.into_iter().enumerate() {
         let base = if name.trim().is_empty() { format!("Column {}", j + 1) } else { name.trim().to_owned() };
         let mut candidate = base.clone();
-        let mut k = 2;
-        while out.contains(&candidate) {
-            candidate = format!("{base} ({k})");
-            k += 1;
+        if used.contains(&candidate) {
+            let k = next_suffix.entry(base.clone()).or_insert(2);
+            loop {
+                candidate = format!("{base} ({k})");
+                *k += 1;
+                if !used.contains(&candidate) {
+                    break;
+                }
+            }
         }
+        used.insert(candidate.clone());
         out.push(candidate);
     }
     out
@@ -234,9 +249,11 @@ pub fn detect_delimiter(text: &str) -> char {
 }
 
 /// Render `table` as delimited text with a header row, `\n` line endings, and
-/// a trailing newline.
+/// a trailing newline. In a one-column table an empty cell is written `""`,
+/// so that it reads back as a missing value rather than a blank line.
 #[must_use]
 pub fn write_delimited(table: &DataTable, delimiter: char) -> String {
+    let one_column = table.columns().len() == 1;
     let mut out = String::new();
     let header: Vec<String> = table.columns().iter().map(|c| quote(&c.name, delimiter)).collect();
     out.push_str(&header.join(&delimiter.to_string()));
@@ -257,7 +274,11 @@ pub fn write_delimited(table: &DataTable, delimiter: char) -> String {
                 ColumnData::DateTime { values, display } => display.iso_text(values[r]),
             })
             .collect();
-        out.push_str(&row.join(&delimiter.to_string()));
+        if one_column && row[0].is_empty() {
+            out.push_str("\"\"");
+        } else {
+            out.push_str(&row.join(&delimiter.to_string()));
+        }
         out.push('\n');
     }
     out
@@ -285,13 +306,25 @@ fn invalid(message: impl Into<String>) -> StatError {
 /// # Errors
 /// [`StatError::InvalidArgument`] for an unterminated quoted field.
 pub fn parse_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
+    parse_records_marking_quotes(text, delimiter).map(|(records, _)| records)
+}
+
+/// [`parse_records`], also saying for each record whether any of its fields
+/// was quoted, so that a record written `""` (one empty field, a missing value
+/// of a one-column table) can be told from a blank line.
+///
+/// # Errors
+/// As for [`parse_records`].
+pub fn parse_records_marking_quotes(text: &str, delimiter: char) -> Result<(Vec<Vec<String>>, Vec<bool>)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut records = Vec::new();
+    let mut quoted = Vec::new();
     let mut record = Vec::new();
     let mut field = String::new();
     let mut chars = text.chars().peekable();
     let mut in_quotes = false;
     let mut any = false;
+    let mut record_quoted = false;
     while let Some(c) = chars.next() {
         any = true;
         if in_quotes {
@@ -306,12 +339,16 @@ pub fn parse_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
             continue;
         }
         match c {
-            '"' if field.is_empty() => in_quotes = true,
+            '"' if field.is_empty() => {
+                in_quotes = true;
+                record_quoted = true;
+            }
             c if c == delimiter => record.push(std::mem::take(&mut field)),
             '\r' if chars.peek() == Some(&'\n') => {}
             '\n' => {
                 record.push(std::mem::take(&mut field));
                 records.push(std::mem::take(&mut record));
+                quoted.push(std::mem::take(&mut record_quoted));
             }
             _ => field.push(c),
         }
@@ -319,11 +356,12 @@ pub fn parse_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
     if in_quotes {
         return Err(invalid("unterminated quoted field"));
     }
-    if any && (!field.is_empty() || !record.is_empty()) {
+    if any && (!field.is_empty() || !record.is_empty() || record_quoted) {
         record.push(field);
         records.push(record);
+        quoted.push(record_quoted);
     }
-    Ok(records)
+    Ok((records, quoted))
 }
 
 #[cfg(test)]
@@ -458,6 +496,14 @@ mod tests {
             unique_names(vec![String::new(), "a".into(), "a".into(), "a (2)".into()]),
             ["Column 1", "a", "a (2)", "a (2) (2)"]
         );
+        // Later repeats skip suffixes taken by names typed in the header.
+        assert_eq!(
+            unique_names(["a", "a (3)", "a", "a", "a"].map(String::from).to_vec()),
+            ["a", "a (3)", "a (2)", "a (4)", "a (5)"]
+        );
+        // 20 000 equal headers: each gets the next suffix.
+        let many = unique_names(vec!["x".to_owned(); 20_000]);
+        assert_eq!((many[1].as_str(), many[19_999].as_str()), ("x (2)", "x (20000)"));
     }
 
     #[test]

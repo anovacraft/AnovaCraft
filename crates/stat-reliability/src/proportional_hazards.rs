@@ -333,6 +333,12 @@ impl HazardCoefficient {
     }
 }
 
+/// The last baseline step at or before `t` (steps ascend in time), by
+/// binary search.
+fn baseline_step(steps: &[BaselineStep], t: f64) -> Option<&BaselineStep> {
+    steps.partition_point(|s| s.time <= t).checked_sub(1).map(|k| &steps[k])
+}
+
 /// One distinct failure time of the Breslow baseline (one stratum).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BaselineStep {
@@ -553,10 +559,29 @@ impl PartialLikelihood {
                 v.sqrt().max(1e-300)
             })
             .collect();
+        let first = ev.information.clone();
+        let diverged = |iterations: usize| StatError::ConvergenceFailure {
+            routine: "proportional hazards (estimates diverge: a covariate separates failures from survivors)",
+            iterations,
+        };
+        // An information that collapsed since the start (relative to its own
+        // diagonal, so units do not matter) means the likelihood levels off
+        // towards an infinite estimate rather than at a maximum.
+        let collapsed = |end: &[Vec<f64>]| {
+            let well_posed = |m: &[Vec<f64>]| stat_core::eigen::cholesky_relative(m, 1e-6).is_some();
+            (0..end.len()).any(|a| end[a][a].abs() < 1e-8 * first[a][a].abs()) || (well_posed(&first) && !well_posed(end))
+        };
         for iteration in 1..=MAX_ITERATIONS {
-            let step = spd_solve(&ev.information, &ev.score).ok_or_else(|| {
-                invalid("the covariates are collinear or constant among the units at risk (singular information)")
-            })?;
+            let Some(step) = spd_solve(&ev.information, &ev.score) else {
+                // Singular from the start: the covariates. Singular only after
+                // moving: the information underflowed as an estimate ran off
+                // (exactly 0 for a 0/1 covariate near β = 38).
+                return Err(if iteration == 1 {
+                    invalid("the covariates are collinear or constant among the units at risk (singular information)")
+                } else {
+                    diverged(iteration)
+                });
+            };
             let mut t = 1.0;
             let mut accepted = None;
             for _ in 0..60 {
@@ -572,6 +597,9 @@ impl PartialLikelihood {
             }
             let Some((cand, ec)) = accepted else {
                 // No step improves the likelihood: at the maximum to rounding.
+                if collapsed(&ev.information) {
+                    return Err(diverged(iteration));
+                }
                 return Ok((beta, ev, iteration));
             };
             let small = step.iter().zip(&cand).all(|(s, b)| (t * s).abs() <= 1e-10 * (1.0 + b.abs()));
@@ -579,12 +607,12 @@ impl PartialLikelihood {
             beta = cand;
             ev = ec;
             if beta.iter().zip(&sd).any(|(b, s)| (b * s).abs() > 60.0 || !b.is_finite()) {
-                return Err(StatError::ConvergenceFailure {
-                    routine: "proportional hazards (estimates diverge: a covariate separates failures from survivors)",
-                    iterations: iteration,
-                });
+                return Err(diverged(iteration));
             }
             if small && gain.abs() <= 1e-9 * (1.0 + ev.log_likelihood.abs()) {
+                if collapsed(&ev.information) {
+                    return Err(diverged(iteration));
+                }
                 return Ok((beta, ev, iteration));
             }
         }
@@ -862,7 +890,7 @@ impl ProportionalHazardsFit {
         let z = self.centred(x);
         let lp = self.linear_predictor(x);
         let crit = normal_quantile(0.5 + level / 2.0);
-        let step = self.baseline.get(stratum).and_then(|steps| steps.iter().rev().find(|s| s.time <= t));
+        let step = self.baseline.get(stratum).and_then(|steps| baseline_step(steps, t));
         self.predicted(step, &z, lp, t, crit)
     }
 
@@ -873,10 +901,7 @@ impl ProportionalHazardsFit {
         (0..self.data.n())
             .map(|i| {
                 let lp: f64 = self.data.xc[i].iter().zip(&beta).map(|(x, b)| x * b).sum();
-                let h = self.baseline[self.data.strata[i]]
-                    .iter()
-                    .rev()
-                    .find(|s| s.time <= self.data.time[i])
+                let h = baseline_step(&self.baseline[self.data.strata[i]], self.data.time[i])
                     .map_or(0.0, |s| s.cumulative_hazard);
                 f64::from(u8::from(self.data.event[i])) - h * lp.exp()
             })
@@ -886,7 +911,13 @@ impl ProportionalHazardsFit {
     /// Deviance residuals `sign(M) √(−2[M + δ ln(δ − M)])`, one per unit.
     #[must_use]
     pub fn deviance_residuals(&self) -> Vec<f64> {
-        self.martingale_residuals()
+        self.deviance_from_martingale(&self.martingale_residuals())
+    }
+
+    /// [`Self::deviance_residuals`] from martingale residuals already found.
+    #[must_use]
+    pub fn deviance_from_martingale(&self, martingale: &[f64]) -> Vec<f64> {
+        martingale
             .iter()
             .zip(&self.data.event)
             .map(|(&m, &e)| {
@@ -1089,6 +1120,13 @@ mod tests {
         let curve = f.survival_curve(&[1.0], 0, 0.95);
         assert!(curve.windows(2).all(|w| w[1].survival <= w[0].survival));
         assert!(curve.iter().all(|s| s.lower <= s.survival && s.survival <= s.upper));
+        // The binary search finds the step the linear scan found, at the
+        // failure times themselves and between them.
+        let steps = &f.baseline[0];
+        for k in 0..=steps.len() * 2 {
+            let t = if k % 2 == 0 && k / 2 < steps.len() { steps[k / 2].time } else { k as f64 * 0.37 };
+            assert_eq!(baseline_step(steps, t), steps.iter().rev().find(|s| s.time <= t), "{t}");
+        }
         // Martingale residuals sum to zero (Breslow baseline).
         let m: f64 = f.martingale_residuals().iter().sum();
         assert!(m.abs() < 1e-9, "{m}");
@@ -1111,5 +1149,14 @@ mod tests {
         let x = Matrix::from_columns(&[vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0]]).unwrap();
         let d = ProportionalHazardsData::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], vec![true; 6], &x, None).unwrap();
         assert!(fit_proportional_hazards(&d, &ProportionalHazardsOptions::default()).is_err());
+        // It is called separation, not collinearity, at every size.
+        for n in [4u32, 6, 40, 200] {
+            let column: Vec<f64> = (0..n).map(|i| f64::from(u8::from(i < n / 2))).collect();
+            let x = Matrix::from_columns(&[column]).unwrap();
+            let times: Vec<f64> = (1..=n).map(f64::from).collect();
+            let d = ProportionalHazardsData::new(times, vec![true; n as usize], &x, None).unwrap();
+            let r = fit_proportional_hazards(&d, &ProportionalHazardsOptions::default());
+            assert!(matches!(r, Err(StatError::ConvergenceFailure { .. })), "{n}: {r:?}");
+        }
     }
 }

@@ -118,7 +118,7 @@ impl ReliabilityDialog {
         Self::of(ReliabilityKind::Pharmacokinetics(PkDialog::default()))
     }
 
-    /// Multivariate ▸ Principal coordinates.
+    /// Multivariate ▸ Reduce dimensions ▸ Principal coordinates.
     pub fn principal_coordinates() -> Self {
         Self::of(ReliabilityKind::PrincipalCoordinates(PcoaDialog::default()))
     }
@@ -712,7 +712,7 @@ impl TestPlanDialog {
                     ui.end_row();
                 });
                 kit::more_options(ui, |ui| {
-                    ui.checkbox(&mut self.own_plan, "Also evaluate my own plan (stress, share of units):");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.own_plan, "Also evaluate my own plan (stress, share of units):"));
                     if self.own_plan {
                         let mut remove = None;
                         for (i, (x, f)) in self.levels.iter_mut().enumerate() {

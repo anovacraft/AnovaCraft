@@ -1,6 +1,7 @@
 //! Verify `stat_linear::one_way_anova` against the NIST StRD ANOVA datasets.
 //! Run with `--nocapture` for the accuracy table.
 
+use stat_core::accuracy::{allowed_for_lre, record_value};
 use stat_linear::one_way_anova;
 use stat_strd::{Difficulty, MAX_LRE, anova_datasets, log_relative_error, parse_strd_anova};
 
@@ -31,6 +32,17 @@ fn one_way_anova_matches_nist_certified_values() {
         ];
         println!("{:<7} {:>8.1} {:>8.1} {:>8.1} {:>8.1} {:>8.1}", d.name, lre[0], lre[1], lre[2], lre[3], lre[4]);
         let need = required(d.name);
+        let pairs = [
+            (a.ss_between, c.ss_between),
+            (a.ss_within, c.ss_within),
+            (a.f_statistic.unwrap_or(f64::NAN), c.f_statistic),
+            (a.r_squared, c.r_squared),
+            (a.residual_std_dev, c.residual_sd),
+        ];
+        for (what, (got, want)) in ["SS between", "SS within", "F", "R²", "residual sd"].iter().zip(pairs) {
+            let quantity = format!("NIST {} {what}", d.name);
+            record_value(file!(), &quantity, got, want, allowed_for_lre(want, need));
+        }
         for (what, got) in ["SS between", "SS within", "F", "R²", "residual sd"].iter().zip(lre) {
             if got < need {
                 failures.push(format!("{} {what}: LRE {got:.1} < {need}", d.name));

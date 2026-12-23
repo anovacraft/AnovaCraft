@@ -394,11 +394,19 @@ impl MiRun {
     /// row's source row.
     ///
     /// # Errors
-    /// Building the table fails (it cannot for a valid run).
+    /// The table would hold more than [`MAX_STACKED_CELLS`] cells; building
+    /// the table fails (it cannot for a valid run).
     pub fn stacked(&self, table: &DataTable, name: &str) -> Result<(DataTable, Vec<usize>)> {
         let n = table.n_rows();
         let m = self.m();
         let copies = m + 1;
+        let cells = copies.saturating_mul(n).saturating_mul(table.n_cols() + 2);
+        if cells > MAX_STACKED_CELLS {
+            return Err(invalid(format!(
+                "the stacked table would hold {copies} copies of {n} rows ({cells} cells, more than {MAX_STACKED_CELLS}); \
+                 use fewer imputations or rows"
+            )));
+        }
         let source_rows: Vec<usize> = (0..copies).flat_map(|_| 0..n).collect();
         // Position of each table row among the rows used.
         let mut used = vec![None; n];
@@ -414,7 +422,15 @@ impl MiRun {
         row.level = MeasurementLevel::Ordinal;
         let mut columns = vec![imp, row];
         for (c, col) in table.columns().iter().enumerate() {
-            let mut out = Column { formula: None, ..col.clone() };
+            // Everything but the values, which are written below.
+            let mut out = Column {
+                name: col.name.clone(),
+                data: ColumnData::Numeric(Vec::new()),
+                level: col.level,
+                formula: None,
+                value_labels: col.value_labels.clone(),
+                hover: col.hover,
+            };
             match self.columns.iter().position(|&x| x == c) {
                 None => {
                     out.data = repeat_data(&col.data, copies);
@@ -465,6 +481,10 @@ impl MiRun {
         Ok((DataTable::new(name, columns)?, source_rows))
     }
 }
+
+/// Most cells a stacked table of the imputations may hold (about 1.6 GB of
+/// numbers).
+pub const MAX_STACKED_CELLS: usize = 200_000_000;
 
 /// Most imputed columns given trace, strip and density plots.
 pub const PLOTTED_COLUMNS: usize = 8;

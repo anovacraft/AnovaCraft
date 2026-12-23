@@ -1,4 +1,4 @@
-//! Reliability ▸ Proportional hazards… and Reliability ▸ Parametric
+//! Reliability ▸ Life data with predictors ▸ Proportional hazards… and Reliability ▸ Parametric
 //! survival regression…: dialogs filled and run, and their reports.
 
 use super::*;
@@ -49,7 +49,7 @@ fn proportional_hazards_dialog_runs_a_cox_model() {
     assert_eq!(request.predictors.len(), 2);
     assert_eq!(request.effects.len(), 3, "two main effects and their interaction");
     assert!(request.curve_by.is_some());
-    gui.harness.set_size(egui::vec2(1500.0, 4200.0));
+    gui.harness.set_size(egui::vec2(1500.0, 5600.0));
     gui.results();
     let kinds = plot_kinds(&gui, 0);
     for kind in [

@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use stat_core::Result;
 use stat_data::JsonValue;
 
-use super::tables::{ProjectFile, TableId};
+use super::tables::{ProjectFile, TableId, moved_report};
 use super::{array, invalid, obj, s};
 use crate::dashboard::DashboardId;
 
@@ -122,16 +122,40 @@ impl FolderItem {
             Self::Table(t) => file.table(&t).is_some().then_some(Self::Table(t)),
             Self::Report { table, index } => {
                 let left_out = skipped.get(&table).map_or(&[][..], Vec::as_slice);
-                if left_out.binary_search(&index).is_ok() {
-                    return None;
-                }
-                let index = index - left_out.iter().filter(|&&k| k < index).count();
+                let index = moved_report(index, left_out)?;
                 file.table(&table).is_some_and(|t| index < t.reports.len()).then_some(Self::Report { table, index })
             }
             Self::Dashboard(d) => file.dashboard(&d).is_some().then_some(Self::Dashboard(d)),
             Self::Notebook(n) => file.notebooks.iter().any(|b| b.name == n).then_some(Self::Notebook(n)),
         }
     }
+}
+
+/// `folders` once the reports listed in `left_out` (per table, by position,
+/// ascending) are taken out: their items are dropped and items of later
+/// reports follow them to their new positions.
+pub(super) fn without_reports(folders: &[ProjectFolder], left_out: &HashMap<TableId, Vec<usize>>) -> Vec<ProjectFolder> {
+    if left_out.is_empty() {
+        return folders.to_vec();
+    }
+    folders
+        .iter()
+        .map(|f| ProjectFolder {
+            name: f.name.clone(),
+            folders: without_reports(&f.folders, left_out),
+            items: f
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    FolderItem::Report { table, index } => {
+                        let gone = left_out.get(table).map_or(&[][..], Vec::as_slice);
+                        moved_report(*index, gone).map(|index| FolderItem::Report { table: table.clone(), index })
+                    }
+                    other => Some(other.clone()),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// `folders` as the JSON array of the `"folders"` member.
@@ -196,11 +220,10 @@ fn read_list(
         let mut items = Vec::new();
         if !matches!(f.get("items"), None | Some(JsonValue::Null)) {
             for item in array(f, "items")? {
-                if let Some(item) = FolderItem::from_json(item)?.resolve(file, skipped) {
-                    if placed.insert(item.clone()) {
+                if let Some(item) = FolderItem::from_json(item)?.resolve(file, skipped)
+                    && placed.insert(item.clone()) {
                         items.push(item);
                     }
-                }
             }
         }
         let folders = match f.get("folders") {

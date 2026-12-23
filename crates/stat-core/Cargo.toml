@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rayon.workspace = true
+libm.workspace = true
 
 [lints]
 workspace = true

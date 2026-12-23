@@ -83,7 +83,7 @@ impl SearchDialog {
         egui::Grid::new("search_models").num_columns(2).show(ui, |ui| {
             for (i, kind) in ModelKind::ALL.into_iter().enumerate() {
                 let applies = categorical.is_none_or(|c| kind.applies_to(c));
-                ui.add_enabled_ui(applies, |ui| ui.checkbox(&mut self.models[i], kind.label()))
+                ui.add_enabled_ui(applies, |ui| ui.add(crate::dialog_kit::CheckBox::new(&mut self.models[i], kind.label())))
                     .response
                     .on_disabled_hover_text(if kind == ModelKind::Mars {
                         "Adaptive regression splines model a continuous response"
@@ -113,7 +113,7 @@ impl SearchDialog {
                     .labelled_by(label.id);
                 ui.label("times");
             });
-            ui.checkbox(&mut self.nested, "Nested: tune each model within the training folds only").on_hover_text(
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.nested, "Nested: tune each model within the training folds only")).on_hover_text(
                 "Each outer fold is held out while the model tunes itself by cross-validation on the other rows, so \
                  the error is not flattered by the tuning. Slower: every model is fitted once per outer fold.",
             );

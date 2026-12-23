@@ -34,6 +34,7 @@ fn nums(v: &JsonValue) -> Vec<f64> {
 }
 
 fn close(a: f64, b: f64, tol: f64) {
+    stat_core::accuracy::record_value(file!(), "value", a, b, tol * b.abs().max(1.0));
     assert!((a - b).abs() <= tol * b.abs().max(1.0), "{a} vs {b}");
 }
 

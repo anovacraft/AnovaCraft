@@ -181,6 +181,21 @@ fn build<'a>(
     Column { name, data, level, formula: None, value_labels: std::collections::BTreeMap::new(), hover: false }
 }
 
+/// `built` with the value labels of `sources` (their union, when no value
+/// has two different labels; none otherwise) and hover on when any source
+/// has it. Labels are keyed by cell text, which a change of type keeps.
+fn with_labels_of(built: Column, sources: &[&Column]) -> Column {
+    let mut value_labels = std::collections::BTreeMap::new();
+    for source in sources {
+        for (code, label) in &source.value_labels {
+            if value_labels.insert(code.clone(), label.clone()).is_some_and(|old| &old != label) {
+                return Column { hover: sources.iter().any(|c| c.hover), ..built };
+            }
+        }
+    }
+    Column { value_labels, hover: sources.iter().any(|c| c.hover), ..built }
+}
+
 /// `col` at `rows` (`None` = missing), keeping its name, type, level, value
 /// labels and hover setting.
 fn gather(col: &Column, rows: impl Iterator<Item = Option<usize>>) -> Column {
@@ -217,23 +232,35 @@ fn level_for(kind: ColumnKind, first: &Column) -> MeasurementLevel {
 
 /// Names already used in a table being built, handing out unique ones.
 #[derive(Default)]
-struct Names(Vec<String>);
+struct Names {
+    used: std::collections::HashSet<String>,
+    /// The next suffix to try for each base: lower ones are taken already
+    /// (names are never released).
+    next_suffix: HashMap<String, usize>,
+}
 
 impl Names {
     /// `base` if unused, otherwise `"{base} 2"`, `"{base} 3"`, …
     fn unique(&mut self, base: &str) -> String {
         let base = if base.trim().is_empty() { "Column" } else { base };
-        let name = if self.0.iter().any(|n| n == base) {
-            (2..).map(|k| format!("{base} {k}")).find(|c| !self.0.contains(c)).unwrap_or_default()
+        let name = if self.used.contains(base) {
+            let k = self.next_suffix.entry(base.to_owned()).or_insert(2);
+            loop {
+                let candidate = format!("{base} {k}");
+                *k += 1;
+                if !self.used.contains(&candidate) {
+                    break candidate;
+                }
+            }
         } else {
             base.to_owned()
         };
-        self.0.push(name.clone());
+        self.used.insert(name.clone());
         name
     }
 
     fn contains(&self, name: &str) -> bool {
-        self.0.iter().any(|n| n == name)
+        self.used.contains(name)
     }
 }
 
@@ -483,7 +510,7 @@ pub fn combine_rows(tables: &[&DataTable], source_column: Option<&str>, name: &s
         let (kind, note) = unify_kind(&present);
         notes.extend(note);
         let cells = parts.iter().zip(&lengths).flat_map(|(p, &n)| (0..n).map(move |r| p.map(|c| (c, r))));
-        columns.push(build(names.unique(col_name), kind, level_for(kind, present[0]), cells));
+        columns.push(with_labels_of(build(names.unique(col_name), kind, level_for(kind, present[0]), cells), &present));
     }
     if let Some(source) = source_column {
         let unique = names.unique(source);
@@ -549,6 +576,10 @@ fn repeated_key(cols: &[&Column], n_rows: usize) -> Option<String> {
         .map(|r| key_text(cols, r))
 }
 
+/// Most cells (rows × columns) a join may produce: 500 million, about 4 GB
+/// of numbers.
+pub const MAX_JOIN_CELLS: usize = 500_000_000;
+
 /// Join `left` and `right` on pairs of key columns `(left, right)`.
 ///
 /// Rows match when every key pair holds equal, non-missing values. The result
@@ -606,12 +637,26 @@ pub fn join(
             index.entry(k).or_default().push(r);
         }
     }
+    let left_keys_by_row: Vec<Vec<KeyPart>> = (0..left.n_rows()).map(|l| row_key(&lk, l)).collect();
+    // Count the rows first: a key shared by many rows on both sides
+    // multiplies them, and the pairs alone could exhaust memory.
+    let matched: usize = left_keys_by_row
+        .iter()
+        .map(|k| index.get(k).filter(|_| !k.contains(&KeyPart::Missing)).map_or(1, Vec::len))
+        .fold(0, usize::saturating_add);
+    let total = matched.saturating_add(if matches!(kind, JoinKind::Right | JoinKind::Full) { right.n_rows() } else { 0 });
+    if total.saturating_mul(left.n_cols() + right.n_cols()) > MAX_JOIN_CELLS {
+        return Err(invalid(format!(
+            "the join would make about {total} rows, too many to hold: several rows share each key value in both \
+             tables, so every pair of them becomes a row. Check the key columns, or choose a relationship that \
+             allows only one row per key in the right table."
+        )));
+    }
     let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
     let mut right_used = vec![false; right.n_rows()];
     let mut left_alone = 0;
-    for l in 0..left.n_rows() {
-        let k = row_key(&lk, l);
-        match index.get(&k).filter(|_| !k.contains(&KeyPart::Missing)) {
+    for (l, k) in left_keys_by_row.iter().enumerate() {
+        match index.get(k).filter(|_| !k.contains(&KeyPart::Missing)) {
             Some(matches) => {
                 for &r in matches {
                     right_used[r] = true;
@@ -639,7 +684,10 @@ pub fn join(
             Some(k) => pairs.iter().map(|&(l, r)| l.map(|l| (col, l)).or_else(|| r.map(|r| (rk[k], r)))).collect(),
             None => pairs.iter().map(|&(l, _)| l.map(|l| (col, l))).collect(),
         };
-        columns.push(build(name, col.kind(), col.level, cells.into_iter()));
+        // A key column also shows the right key's labels for its rows.
+        let sources: Vec<&Column> =
+            std::iter::once(col).chain(left_keys.iter().position(|&c| c == i).map(|k| rk[k])).collect();
+        columns.push(with_labels_of(build(name, col.kind(), col.level, cells.into_iter()), &sources));
     }
     let mut notes = Vec::new();
     for (i, col) in right.columns().iter().enumerate() {
@@ -730,7 +778,7 @@ pub fn stack(table: &DataTable, columns: &[usize], label_name: &str, value_name:
     out.push(Column::text(label_name, rows.iter().enumerate().map(|(i, _)| stacked[i % k].name.clone()).collect()));
     let (kind, note) = unify_kind(&stacked);
     let cells = rows.iter().enumerate().map(|(i, &r)| Some((stacked[i % k], r)));
-    out.push(build(value_name.to_owned(), kind, level_for(kind, stacked[0]), cells));
+    out.push(with_labels_of(build(value_name.to_owned(), kind, level_for(kind, stacked[0]), cells), &stacked));
     let notes = note
         .map(|_| format!("The stacked columns hold different types of values, so {value_name:?} is text."))
         .into_iter()
@@ -761,10 +809,16 @@ pub fn unstack(table: &DataTable, label: usize, values: &[usize], ids: &[usize],
     let value_cols = values.iter().map(|&c| column_at(table, c)).collect::<Result<Vec<_>>>()?;
     let id_cols = ids.iter().map(|&c| column_at(table, c)).collect::<Result<Vec<_>>>()?;
 
-    let mut levels: Vec<String> =
-        (0..table.n_rows()).filter(|&r| !is_missing(label_col, r)).map(|r| label_col.cell_text(r)).collect();
+    // Distinct labels first, then sort only those (natural order parses
+    // both labels at every comparison), and find each row's by a map.
+    let mut levels: Vec<String> = (0..table.n_rows())
+        .filter(|&r| !is_missing(label_col, r))
+        .map(|r| label_col.cell_text(r))
+        .collect::<std::collections::HashSet<String>>()
+        .into_iter()
+        .collect();
     levels.sort_by(|a, b| natural_order(a, b));
-    levels.dedup();
+    let level_index: HashMap<&str, usize> = levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
     if levels.is_empty() {
         return Err(invalid(format!("{:?} has no values to make columns from", label_col.name)));
     }
@@ -784,7 +838,7 @@ pub fn unstack(table: &DataTable, label: usize, values: &[usize], ids: &[usize],
             first_rows.push(r);
         }
         let text = label_col.cell_text(r);
-        let level = levels.iter().position(|l| *l == text).unwrap_or_default();
+        let level = level_index.get(text.as_str()).copied().unwrap_or_default();
         match cells.entry((g, level)) {
             Entry::Vacant(e) => {
                 e.insert(r);
@@ -817,7 +871,7 @@ pub fn unstack(table: &DataTable, label: usize, values: &[usize], ids: &[usize],
                 notes.push(format!("The column for {base:?} is called {unique:?} because the name was taken."));
             }
             let cells = (0..first_rows.len()).map(|g| cells.get(&(g, li)).map(|&r| (*v, r)));
-            out.push(build(unique, v.kind(), v.level, cells));
+            out.push(with_labels_of(build(unique, v.kind(), v.level, cells), &[*v]));
         }
     }
     if skipped > 0 {
@@ -862,7 +916,7 @@ pub fn transpose(table: &DataTable, columns: &[usize], label: Option<usize>, nam
             .filter(|c| !is_missing(c, r))
             .map_or_else(|| format!("Row {}", r + 1), |c| c.cell_text(r).trim().to_owned());
         let cells = cols.iter().map(|c| Some((*c, r)));
-        out.push(build(names.unique(&base), kind, level, cells));
+        out.push(with_labels_of(build(names.unique(&base), kind, level, cells), &cols));
     }
     let notes = note
         .map(|_| "The transposed columns hold different types of values, so the new columns are text.".to_owned())
@@ -1308,6 +1362,44 @@ mod tests {
         assert!(e.starts_with("no rows matched"), "{e}");
     }
 
+    /// Value labels and hover survive joins (left columns were rebuilt
+    /// without them), combining and stacking; labels that disagree between
+    /// sources are dropped.
+    #[test]
+    fn table_operations_keep_value_labels() {
+        let (mut l, r) = orders();
+        let mut amount = l.column(1).unwrap().clone();
+        amount.value_labels = [("10".to_owned(), "ten".to_owned())].into();
+        amount.hover = true;
+        l.replace_column(1, amount).unwrap();
+        let joined = join(&l, &r, &[(0, 1)], JoinKind::Left, Relationship::Any, "j").unwrap().table;
+        let a = joined.column(1).unwrap();
+        assert_eq!((a.level_text(0), a.hover), ("ten".to_owned(), true));
+        let combined = combine_rows(&[&l, &l], None, "c").unwrap().table;
+        assert_eq!(combined.column(combined.find("amount").unwrap()).unwrap().level_text(5), "ten");
+        let mut other = l.clone();
+        let mut relabelled = other.column(1).unwrap().clone();
+        relabelled.value_labels = [("10".to_owned(), "TEN".to_owned())].into();
+        other.replace_column(1, relabelled).unwrap();
+        let clash = combine_rows(&[&l, &other], None, "c").unwrap().table;
+        assert!(clash.column(clash.find("amount").unwrap()).unwrap().value_labels.is_empty());
+        let stacked = stack(&l, &[1], "which", "value", "s").unwrap().table;
+        assert_eq!(stacked.column(stacked.find("value").unwrap()).unwrap().level_text(0), "ten");
+    }
+
+    /// A many-to-many join whose pairs would not fit in memory is refused
+    /// before any pair is made.
+    #[test]
+    fn huge_many_to_many_joins_are_refused() {
+        let n = 100_000;
+        let key = Column::text("site", (0..n).map(|i| format!("s{}", i % 5)).collect());
+        let t = DataTable::new("t", vec![key, Column::numeric("x", vec![1.0; n])]).unwrap();
+        let start = std::time::Instant::now();
+        let e = join(&t, &t, &[(0, 0)], JoinKind::Inner, Relationship::Any, "j").unwrap_err().to_string();
+        assert!(e.contains("too many to hold"), "{e}");
+        assert!(start.elapsed().as_secs_f64() < 5.0);
+    }
+
     #[test]
     fn join_checks() {
         let (l, r) = orders();
@@ -1456,6 +1548,19 @@ mod tests {
         let err = unstack(&long, 1, &[2], &[], "wide").unwrap_err();
         assert!(err.to_string().contains("rows 1 and 3"), "{err}");
         assert!(unstack(&long, 1, &[1], &[0], "wide").is_err());
+    }
+
+    /// Names hand out the smallest free suffix, skipping names already
+    /// taken, in constant time per name (20 000 equal labels).
+    #[test]
+    fn names_take_the_next_free_suffix() {
+        let mut names = Names::default();
+        let got: Vec<String> = ["a", "a 3", "a", "a", "a", " "].iter().map(|b| names.unique(b)).collect();
+        assert_eq!(got, ["a", "a 3", "a 2", "a 4", "a 5", "Column"]);
+        let mut names = Names::default();
+        let last = (0..20_000).map(|_| names.unique("row")).last().unwrap();
+        assert_eq!(last, "row 20000");
+        assert!(names.contains("row 2") && !names.contains("row 20001"));
     }
 
     #[test]

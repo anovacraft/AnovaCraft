@@ -168,17 +168,30 @@ fn pieces(report: &SavedReport, table: &DataTable, rows: &RowStateManager, colum
         return Err(invalid("the table needs at least two imputations (Imputation values 1, 2, …)"));
     }
     let per: Vec<RowStateManager> = numbers.iter().map(|&k| rows_of(table, column, k, rows)).collect();
+    // Every imputation's rows together: GLMs and mixed models take their
+    // design (centres of powers and interactions, spline knots, category
+    // levels) from these, as linear models do, so a coefficient means the
+    // same in every imputation.
+    let stacked = {
+        let v = column_values(table, column)?;
+        let keep: Vec<bool> = (0..table.n_rows()).map(|r| v[r] >= 1.0 && v[r].fract() == 0.0).collect();
+        apply_mask(&keep, rows)
+    };
+    let mut term_names: Vec<Vec<String>> = Vec::new();
     let mut p = match report {
         SavedReport::Linear { spec, .. } => linear(table, rows, column, &numbers, spec)?,
         SavedReport::Glm { request, .. } => {
             let mut names = Vec::new();
             let mut effects = Vec::new();
+            let design_rows = crate::GlmAnalysis::rows_used(table, &stacked, request)?;
             let fits = per
                 .iter()
                 .map(|r| {
-                    let a = crate::GlmAnalysis::run(table, r, request)?;
+                    let a = crate::GlmAnalysis::run_on(table, r, request, Some(&design_rows))
+                        .map_err(missing_level)?;
                     let fit = a.fit();
                     names = fit.coefficients.iter().map(|c| c.name.clone()).collect();
+                    term_names.push(names.clone());
                     effects = a.effect_columns();
                     Ok(Fitted {
                         values: fit.coefficients.iter().map(|c| c.estimate).collect(),
@@ -203,12 +216,20 @@ fn pieces(report: &SavedReport, table: &DataTable, rows: &RowStateManager, colum
         SavedReport::Mixed { request, .. } => {
             let mut names = Vec::new();
             let mut effects = Vec::new();
+            // Each imputation's (frequency-repeated) rows, concatenated.
+            let design_rows: Vec<usize> = per
+                .iter()
+                .map(|r| crate::mixed_analysis::build_model(table, r, request).map(|b| b.rows))
+                .collect::<Result<Vec<_>>>()?
+                .concat();
             let fits = per
                 .iter()
                 .map(|r| {
-                    let a = crate::MixedAnalysis::run(table, r, request)?;
+                    let a = crate::MixedAnalysis::run_on(table, r, request, Some(&design_rows))
+                        .map_err(missing_level)?;
                     let fit = a.fit();
                     names = fit.fixed.iter().map(|c| c.name.clone()).collect();
+                    term_names.push(names.clone());
                     effects = a.effect_columns();
                     Ok(Fitted {
                         values: fit.fixed.iter().map(|c| c.estimate).collect(),
@@ -333,10 +354,20 @@ fn pieces(report: &SavedReport, table: &DataTable, rows: &RowStateManager, colum
         _ => return Err(invalid("this kind of report cannot be pooled across imputations")),
     };
     p.numbers = numbers;
-    if p.fits.iter().any(|f| f.values.len() != p.names.len()) {
+    if p.fits.iter().any(|f| f.values.len() != p.names.len()) || term_names.windows(2).any(|w| w[0] != w[1]) {
         return Err(invalid("the imputations gave models with different terms (a category is missing from one)"));
     }
     Ok(p)
+}
+
+/// With one design for every imputation, a category missing from one
+/// imputation leaves an empty column there: say so plainly.
+fn missing_level(e: StatError) -> StatError {
+    if matches!(e, StatError::RankDeficient { .. }) {
+        invalid("the imputations gave models with different terms (a category is missing from one)")
+    } else {
+        e
+    }
 }
 
 fn column_name(table: &DataTable, c: usize) -> Result<String> {
@@ -397,8 +428,13 @@ fn groups(table: &DataTable, per: &[RowStateManager], layout: &GroupLayout, null
             GroupLayout::Stacked { response, group } => {
                 let y = column_values(table, *response)?;
                 let g = table.column(*group).ok_or_else(|| invalid(format!("no column {group}")))?;
-                let mut levels: Vec<String> =
-                    (0..table.n_rows()).map(|k| g.level_text(k)).filter(|t| !t.is_empty()).collect();
+                // Groups of the rows in use (the report's filter and
+                // exclusions applied), as the comparison itself takes them.
+                let mut levels: Vec<String> = (0..table.n_rows())
+                    .filter(|&k| !r.is_excluded(k) && y[k].is_finite())
+                    .map(|k| g.level_text(k))
+                    .filter(|t| !t.is_empty())
+                    .collect();
                 levels.sort_by(|a, b| natural_order(a, b));
                 levels.dedup();
                 let vals = levels
@@ -416,10 +452,18 @@ fn groups(table: &DataTable, per: &[RowStateManager], layout: &GroupLayout, null
     };
     let mut names = Vec::new();
     let mut two = false;
+    let mut first_levels: Option<Vec<String>> = None;
     let fits = per
         .iter()
         .map(|r| {
             let (levels, vals) = by_group(r)?;
+            match &first_levels {
+                None => first_levels = Some(levels.clone()),
+                Some(f) if *f != levels => {
+                    return Err(invalid("the imputations do not all have the same groups"));
+                }
+                Some(_) => {}
+            }
             if vals.iter().any(|v| v.len() < 2) {
                 return Err(invalid("each group needs at least two values in every imputation"));
             }
@@ -780,7 +824,15 @@ fn effect_tests(p: &Pieces) -> Result<Vec<EffectTest>> {
         Ok(EffectTest {
             name: name.to_owned(),
             parameters: positions.len(),
-            wald: pool_wald(&est, &cov, &vec![0.0; positions.len()], df)?,
+            // A test that cannot be formed (no defined df) shows as "—" in
+            // its row instead of losing the whole pooled report.
+            wald: pool_wald(&est, &cov, &vec![0.0; positions.len()], df).unwrap_or(PooledTest {
+                statistic: f64::NAN,
+                df_num: positions.len(),
+                df_den: f64::NAN,
+                p_value: f64::NAN,
+                riv: f64::NAN,
+            }),
             likelihood_ratio: lr.map(|(own, at)| pool_likelihood_ratio(own, at, positions.len())).transpose()?,
         })
     };
@@ -791,7 +843,11 @@ fn effect_tests(p: &Pieces) -> Result<Vec<EffectTest>> {
         }
     }
     if p.effects.len() > 1 {
-        let all: Vec<usize> = (1..p.names.len()).collect();
+        // Every effect's parameters: the intercept is left out where there is
+        // one, and an ordinal model (thresholds kept apart) starts at 0.
+        let mut all: Vec<usize> = p.effects.iter().flat_map(|(_, positions)| positions.iter().copied()).collect();
+        all.sort_unstable();
+        all.dedup();
         out.push(test("Whole model", &all, p.likelihood_ratio.as_ref().map(|(_, w)| w))?);
     }
     Ok(out)

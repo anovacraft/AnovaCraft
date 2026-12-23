@@ -62,7 +62,7 @@ fn split_plot_design_dialog_creates_whole_plots() {
 }
 
 /// The furnace sample opens with the declared design and its mixed model;
-/// Model ▸ Mixed model on the declared design is filled in with the whole
+/// Model ▸ Generalized, nonlinear and mixed ▸ Mixed model on the declared design is filled in with the whole
 /// plots as a random effect and the design's model.
 #[test]
 fn declared_split_plot_fills_in_the_mixed_model() {

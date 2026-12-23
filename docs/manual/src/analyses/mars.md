@@ -1,6 +1,6 @@
 # Model: adaptive regression splines
 
-Model ▸ Adaptive regression splines… fits multivariate adaptive regression
+Model ▸ Predictive models ▸ Adaptive regression splines… fits multivariate adaptive regression
 splines (Friedman, *Annals of Statistics* 19, 1991) to a continuous
 response. The model is a sum of *hinge functions*
 

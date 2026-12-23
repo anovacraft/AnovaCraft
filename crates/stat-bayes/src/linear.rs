@@ -200,8 +200,7 @@ pub fn orthonormal_contrasts(levels: usize) -> Vec<Vec<f64>> {
     for j in 1..levels {
         let k = j as f64;
         let norm = (k * (k + 1.0)).sqrt();
-        for (i, row) in q.iter_mut().enumerate().take(j) {
-            let _ = i;
+        for row in q.iter_mut().take(j) {
             row[j - 1] = 1.0 / norm;
         }
         q[j][j - 1] = -k / norm;
@@ -498,7 +497,6 @@ fn marginal(prep: &Prepared, draws: usize, seed: u64) -> Result<Marginal> {
     let mean = w.iter().sum::<f64>() / n;
     let var = w.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0);
     let error = (var / n).sqrt() / mean;
-    let total: f64 = w.iter().sum();
     // Keep a subsample of nodes for the posterior mixtures.
     let keep = 2000.min(samples.len());
     let step = samples.len() / keep;
@@ -506,7 +504,6 @@ fn marginal(prep: &Prepared, draws: usize, seed: u64) -> Result<Marginal> {
         samples.into_iter().zip(&w).step_by(step.max(1)).map(|((_, u), &wi)| (wi, u)).collect();
     let nt: f64 = nodes.iter().map(|x| x.0).sum();
     nodes.iter_mut().for_each(|x| x.0 /= nt);
-    let _ = total;
     Ok(Marginal { ln_bf: peak + mean.ln(), error, nodes })
 }
 
@@ -581,6 +578,64 @@ fn hereditary_size_counts(effects: &[Effect]) -> Vec<f64> {
         }
     }
     counts
+}
+
+/// Prior inclusion probability of each effect over the whole hereditary
+/// model space, for when MC³ visits only part of it: `Σₛ Nₑ(s) f(s) /
+/// Σₛ N(s) f(s)`, with `f(s)` the prior of one model of size `s` and `Nₑ(s)`
+/// the hereditary models of size `s` that contain effect `e` (counted as in
+/// [`hereditary_size_counts`], whose fallback of all subsets gives
+/// `C(k − 1, s − 1)`). Renormalizing over the visited models instead
+/// favoured the effects the search kept.
+fn prior_inclusion(effects: &[Effect], weight: impl Fn(usize) -> f64) -> Vec<f64> {
+    let k = effects.len();
+    let inner: Vec<usize> = (0..k).filter(|&e| effects.iter().any(|x| x.parents.contains(&e))).collect();
+    let ln_choose = |a: usize, b: usize| {
+        use stat_core::special::ln_gamma;
+        ln_gamma(a as f64 + 1.0) - ln_gamma(b as f64 + 1.0) - ln_gamma((a - b) as f64 + 1.0)
+    };
+    if inner.len() > 20 {
+        let total: f64 = (0..=k).map(|s| ln_choose(k, s).exp() * weight(s)).sum();
+        let with: f64 = (1..=k).map(|s| ln_choose(k - 1, s - 1).exp() * weight(s)).sum();
+        return vec![with / total; k];
+    }
+    let bit = |e: usize| inner.iter().position(|&x| x == e).map_or(0u32, |i| 1 << i);
+    let parent_mask = |e: usize| effects[e].parents.iter().fold(0u32, |m, &p| m | bit(p));
+    let inner_parents: Vec<u32> = inner.iter().map(|&e| parent_mask(e)).collect();
+    let leaves: Vec<usize> = (0..k).filter(|e| !inner.contains(e)).collect();
+    let leaf_parents: Vec<u32> = leaves.iter().map(|&e| parent_mask(e)).collect();
+    let mut pascal: Vec<Vec<f64>> = vec![vec![1.0]];
+    for a in 1..=leaves.len() {
+        let prev = &pascal[a - 1];
+        pascal.push((0..=a).map(|j| if j == 0 || j == a { 1.0 } else { prev[j - 1] + prev[j] }).collect());
+    }
+    // Σⱼ C(a, j) f(shift + j): the prior mass of the models built on T with
+    // `a` free effects.
+    let mass = |a: usize, shift: usize| -> f64 { pascal[a].iter().enumerate().map(|(j, c)| c * weight(shift + j)).sum() };
+    let mut total = 0.0;
+    let mut with = vec![0.0; k];
+    for t in 0u32..(1u32 << inner.len()) {
+        let closed = inner_parents.iter().enumerate().all(|(i, &pm)| t & (1 << i) == 0 || pm & !t == 0);
+        if !closed {
+            continue;
+        }
+        let free: Vec<usize> = (0..leaves.len()).filter(|&l| leaf_parents[l] & !t == 0).collect();
+        let size = t.count_ones() as usize;
+        let all = mass(free.len(), size);
+        total += all;
+        for (i, &e) in inner.iter().enumerate() {
+            if t & (1 << i) != 0 {
+                with[e] += all;
+            }
+        }
+        if !free.is_empty() {
+            let one = mass(free.len() - 1, size + 1);
+            for &l in &free {
+                with[leaves[l]] += one;
+            }
+        }
+    }
+    with.iter().map(|w| w / total).collect()
 }
 
 /// Posterior odds over prior odds of inclusion. A probability that rounds to 1
@@ -724,7 +779,12 @@ fn fit_models(spec: &LinearSpec, enumerate_up_to: usize) -> Result<LinearResult>
     } else {
         Vec::new()
     };
+    // Rayon's workers do not see this thread's cancel flag, so carry it over.
+    let interrupt = stat_core::interrupt::current();
     let fit = |m: &Vec<usize>, i: usize| -> Result<(ModelResult, Marginal, Prepared)> {
+        if let Some(flag) = &interrupt {
+            flag.check()?;
+        }
         let prep = Prepared::new(spec, m)?;
         let mg = marginal(&prep, spec.draws, spec.seed.wrapping_add(i as u64 * 7919))?;
         Ok((
@@ -761,6 +821,7 @@ fn fit_models(spec: &LinearSpec, enumerate_up_to: usize) -> Result<LinearResult>
         let size_prior = |m: &[usize]| model_prior(spec, m.len(), &size_counts).ln();
         let mut cur = ln_score(&current, &mut cache)? + size_prior(&current);
         for _ in 0..20_000 {
+            stat_core::interrupt::check()?;
             let e = rng.below(k);
             let mut prop = current.clone();
             if let Some(pos) = prop.iter().position(|&x| x == e) {
@@ -787,7 +848,14 @@ fn fit_models(spec: &LinearSpec, enumerate_up_to: usize) -> Result<LinearResult>
     for (m, _, _) in &mut fitted {
         m.prior = model_prior(spec, m.effects.len(), &size_counts);
     }
-    let prior_total: f64 = fitted.iter().map(|f| f.0.prior).sum();
+    // Enumerated: the fitted models are the whole space. MC³: priors are
+    // relative to the whole space, not to the visited part of it.
+    let prior_total: f64 = if enumerated {
+        fitted.iter().map(|f| f.0.prior).sum()
+    } else {
+        (0..=k).map(|s| size_counts[s] * model_prior(spec, s, &size_counts)).sum()
+    };
+    let prior_in = (!enumerated).then(|| prior_inclusion(&spec.effects, |s| model_prior(spec, s, &size_counts)));
     let peak = fitted.iter().map(|f| f.0.ln_bf + f.0.prior.ln()).fold(f64::NEG_INFINITY, f64::max);
     let mut post: Vec<f64> = fitted.iter().map(|f| (f.0.ln_bf + f.0.prior.ln() - peak).exp()).collect();
     let pt: f64 = post.iter().sum();
@@ -798,7 +866,10 @@ fn fit_models(spec: &LinearSpec, enumerate_up_to: usize) -> Result<LinearResult>
     }
     let inclusion: Vec<Inclusion> = (0..k)
         .map(|e| {
-            let prior: f64 = fitted.iter().filter(|f| f.0.effects.contains(&e)).map(|f| f.0.prior).sum();
+            let prior: f64 = match &prior_in {
+                Some(p) => p[e],
+                None => fitted.iter().filter(|f| f.0.effects.contains(&e)).map(|f| f.0.prior).sum(),
+            };
             let posterior: f64 = fitted.iter().filter(|f| f.0.effects.contains(&e)).map(|f| f.0.posterior).sum();
             Inclusion { prior, posterior, bf: inclusion_bf(prior, posterior) }
         })
@@ -889,6 +960,37 @@ mod tests {
         }
     }
 
+    /// A cancelled analysis stops in the enumeration and in the MC³ search.
+    #[test]
+    fn model_search_can_be_cancelled() {
+        let x: Vec<f64> = (0..15).map(|i| f64::from(i) * 0.7).collect();
+        let effect = |name: &str, v: Vec<f64>| Effect {
+            name: name.into(),
+            kind: EffectKind::Continuous,
+            columns: vec![v],
+            parents: vec![],
+            parameters: vec![(name.into(), vec![1.0])],
+        };
+        let spec = LinearSpec {
+            y: x.iter().enumerate().map(|(i, v)| 0.3 * v + ((i * 7 % 5) as f64 - 2.0) * 0.4).collect(),
+            effects: vec![effect("a", x.clone()), effect("b", x.iter().map(|v| (v * 1.3).sin()).collect())],
+            continuous_prior: ContinuousPrior::ZellnerSiow { r: 0.354 },
+            r_categorical: 0.5,
+            model_prior: ModelPrior::Uniform,
+            full_model_only: false,
+            level: 0.95,
+            draws: 300,
+            seed: 1,
+        };
+        let flag = stat_core::interrupt::Interrupt::new();
+        flag.cancel();
+        for up_to in [14, 0] {
+            let r = stat_core::interrupt::with(flag.clone(), || fit_models(&spec, up_to));
+            assert!(matches!(r, Err(StatError::Cancelled)), "{up_to}: {r:?}");
+        }
+        assert!(fit_models(&spec, 0).is_ok());
+    }
+
     #[test]
     fn single_g_matches_zellner_siow_formula() {
         // One continuous predictor: BF = ∫ (1+gn)^{(n−2)/2} (1+gn(1−R²))^{−(n−1)/2} π(g) dg.
@@ -957,9 +1059,65 @@ mod tests {
         assert_eq!(hereditary_size_counts(&effects), brute);
     }
 
+    /// Prior inclusion over the whole hereditary space matches brute force,
+    /// for the beta-binomial and uniform model priors.
+    #[test]
+    fn prior_inclusion_matches_enumeration() {
+        let e = |p: Vec<usize>| effect("e", vec![0.0], p);
+        let effects = [e(vec![]), e(vec![]), e(vec![]), e(vec![0, 1]), e(vec![1, 2]), e(vec![0, 1, 2, 3, 4]), e(vec![])];
+        let counts = hereditary_size_counts(&effects);
+        for weight in [Box::new(|s: usize| 1.0 / counts[s]) as Box<dyn Fn(usize) -> f64>, Box::new(|_| 1.0)] {
+            let (mut total, mut with) = (0.0, [0.0; 7]);
+            for mask in 0u32..128 {
+                let m: Vec<usize> = (0..7).filter(|&j| mask & (1 << j) != 0).collect();
+                if m.iter().all(|&j| effects[j].parents.iter().all(|p| m.contains(p))) {
+                    let w = weight(m.len());
+                    total += w;
+                    for &j in &m {
+                        with[j] += w;
+                    }
+                }
+            }
+            let got = prior_inclusion(&effects, &weight);
+            for j in 0..7 {
+                assert!((got[j] - with[j] / total).abs() < 1e-14, "{j}: {} vs {}", got[j], with[j] / total);
+            }
+        }
+    }
+
     /// The beta-binomial prior and the inclusion probabilities agree whether
     /// the models are enumerated or sampled by MC³ (forced here with three
     /// effects), and a posterior of 1 gives a finite inclusion Bayes factor.
+    /// Sixteen unrelated effects, searched by MC³: each has prior inclusion
+    /// 1/2 under either model prior, however the search went. Renormalized
+    /// over the visited models, the strong effect's prior was close to 1.
+    #[test]
+    fn mc3_prior_inclusion_covers_the_whole_space() {
+        let n = 60;
+        let mut rng = Rng::new(11);
+        let columns: Vec<Vec<f64>> = (0..16).map(|_| (0..n).map(|_| rng.normal()).collect()).collect();
+        let y: Vec<f64> = (0..n).map(|i| 3.0 * columns[0][i] + rng.normal()).collect();
+        for model_prior in [ModelPrior::BetaBinomial, ModelPrior::Uniform] {
+            let spec = LinearSpec {
+                y: y.clone(),
+                effects: columns.iter().enumerate().map(|(j, c)| effect(&format!("x{j}"), c.clone(), vec![])).collect(),
+                continuous_prior: ContinuousPrior::ZellnerSiow { r: 0.354 },
+                r_categorical: 0.5,
+                model_prior,
+                full_model_only: false,
+                level: 0.95,
+                draws: 200,
+                seed: 3,
+            };
+            let r = fit_models(&spec, 14).unwrap();
+            assert!(!r.enumerated);
+            for (j, inc) in r.inclusion.iter().enumerate() {
+                assert!((inc.prior - 0.5).abs() < 1e-12, "{model_prior:?} x{j}: {}", inc.prior);
+            }
+            assert!(r.inclusion[0].posterior > 0.99);
+        }
+    }
+
     #[test]
     fn mc3_uses_the_enumerated_model_prior() {
         let n = 40;

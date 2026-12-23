@@ -145,7 +145,7 @@ H = (Xt * (t * (y - m1) * (1 - e) / e + (1 - t) * (y - m0) * e / (1 - e))[:, Non
 I = t * (y - m1) / e - (1 - t) * (y - m0) / (1 - e) - (Xt * (t - e)[:, None]) @ np.linalg.solve(E, H)
 ld_se = float(np.sqrt(np.sum(I ** 2)) / n)
 
-# ATE matching with replacement (k = 1, 2), no caliper, on the logit.
+# ATE matching with replacement (k = 1, 2), no caliper, on the logit, ties kept.
 d = np.log(e / (1 - e))
 ate_matching = []
 for k in [1, 2]:
@@ -153,8 +153,11 @@ for k in [1, 2]:
     imputed = np.zeros(n)
     for i in range(n):
         others = np.where(t != t[i])[0]
-        order = others[np.lexsort((others, np.abs(d[others] - d[i])))][:k]
-        imputed[i] = y[order].mean()
+        # Distances rounded to multiples of 2^-32 so exact ties stay ties; the
+        # k nearest plus every row tied with the k-th (Abadie and Imbens, 2006).
+        dist = np.round(np.abs(d[others] - d[i]) * 2.0 ** 32)
+        kth = np.sort(dist)[k - 1]
+        imputed[i] = y[others[dist <= kth]].mean()
     tau = np.mean(np.where(t == 1, y - imputed, imputed - y))
     ate_matching.append({"ratio": k, "ate": float(tau)})
 

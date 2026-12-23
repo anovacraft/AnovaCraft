@@ -84,6 +84,60 @@ pub fn spline_settings(ui: &mut egui::Ui, table: &DataTable, eligible: &[usize],
     });
 }
 
+/// Effects of a saved request (by position in `predictors`) that the GLM
+/// and regression dialogs have no control for: anything but main effects
+/// and two-factor interactions, such as squares or three-factor terms.
+/// Returned by column, so they survive ticking other predictors.
+#[must_use]
+pub fn other_effects(effects: &[Vec<(usize, u8)>], predictors: &[usize]) -> Vec<Vec<(usize, u8)>> {
+    effects
+        .iter()
+        .filter(|e| !matches!(e.as_slice(), [(_, 1)] | [(_, 1), (_, 1)]))
+        .filter_map(|e| e.iter().map(|&(p, k)| predictors.get(p).map(|&c| (c, k))).collect())
+        .collect()
+}
+
+/// Keep only the effects whose columns are all among `predictors`, and
+/// list them with a button that takes them out of the model.
+pub fn other_effects_ui(ui: &mut egui::Ui, table: &DataTable, predictors: &[usize], others: &mut Vec<Vec<(usize, u8)>>) {
+    others.retain(|e| e.iter().all(|(c, _)| predictors.contains(c)));
+    if others.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let names: Vec<String> = others.iter().map(|e| crate::model_dialog::effect_label(table, e)).collect();
+        ui.label(format!("Also in the model: {}", names.join(", ")));
+        if ui.small_button("Remove").on_hover_text("Fit the model without these terms").clicked() {
+            others.clear();
+        }
+    });
+}
+
+/// The effects by position in `predictors`: every main effect, the
+/// two-factor `interactions` and the `others` (by column), or none (main
+/// effects only) when there are neither.
+#[must_use]
+pub fn effects_by_position(
+    predictors: &[usize],
+    interactions: &[(usize, usize)],
+    others: &[Vec<(usize, u8)>],
+) -> Vec<Vec<(usize, u8)>> {
+    let position = |c: usize| predictors.iter().position(|&p| p == c);
+    let others: Vec<Vec<(usize, u8)>> = others
+        .iter()
+        .filter_map(|e| e.iter().map(|&(c, k)| position(c).map(|p| (p, k))).collect())
+        .collect();
+    if interactions.is_empty() && others.is_empty() {
+        return Vec::new();
+    }
+    let mut e: Vec<Vec<(usize, u8)>> = (0..predictors.len()).map(|i| vec![(i, 1)]).collect();
+    e.extend(
+        interactions.iter().filter_map(|&(a, b)| Some(vec![(position(a)?, 1), (position(b)?, 1)])),
+    );
+    e.extend(others);
+    e
+}
+
 fn knots_ui(ui: &mut egui::Ui, column: usize, knots: &mut SplineKnots) {
     ui.horizontal(|ui| {
         let at = matches!(knots, SplineKnots::At(_));
@@ -101,13 +155,17 @@ fn knots_ui(ui: &mut egui::Ui, column: usize, knots: &mut SplineKnots) {
         if drag.changed() {
             *knots = SplineKnots::Count(m);
         }
+        let id = ui.id().with(("spline_knots_text", column));
         if ui.radio(at, "at").on_hover_text("Interior knots at values you type, separated by commas").clicked() && !at {
             *knots = SplineKnots::At(Vec::new());
+            ui.data_mut(|d| d.remove::<String>(id));
         }
         if let SplineKnots::At(values) = knots {
-            let id = ui.id().with(("spline_knots_text", column));
+            // Typed text is kept only while it still reads as the knots in
+            // use; anything else (left from another report) shows the knots.
             let mut text = ui
                 .data_mut(|d| d.get_temp::<String>(id))
+                .filter(|t| parse_knots(t) == *values)
                 .unwrap_or_else(|| values.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", "));
             let edit =
                 ui.add(egui::TextEdit::singleline(&mut text).desired_width(kit::em(ui) * 9.0).hint_text("2, 5, 8"));
@@ -203,5 +261,42 @@ mod tests {
         assert_eq!(by_position(&s, &[1, 4]), vec![None, Some(SplineSpec::natural(3))]);
         assert!(by_position(&s, &[1, 2]).is_empty());
         assert_eq!(by_column(&[None, Some(SplineSpec::natural(3))], &[1, 4]), s);
+    }
+
+    /// Squares and three-factor terms survive a round trip through the
+    /// dialog's lists, by column.
+    #[test]
+    fn other_effects_round_trip() {
+        let predictors = [3, 5, 7];
+        let effects = vec![vec![(0, 1)], vec![(0, 1), (1, 1)], vec![(1, 2)], vec![(0, 1), (1, 1), (2, 1)]];
+        let others = other_effects(&effects, &predictors);
+        assert_eq!(others, vec![vec![(5, 2)], vec![(3, 1), (5, 1), (7, 1)]]);
+        let back = effects_by_position(&predictors, &[(3, 5)], &others);
+        assert_eq!(back[3..], [vec![(0, 1), (1, 1)], vec![(1, 2)], vec![(0, 1), (1, 1), (2, 1)]]);
+        assert!(effects_by_position(&predictors, &[], &[]).is_empty());
+    }
+
+    /// Switching to a count and back to "at" empties the box along with the
+    /// knots, instead of showing the old text over a spline with none.
+    #[test]
+    fn knot_text_matches_the_knots_in_use() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, knots: &mut SplineKnots| knots_ui(ui, 0, knots),
+            SplineKnots::At(vec![2.0, 5.0, 8.0]),
+        );
+        harness.run();
+        let text = |h: &egui_kittest::Harness<'_, SplineKnots>| {
+            h.get_by(|n| n.role() == Role::TextInput).value().unwrap_or_default()
+        };
+        assert_eq!(text(&harness), "2, 5, 8");
+        harness.get_by_label("Knots:").click();
+        harness.run();
+        assert_eq!(*harness.state(), SplineKnots::Count(3));
+        harness.get_by_label("at").click();
+        harness.run();
+        assert_eq!(*harness.state(), SplineKnots::At(Vec::new()));
+        assert_eq!(text(&harness), "");
     }
 }

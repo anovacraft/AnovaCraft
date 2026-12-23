@@ -26,6 +26,9 @@ use stat_reliability::warranty::{WarrantyCohort, WarrantyData, WarrantyForecast,
 
 const DIGITS: usize = 5;
 
+/// Most calendar periods a warranty analysis covers.
+const MAX_PERIODS: usize = 10_000;
+
 fn section(kind: SectionKind, title: impl Into<String>, content: SectionContent) -> ReportSection {
     ReportSection { kind, title: title.into(), content }
 }
@@ -272,10 +275,17 @@ fn gather_triangular(
         cell_row: Vec::new(),
         n_skipped: 0,
     };
+    // A row's calendar period is its position: a blank shipment cell
+    // inside the table still takes up its period (nothing shipped then);
+    // only blank rows after the last shipment are left out.
+    let last_shipment = (0..table.n_rows()).rev().find(|&r| value(table, shipped, r).is_finite());
     let mut period = 0;
     for r in 0..table.n_rows() {
         let n = value(table, shipped, r);
         if !n.is_finite() {
+            if last_shipment.is_some_and(|last| r < last) {
+                period += 1;
+            }
             g.n_skipped += 1;
             continue;
         }
@@ -376,6 +386,11 @@ fn gather_long(
         .iter()
         .flat_map(|b| std::iter::once(b.0).chain(b.3.iter().map(|x| x.0)))
         .fold(f64::NEG_INFINITY, f64::max);
+    if last - first >= MAX_PERIODS as f64 {
+        return Err(invalid(format!(
+            "the periods span more than {MAX_PERIODS} (from {first} to {last}); number the periods 1, 2, 3, …"
+        )));
+    }
     let periods = (last - first) as usize + 1;
     by_ship.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut g = Gathered {
@@ -432,12 +447,20 @@ impl WarrantyAnalysis {
             if Some(c) != label && col.as_numeric().is_none() {
                 return Err(invalid(format!("{} must be numeric", col.name)));
             }
+            // Dates are stored as seconds, which are not period numbers.
+            if Some(c) != label && col.temporal().is_some() {
+                return Err(invalid(format!(
+                    "{} holds dates; give periods as numbers (1, 2, 3, …), for example months since the first \
+                     shipment",
+                    col.name
+                )));
+            }
         }
         if request.families.is_empty() {
             return Err(invalid("choose at least one distribution"));
         }
-        if request.horizon == 0 {
-            return Err(invalid("forecast at least one period"));
+        if request.horizon == 0 || request.horizon > 10_000 {
+            return Err(invalid("forecast between 1 and 10 000 periods ahead"));
         }
         if !(request.confidence > 0.5 && request.confidence < 1.0) {
             return Err(invalid("the confidence level must be between 0.5 and 1"));
@@ -853,6 +876,43 @@ mod tests {
         assert_eq!(lng.data().periods(), tri.data().periods());
         let (a, b) = (&tri.forecast().unwrap().1, &lng.forecast().unwrap().1);
         assert!((a.periods[0].expected - b.periods[0].expected).abs() < 1e-9);
+    }
+
+    /// A blank shipment cell inside the table keeps its calendar period,
+    /// like an excluded row (fix-plan D33, 276); dates and huge period
+    /// spans are refused in the long layout (277).
+    #[test]
+    fn blank_shipments_keep_their_period_and_dates_are_refused() {
+        let t = monthly_warranty_returns();
+        let rows = RowStateManager::new(t.n_rows());
+        let r = request(&t);
+        let WarrantyLayout::Triangular { shipped, .. } = r.layout else { panic!() };
+        let mut blank = t.clone();
+        blank.set_value(1, shipped, stat_data::CellValue::Number(f64::NAN)).unwrap();
+        let mut excluded = rows.clone();
+        excluded.set_excluded([1], true);
+        let a = WarrantyAnalysis::run(&blank, &rows, &r).unwrap();
+        let b = WarrantyAnalysis::run(&t, &excluded, &r).unwrap();
+        assert_eq!(a.data().cohorts(), b.data().cohorts());
+
+        let dates = |name: &str, v: Vec<f64>| {
+            Column::date_time(name, v, stat_data::TemporalDisplay::new(stat_data::TemporalFormat::Date))
+        };
+        let long = |ship: Column, ret: Column| {
+            DataTable::new(
+                "l",
+                vec![ship, ret, Column::numeric("Count", vec![1.0, 2.0]), Column::numeric("Shipped", vec![100.0, 100.0])],
+            )
+            .unwrap()
+        };
+        let req = WarrantyRequest::new(WarrantyLayout::Long { ship_period: 0, return_period: 1, returns: 2, shipped: 3 });
+        let day = 86_400.0;
+        let t = long(dates("Shipped on", vec![0.0, 0.0]), dates("Returned on", vec![30.0 * day, 400.0 * day]));
+        let err = WarrantyAnalysis::run(&t, &RowStateManager::new(2), &req).unwrap_err();
+        assert!(err.to_string().contains("holds dates"), "{err}");
+        let t = long(Column::numeric("Ship", vec![1.0, 1.0]), Column::numeric("Return", vec![2.0, 1e9]));
+        let err = WarrantyAnalysis::run(&t, &RowStateManager::new(2), &req).unwrap_err();
+        assert!(err.to_string().contains("span more than"), "{err}");
     }
 
     #[test]

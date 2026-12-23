@@ -172,8 +172,14 @@ pub struct DesignEvaluation {
     pub average_variance: f64,
     /// The largest relative prediction variance found.
     pub max_variance: f64,
-    /// Where it was found (coded).
+    /// Where it was found (coded): the first of [`max_points`](Self::max_points).
     pub max_at: Vec<f64>,
+    /// Every point found where the relative prediction variance is within
+    /// 10⁻⁹ (relative) of the largest, as symmetric designs tie at several
+    /// corners: points of the search grid and refined maxima, without
+    /// duplicates (points closer than 10⁻⁴ in every coordinate count as one),
+    /// in coordinate order (coded).
+    pub max_points: Vec<Vec<f64>>,
     /// `ln |XᵀX|`.
     pub log_det: f64,
     /// `tr (XᵀX)⁻¹`.
@@ -388,13 +394,24 @@ pub fn evaluate_design_in(
     }
     // The refinement may not leave the region.
     let inside = |x: &[f64]| if !constrained || region.contains(x) { variance(x) } else { f64::NEG_INFINITY };
-    let (mut max_variance, mut max_at) = (f64::NEG_INFINITY, vec![0.0; k]);
-    for (d, x) in best {
-        let (d, x) = refine(&inside, d, x);
-        if d > max_variance {
-            (max_variance, max_at) = (d, x);
-        }
-    }
+    let refined: Vec<(f64, Vec<f64>)> = best.into_iter().map(|(d, x)| refine(&inside, d, x)).collect();
+    let max_variance = refined.iter().map(|(d, _)| *d).fold(f64::NEG_INFINITY, f64::max);
+    // Symmetric designs tie at several points, and which of them comes out a
+    // last bit ahead depends on rounding: keep every grid point and refined
+    // maximum within 10⁻⁹ of the largest variance, in coordinate order.
+    let tied = |d: f64| d >= max_variance - 1e-9 * max_variance.abs();
+    let mut max_points: Vec<Vec<f64>> = grid_points(k)
+        .into_iter()
+        .filter(|x| !constrained || region.contains(x))
+        .filter(|x| tied(variance(x)))
+        .chain(refined.into_iter().filter(|(d, _)| tied(*d)).map(|(_, x)| x))
+        .collect();
+    let order = |a: &Vec<f64>, b: &Vec<f64>| {
+        a.iter().zip(b).map(|(p, q)| p.total_cmp(q)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+    };
+    max_points.sort_by(order);
+    max_points.dedup_by(|a, b| a.iter().zip(b.iter()).all(|(p, q)| (p - q).abs() < 1e-4));
+    let max_at = max_points.first().cloned().unwrap_or_else(|| vec![0.0; k]);
     sample.sort_by(f64::total_cmp);
 
     let nf = n as f64;
@@ -437,6 +454,7 @@ pub fn evaluate_design_in(
         average_variance,
         max_variance,
         max_at,
+        max_points,
         log_det,
         trace_inverse,
         alias_terms,
@@ -510,7 +528,7 @@ fn clean(v: f64) -> f64 {
     }
 }
 
-fn correlation(a: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn correlation(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len() as f64;
     let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
     let sab: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
@@ -679,6 +697,10 @@ mod tests {
         assert!(close(e.g_efficiency, 100.0, 1e-12), "{}", e.g_efficiency);
         assert!(close(e.max_variance, 0.875, 1e-14));
         assert!(e.max_at.iter().all(|v| v.abs() == 1.0));
+        // The 2³ factorial with all interactions but the three-way ties at all eight corners.
+        assert_eq!(e.max_points.len(), 8, "{:?}", e.max_points);
+        assert_eq!(e.max_points[0], [-1.0, -1.0, -1.0]);
+        assert!(e.max_points.iter().all(|x| x.iter().all(|v| v.abs() == 1.0)));
         assert!(close(e.average_variance, 7.0 / 24.0, 1e-14));
         for t in &e.terms {
             assert!(close(t.relative_se, 8f64.powf(-0.5), 1e-14));

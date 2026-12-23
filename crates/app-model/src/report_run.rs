@@ -92,49 +92,49 @@ pub fn run_report(saved: &SavedReport, table: &DataTable, rows: &RowStateManager
             let a = MixedAnalysis::run(table, rows, request)?;
             (a.title(), a.sections())
         }
-        SavedReport::Regularized { request, .. } => {
+        SavedReport::Regularized { request, profilers } => {
             let a = RegularizedAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
         SavedReport::MultipleResponses { request } => {
             let a = crate::multiple_responses::MultipleResponsesAnalysis::run(table, rows, request)?;
             (a.title(), a.sections())
         }
-        SavedReport::DecisionTree { request, .. } => {
+        SavedReport::DecisionTree { request, profilers } => {
             let a = crate::TreeAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::RandomForest { request, .. } => {
+        SavedReport::RandomForest { request, profilers } => {
             let a = crate::ForestAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::BoostedTrees { request, .. } => {
+        SavedReport::BoostedTrees { request, profilers } => {
             let a = crate::BoostAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::PartialLeastSquares { request, .. } => {
+        SavedReport::PartialLeastSquares { request, profilers } => {
             let a = crate::PlsAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::SupportVectorMachine { request, .. } => {
+        SavedReport::SupportVectorMachine { request, profilers } => {
             let a = crate::SvmAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
         SavedReport::FunctionalData { request, .. } => {
             let a = crate::FunctionalAnalysis::run(table, rows, request)?;
             (a.title(), a.sections())
         }
-        SavedReport::Mars { request, .. } => {
+        SavedReport::Mars { request, profilers } => {
             let a = crate::MarsAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::NeuralNetwork { request, .. } => {
+        SavedReport::NeuralNetwork { request, profilers } => {
             let a = crate::NeuralAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
-        SavedReport::GaussianProcess { request, .. } => {
+        SavedReport::GaussianProcess { request, profilers } => {
             let a = crate::GaussianProcessAnalysis::run(table, rows, request)?;
-            (a.title(), a.sections())
+            (a.title(), crate::with_explanation(&a, a.sections(), &profilers.explain))
         }
         SavedReport::SequentialOptimization { request } => {
             let a = crate::SequentialAnalysis::run(table, rows, request)?;
@@ -320,6 +320,10 @@ pub fn run_report(saved: &SavedReport, table: &DataTable, rows: &RowStateManager
             let a = crate::DoseResponseAnalysis::run(table, rows, request)?;
             (a.title(), a.sections())
         }
+        SavedReport::RegressionModel { request, .. } => {
+            let a = crate::RegressionModelAnalysis::run(table, rows, request)?;
+            (a.title(), a.sections())
+        }
         SavedReport::CategoricalLogistic { request } => {
             let a = crate::CategoricalLogisticAnalysis::run(table, rows, request)?;
             (a.title(), a.sections())
@@ -464,6 +468,11 @@ pub fn graph_title(spec: &GraphSpec) -> String {
             }
             return format!("Scatterplot Matrix: {}", cols.join(", "));
         }
+        GraphForm::Margins => {
+            let y = e.y.first().map_or("", String::as_str);
+            let x = e.x.first().map_or("", String::as_str);
+            return format!("Scatter with Margin Histograms: {y} by {x}");
+        }
         GraphForm::ClusterMap(_) => return format!("Clustered Heat Map: {}", e.x.join(", ")),
         GraphForm::Estimation => {
             let y = e.y.first().map_or("", String::as_str);
@@ -554,8 +563,10 @@ pub fn graph_figure(
     let title = graph_title(spec);
     let right = spec.right_axis(table, rows)?;
     let right = right.as_ref().map(|axis| RightView { axis, range: axis.range });
+    // A scatterplot matrix: the height at which its square plots fill the width.
+    let height = stat_viz::export::matrix_figure_height(spec, &frame, &layers, &title, width, right).unwrap_or(height);
     let figure = Figure { title: &title, format, width, height };
-    Ok(export_graph_full(spec, &frame, &layers, &views, figure, GridRules::default(), right))
+    Ok(export_graph_full(spec, &frame, &layers, &views, figure, GridRules::of(&spec.axes), right))
 }
 
 #[cfg(test)]
@@ -615,5 +626,14 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF"));
         let wrong = RowStateManager::new(t.n_rows() + 1);
         assert!(graph_figure(&spec, &t, &wrong, VectorFormat::Svg).is_err());
+        // The graph's own grid settings carry into the saved figure
+        // (fix-plan D31, 282): vertical rules on adds lines.
+        let plain = String::from_utf8(graph_figure(&spec, &t, &rows, VectorFormat::Svg).unwrap()).unwrap();
+        let mut style = stat_viz::plot_style::PlotStyle::default();
+        style.axes.x.grid = stat_viz::axis_settings::GridLines::MajorOnly;
+        spec.axes.style = Some(style);
+        assert_eq!(GridRules::of(&spec.axes), GridRules { vertical: true, horizontal: true });
+        let ruled = String::from_utf8(graph_figure(&spec, &t, &rows, VectorFormat::Svg).unwrap()).unwrap();
+        assert!(ruled.len() > plain.len(), "vertical rules are drawn");
     }
 }

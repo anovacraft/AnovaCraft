@@ -1,5 +1,7 @@
 //! Comparisons of groups beyond the classical one-way ANOVA: tests that do not
-//! assume equal variances, tests of equal variances, and rank-based tests.
+//! assume equal variances, tests of equal variances, and the Kruskal–Wallis
+//! rank test (the two-group rank-sum test is
+//! `stat_inference::nonparametric::rank_sum_test`).
 //!
 //! # Definitions
 //! * **Two-sample t (pooled and Welch).** Difference of means `ȳ₁ − ȳ₂` with
@@ -14,15 +16,12 @@
 //!   (1974): the same on `|yᵢⱼ − medianᵢ|`, robust to non-normality.
 //! * **Bartlett** (1937): `χ² = [(N−k) ln s_p² − Σ(nᵢ−1) ln sᵢ²] / C`,
 //!   `C = 1 + (Σ 1/(nᵢ−1) − 1/(N−k)) / (3(k−1))`, on `k − 1` df.
-//! * **Wilcoxon rank-sum / Mann–Whitney** (two groups): `U₁ = R₁ − n₁(n₁+1)/2`
-//!   from mid-ranks; normal approximation with tie correction
-//!   `σ² = n₁n₂/12 · [(N+1) − Σ(t³−t)/(N(N−1))]` and a continuity correction of ½.
 //! * **Kruskal–Wallis** (1952): `H = [12/(N(N+1)) Σ Rᵢ²/nᵢ − 3(N+1)] / (1 − Σ(t³−t)/(N³−N))`,
 //!   chi-square on `k − 1` df.
 
 use crate::anova::one_way_anova;
 use stat_core::descriptive::median;
-use stat_core::distributions::{ChiSquared, ContinuousDistribution, FisherSnedecor, Normal, StudentsT};
+use stat_core::distributions::{ChiSquared, ContinuousDistribution, FisherSnedecor, StudentsT};
 use stat_core::summation::{mean, sum_iter};
 use stat_core::{Result, StatError};
 
@@ -83,21 +82,9 @@ pub struct VarianceTests {
     pub levene: FTest,
     /// Brown–Forsythe test (deviations from group medians).
     pub brown_forsythe: FTest,
-    /// Bartlett's test.
-    pub bartlett: ChiSquareTest,
-}
-
-/// Wilcoxon rank-sum (Mann–Whitney) test, normal approximation.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RankSumTest {
-    /// Sum of the mid-ranks of the first group.
-    pub rank_sum: f64,
-    /// Mann–Whitney `U` of the first group.
-    pub u_statistic: f64,
-    /// Standardized statistic (with continuity correction).
-    pub z: f64,
-    /// Two-sided p-value.
-    pub p_value: f64,
+    /// Bartlett's test; `None` when a group has no spread, where its
+    /// statistic is undefined (the other two tests still are).
+    pub bartlett: Option<ChiSquareTest>,
 }
 
 fn check_groups<G: AsRef<[f64]>>(groups: &[G], min_size: usize) -> Result<()> {
@@ -202,8 +189,9 @@ pub fn welch_anova<G: AsRef<[f64]>>(groups: &[G]) -> Result<FTest> {
 ///
 /// # Errors
 /// [`StatError::InsufficientData`] if a group has fewer than two values;
-/// [`StatError::InvalidArgument`] for fewer than two groups or a group with
-/// zero variance (Bartlett's statistic is undefined); [`StatError::NonFiniteInput`].
+/// [`StatError::InvalidArgument`] for fewer than two groups;
+/// [`StatError::NonFiniteInput`]. A group with zero variance leaves
+/// [`VarianceTests::bartlett`] empty.
 pub fn variance_tests<G: AsRef<[f64]>>(groups: &[G]) -> Result<VarianceTests> {
     check_groups(groups, 2)?;
     let anova_f = |centers: &[f64]| -> Result<FTest> {
@@ -238,9 +226,7 @@ pub fn variance_tests<G: AsRef<[f64]>>(groups: &[G]) -> Result<VarianceTests> {
     let ns: Vec<f64> = groups.iter().map(|g| g.as_ref().len() as f64).collect();
     let vars: Vec<f64> = groups.iter().map(|g| mean_var(g.as_ref()).1).collect();
     if vars.iter().any(|&v| v <= 0.0) {
-        return Err(StatError::InvalidArgument {
-            message: "Bartlett's test needs every group to have non-zero variance".into(),
-        });
+        return Ok(VarianceTests { levene, brown_forsythe, bartlett: None });
     }
     let n_total: f64 = ns.iter().sum();
     let sp2 = sum_iter(ns.iter().zip(&vars).map(|(n, v)| (n - 1.0) * v)) / (n_total - k);
@@ -248,7 +234,7 @@ pub fn variance_tests<G: AsRef<[f64]>>(groups: &[G]) -> Result<VarianceTests> {
     let c = 1.0 + (sum_iter(ns.iter().map(|n| 1.0 / (n - 1.0))) - 1.0 / (n_total - k)) / (3.0 * (k - 1.0));
     let statistic = numerator / c;
     let bartlett = ChiSquareTest { statistic, df: k - 1.0, p_value: ChiSquared::new(k - 1.0)?.sf(statistic)? };
-    Ok(VarianceTests { levene, brown_forsythe, bartlett })
+    Ok(VarianceTests { levene, brown_forsythe, bartlett: Some(bartlett) })
 }
 
 /// Mid-ranks of all values pooled across groups, returned per group, plus the
@@ -277,29 +263,6 @@ fn pooled_ranks<G: AsRef<[f64]>>(groups: &[G]) -> (Vec<Vec<f64>>, f64) {
         start = end;
     }
     (ranks, ties)
-}
-
-/// Wilcoxon rank-sum (Mann–Whitney) test of `a` against `b`.
-///
-/// # Errors
-/// [`StatError::InsufficientData`] for an empty group; [`StatError::InvalidArgument`]
-/// if all values are tied; [`StatError::NonFiniteInput`] for NaN/±∞.
-pub fn rank_sum_test(a: &[f64], b: &[f64]) -> Result<RankSumTest> {
-    check_groups(&[a, b], 1)?;
-    let (ranks, ties) = pooled_ranks(&[a, b]);
-    let (n1, n2) = (a.len() as f64, b.len() as f64);
-    let n = n1 + n2;
-    let rank_sum = sum_iter(ranks[0].iter().copied());
-    let u = rank_sum - n1 * (n1 + 1.0) / 2.0;
-    let variance = n1 * n2 / 12.0 * ((n + 1.0) - ties / (n * (n - 1.0)));
-    if variance <= 0.0 {
-        return Err(StatError::InvalidArgument { message: "all values are tied".into() });
-    }
-    let centered = u - n1 * n2 / 2.0;
-    let corrected = (centered.abs() - 0.5).max(0.0) * centered.signum();
-    let z = corrected / variance.sqrt();
-    let p_value = (2.0 * Normal::standard().sf(z.abs())?).min(1.0);
-    Ok(RankSumTest { rank_sum, u_statistic: u, z, p_value })
 }
 
 /// Kruskal–Wallis rank test that all groups come from the same distribution.
@@ -372,24 +335,18 @@ mod tests {
         assert!(close(v.levene.p_value, 0.071_285_080_638_160_75, 1e-9));
         assert!(close(v.brown_forsythe.f_statistic, 2.956_066_945_606_695, 1e-12));
         assert!(close(v.brown_forsythe.p_value, 0.077_604_613_781_663_92, 1e-9));
-        assert!(close(v.bartlett.statistic, 5.684_507_221_441_76, 1e-12));
-        assert!(close(v.bartlett.p_value, 0.058_294_145_510_924_16, 1e-9));
+        assert!(close(v.bartlett.unwrap().statistic, 5.684_507_221_441_76, 1e-12));
+        assert!(close(v.bartlett.unwrap().p_value, 0.058_294_145_510_924_16, 1e-9));
     }
 
     #[test]
     fn rank_tests_match() {
-        let r = rank_sum_test(&G1, &G2).unwrap();
-        assert_eq!(r.u_statistic, 0.0);
-        assert!(close(r.p_value, 3.405_235_821_294_760_4e-3, 1e-9));
         let k = kruskal_wallis(&[&G1[..], &G2, &G3]).unwrap();
         assert!(close(k.statistic, 13.710_162_147_050_601, 1e-12));
         assert!(close(k.p_value, 1.054_086_173_648_43e-3, 1e-9));
         // With ties.
         let c = [1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 7.0];
         let d = [2.0, 3.0, 4.0, 4.0, 5.0, 6.0, 6.0, 8.0, 9.0];
-        let r = rank_sum_test(&c, &d).unwrap();
-        assert_eq!(r.u_statistic, 15.5);
-        assert!(close(r.p_value, 0.051_498_148_671_545_51, 1e-9));
         let k = kruskal_wallis(&[&c[..], &d]).unwrap();
         assert!(close(k.statistic, 3.983_967_656_489_612_7, 1e-12));
         assert!(close(k.p_value, 0.045_935_240_981_598_31, 1e-9));
@@ -401,7 +358,6 @@ mod tests {
         assert!(two_sample_t_tests(&[1.0, 1.0], &[2.0, 2.0], 0.95).is_err());
         assert!(welch_anova(&[&[1.0, 2.0][..]]).is_err());
         assert!(welch_anova(&[&[1.0, 1.0][..], &[1.0, 2.0]]).is_err());
-        assert!(rank_sum_test(&[1.0, 1.0], &[1.0]).is_err());
         assert!(kruskal_wallis(&[&[f64::NAN][..], &[1.0]]).is_err());
     }
 
@@ -418,6 +374,19 @@ mod tests {
         }
         let same = variance_tests(&[vec![1.0, 3.0], vec![5.0, 7.0]]).unwrap();
         assert_eq!((same.levene.f_statistic, same.levene.p_value), (0.0, 1.0));
+    }
+
+    /// One group of equal values: Bartlett's statistic is undefined, the
+    /// other two tests are not.
+    #[test]
+    fn a_group_without_spread_keeps_levene_and_brown_forsythe() {
+        // SciPy 1.x `levene(center="mean")` and `center="median"`.
+        let v = variance_tests(&[vec![5.0, 5.0, 5.0], vec![1.0, 2.0, 3.0, 4.0, 6.0]]).unwrap();
+        assert!(close(v.levene.f_statistic, 5.263_537_906_137_184, 1e-12));
+        assert!(close(v.levene.p_value, 0.061_584_885_456_263_58, 1e-9));
+        assert!(close(v.brown_forsythe.f_statistic, 4.240_384_615_384_615, 1e-12));
+        assert!(close(v.brown_forsythe.p_value, 0.085_148_394_657_093_47, 1e-9));
+        assert!(v.bartlett.is_none());
     }
 
     /// Groups of two values with equal spreads ([100.1, 100.2] and [0, 0.1]):

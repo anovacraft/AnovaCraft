@@ -303,7 +303,8 @@ impl FractionalFactorial {
 
     /// Generator, defining-relation and alias notes. Aliases list effects of up
     /// to three factors for every main effect and two-factor interaction that is
-    /// aliased with another effect of order two or less.
+    /// aliased with any of them (in resolution V, a two-factor interaction with
+    /// a three-factor one).
     #[must_use]
     pub fn alias_notes(&self) -> Vec<String> {
         let k = self.k;
@@ -340,7 +341,7 @@ impl FractionalFactorial {
             for &w in &chain {
                 seen.insert(w);
             }
-            if chain.iter().filter(|w| w.count_ones() <= 2).count() > 1 || (e.count_ones() == 1 && chain.len() > 1) {
+            if chain.len() > 1 {
                 chains.push(chain.iter().map(|&w| word_letters(w, k)).collect::<Vec<_>>().join(" = "));
             }
         }
@@ -464,9 +465,15 @@ mod tests {
         let f = fractional_factorial(5, 2).unwrap();
         assert!(f.design.notes.iter().any(|n| n.trim_start().starts_with("A = BD")), "{:?}", f.design.notes);
         assert!(f.design.description.contains("resolution III"));
-        // Resolution V: no low-order aliasing to report.
+        // Resolution V: two-factor interactions are aliased with three-factor
+        // ones (AB = CDE), and the notes say so.
         let f = fractional_factorial(5, 1).unwrap();
-        assert!(f.design.notes.iter().any(|n| n.starts_with("No main effect")));
+        assert!(!f.design.notes.iter().any(|n| n.starts_with("No main effect")), "{:?}", f.design.notes);
+        assert!(f.design.notes.iter().any(|n| n.trim_start() == "AB = CDE"), "{:?}", f.design.notes);
+        assert!(!f.design.notes.iter().any(|n| n.trim_start().starts_with("A =")), "{:?}", f.design.notes);
+        // Resolution VI: nothing of three factors or fewer to report.
+        let f = fractional_factorial(6, 1).unwrap();
+        assert!(f.design.notes.iter().any(|n| n.starts_with("No main effect")), "{:?}", f.design.notes);
     }
 
     #[test]

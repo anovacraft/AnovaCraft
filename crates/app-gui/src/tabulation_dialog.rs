@@ -201,7 +201,7 @@ impl TabulationDialog {
         });
         let picked: Vec<usize> = self.row.into_iter().chain(self.column).chain(self.frequency).collect();
         pick_list(ui, table, "Strata", all, &mut self.strata, &picked, "strat_strata");
-        ui.checkbox(&mut self.stratified.exact, "Fisher's exact test of each table");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.stratified.exact, "Fisher's exact test of each table"));
         let used: Vec<usize> = self.row.into_iter().chain(self.column).chain(self.strata.iter().copied()).collect();
         kit::more_options(ui, |ui| {
             frequency_choice(ui, "strat_freq", table, &mut self.frequency, |i| {
@@ -213,6 +213,9 @@ impl TabulationDialog {
         let Some(column) = self.column else { return Err("Choose the columns column".into()) };
         if row == column || self.strata.contains(&row) || self.strata.contains(&column) {
             return Err("Rows, columns and strata must be different columns".into());
+        }
+        if self.frequency.is_some_and(|f| f == row || f == column || self.strata.contains(&f)) {
+            return Err("The frequency column cannot also be rows, columns or a stratum".into());
         }
         let mut summary = format!("{} by {}", kit::name(table, row), kit::name(table, column));
         if !self.strata.is_empty() {
@@ -292,7 +295,7 @@ fn pick_list(
                     _ => name.to_owned(),
                 };
                 let enabled = !other.contains(&i);
-                let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut on, text));
+                let response = ui.add_enabled(enabled, crate::dialog_kit::CheckBox::new(&mut on, text));
                 // Found by the column name, whatever its position number.
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, format!("{label}: {name}"))
@@ -315,7 +318,7 @@ fn multiway_settings(ui: &mut egui::Ui, r: &mut MultiwayTableRequest) {
         ui.label("In each cell:");
         for f in CellFrequency::ALL {
             let mut on = r.frequencies.contains(&f);
-            if ui.checkbox(&mut on, f.label()).changed() {
+            if ui.add(crate::dialog_kit::CheckBox::new(&mut on, f.label())).changed() {
                 r.frequencies = CellFrequency::ALL
                     .into_iter()
                     .filter(|&x| if x == f { on } else { r.frequencies.contains(&x) })
@@ -327,7 +330,7 @@ fn multiway_settings(ui: &mut egui::Ui, r: &mut MultiwayTableRequest) {
         ui.label("Of each continuous column:");
         for s in CellSummary::ALL {
             let mut on = r.statistics.contains(&s);
-            if ui.checkbox(&mut on, s.label()).changed() {
+            if ui.add(crate::dialog_kit::CheckBox::new(&mut on, s.label())).changed() {
                 r.statistics = CellSummary::ALL
                     .into_iter()
                     .filter(|&x| if x == s { on } else { r.statistics.contains(&x) })
@@ -336,14 +339,14 @@ fn multiway_settings(ui: &mut egui::Ui, r: &mut MultiwayTableRequest) {
         }
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut r.margins, "Totals (All row and column)");
-        ui.checkbox(&mut r.subtotals, "Subtotals of outer levels");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut r.margins, "Totals (All row and column)"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut r.subtotals, "Subtotals of outer levels"));
     });
 }
 
 /// Test settings of a stratified analysis.
 fn stratified_settings(ui: &mut egui::Ui, r: &mut StratifiedRequest) {
-    ui.checkbox(&mut r.exact, "Fisher's exact test of each table");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.exact, "Fisher's exact test of each table"));
     stratified_options(ui, r);
 }
 
@@ -386,4 +389,40 @@ pub fn report_settings(ui: &mut egui::Ui, saved: &mut SavedReport) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::Column;
+
+    fn table() -> DataTable {
+        DataTable::new(
+            "t",
+            vec![
+                Column::text("a", vec!["x".into(), "y".into()]),
+                Column::text("b", vec!["u".into(), "v".into()]),
+                Column::numeric("n", vec![3.0, 4.0]),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// A frequency column chosen as rows after it was set is refused here
+    /// (the report would fail), even with More options closed.
+    #[test]
+    fn the_frequency_column_has_no_other_role() {
+        let mut d = TabulationDialog::new(TabulationTool::Stratified);
+        (d.row, d.column, d.frequency) = (Some(2), Some(1), Some(2));
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut TabulationDialog| {
+                let r = d.contents(ui, &table()).map(|_| ());
+                assert_eq!(r.is_ok(), d.row == Some(0), "{r:?}");
+            },
+            d,
+        );
+        harness.run();
+        harness.state_mut().row = Some(0);
+        harness.run();
+    }
 }

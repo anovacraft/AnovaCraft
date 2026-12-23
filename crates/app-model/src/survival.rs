@@ -109,6 +109,9 @@ pub struct SurvivalAnalysis {
     status_name: Option<String>,
     group_name: Option<String>,
     groups: Vec<SurvivalGroup>,
+    /// The groups' numeric codes when the grouping column has value labels
+    /// (see [`crate::stratified_analysis::label_codes`]).
+    group_codes: Option<Vec<f64>>,
     log_rank: Option<std::result::Result<LogRankTest, String>>,
     n_skipped: usize,
 }
@@ -179,8 +182,15 @@ impl SurvivalAnalysis {
         if used == 0 {
             return Err(invalid("no rows with a usable time (finite and non-negative)"));
         }
+        // Value-labelled numeric codes order the groups (and score the
+        // trend test) by code, not alphabetically by label.
+        let codes = group_col.and_then(|c| crate::stratified_analysis::label_codes(c, &labels));
         let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by(|&a, &b| natural_order(&labels[a], &labels[b]));
+        match &codes {
+            Some(codes) => order.sort_by(|&a, &b| codes[a].total_cmp(&codes[b])),
+            None => order.sort_by(|&a, &b| natural_order(&labels[a], &labels[b])),
+        }
+        let group_codes = codes.map(|codes| order.iter().map(|&g| codes[g]).collect::<Vec<f64>>());
         let groups = order
             .into_iter()
             .map(|g| {
@@ -214,6 +224,7 @@ impl SurvivalAnalysis {
             status_name: status.map(|s| s.0),
             group_name: group_col.map(|c| c.name.clone()),
             groups,
+            group_codes,
             log_rank,
             n_skipped: table.n_rows() - used,
         })
@@ -381,6 +392,7 @@ impl SurvivalAnalysis {
                 membership,
                 estimate: None,
                 risk_table: self.risk_table(options),
+                styles: Vec::new(),
             })),
         }
     }
@@ -449,10 +461,14 @@ impl SurvivalAnalysis {
         }
     }
 
-    /// Scores of the groups for the trend test: their labels when every
-    /// label is a number, otherwise 1, 2, 3, … in the groups' order.
+    /// Scores of the groups for the trend test: their numeric codes when
+    /// the grouping column has value labels, their labels when every label
+    /// is a number, otherwise 1, 2, 3, … in the groups' order.
     #[must_use]
     pub fn trend_scores(&self) -> Vec<f64> {
+        if let Some(codes) = &self.group_codes {
+            return codes.clone();
+        }
         let numeric: Option<Vec<f64>> = self.groups.iter().map(|g| g.label.trim().parse::<f64>().ok()).collect();
         numeric
             .filter(|v| v.iter().all(|x| x.is_finite()))
@@ -749,6 +765,22 @@ mod tests {
     /// The trend test and the number-at-risk table (engine values are
     /// checked against R in `stat_reliability::kaplan_meier`). With two
     /// groups the trend χ² equals the log-rank χ².
+    /// Groups coded 1, 2, 3 with value labels are ordered and scored by
+    /// code (fix-plan D32, 274).
+    #[test]
+    fn labelled_group_codes_order_the_trend() {
+        let times: Vec<f64> = (0..30).map(|i| f64::from(1 + i % 10)).collect();
+        let group: Vec<f64> = (0..30).map(|i| f64::from(i / 10) + 1.0).collect();
+        let mut t = DataTable::new("s", vec![Column::numeric("Time", times), Column::numeric("Dose", group)]).unwrap();
+        let labels = [("1", "Low"), ("2", "Medium"), ("3", "High")].map(|(c, l)| (c.to_owned(), l.to_owned()));
+        t.set_value_labels(1, labels.into_iter().collect()).unwrap();
+        let req = SurvivalRequest { time: 0, status: None, coding: StatusCoding::NonzeroIsCensored, group: Some(1) };
+        let a = SurvivalAnalysis::run(&t, &RowStateManager::new(30), &req).unwrap();
+        let names: Vec<&str> = a.groups().iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(names, ["Low", "Medium", "High"]);
+        assert_eq!(a.trend_scores(), [1.0, 2.0, 3.0]);
+    }
+
     #[test]
     fn trend_and_number_at_risk() {
         let t = leukemia();

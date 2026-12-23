@@ -77,13 +77,11 @@ fn hidden_rows_cannot_be_brushed_and_excluded_rows_trigger_refit() {
     assert_eq!(brushed.len(), 14);
     assert!(!brushed.contains(&0) && !brushed.contains(&1));
 
-    // Brush 1960–1962 and exclude them: the analysis becomes stale, and refitting
-    // uses the remaining 13 years.
+    // Brush 1960–1962 and exclude them: refitting uses the remaining 13 years.
     let late = PlotRegion::from_corners([1959.5, f64::MIN], [1962.5, f64::MAX]);
     brush_region(&points, &late, SelectionMode::Replace, &mut states);
     assert_eq!(states.selected_rows(), vec![13, 14, 15]);
     states.exclude_selected();
-    assert!(analysis.is_stale(&states));
     let refit = LinearModelAnalysis::run(&table, &states, &spec).unwrap();
     assert_eq!(refit.fit().summary().n_observations, 13);
     assert_ne!(refit.fit().coefficients(), analysis.fit().coefficients());

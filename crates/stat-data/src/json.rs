@@ -25,6 +25,7 @@ use crate::table::{Column, ColumnData, DataTable, format_number, is_missing_mark
 use crate::temporal::detect_column;
 use stat_core::{Result, StatError};
 use std::fmt::Write as _;
+use std::collections::HashMap;
 
 /// Nesting deeper than this is rejected, which bounds parser recursion.
 const MAX_DEPTH: usize = 256;
@@ -467,22 +468,36 @@ pub fn read_json_table(name: &str, text: &str) -> Result<DataTable> {
 /// # Errors
 /// [`StatError::InvalidArgument`] for an element that is not an object.
 pub fn table_from_json_rows(name: &str, rows: &[JsonValue]) -> Result<DataTable> {
+    // Names in order of first appearance, and each row's cells, in one pass
+    // with a name → column map (a member repeated within an object counts
+    // once, its first value, as `JsonValue::get` reads it).
     let mut names: Vec<String> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut by_column: Vec<Vec<Option<&JsonValue>>> = Vec::new();
+    let mut filled_in_row: Vec<usize> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let members = row.as_object().ok_or_else(|| invalid(format!("element {i} is not an object")))?;
-        for (k, _) in members {
-            if !names.contains(k) {
+        for (k, v) in members {
+            let j = *index.entry(k.as_str()).or_insert_with(|| {
                 names.push(k.clone());
+                by_column.push(vec![None; rows.len()]);
+                filled_in_row.push(usize::MAX);
+                names.len() - 1
+            });
+            if filled_in_row[j] != i {
+                filled_in_row[j] = i;
+                by_column[j][i] = Some(v);
             }
         }
     }
     let columns = names
         .iter()
-        .map(|key| {
+        .zip(by_column)
+        .map(|(key, column)| {
             // `null` and missing-marker strings such as "NA" are missing in a
             // number or date column; a text column keeps the strings.
             let cells: Vec<Option<&JsonValue>> =
-                rows.iter().map(|r| r.get(key).filter(|v| **v != JsonValue::Null)).collect();
+                column.into_iter().map(|c| c.filter(|v| **v != JsonValue::Null)).collect();
             let marker = |v: &JsonValue| v.as_str().is_some_and(is_missing_marker);
             let values: Vec<Option<&JsonValue>> = cells.iter().map(|c| c.filter(|v| !marker(v))).collect();
             let numeric = values.iter().all(|c| c.is_none_or(|v| v.as_f64().is_some()));
@@ -642,6 +657,16 @@ mod tests {
         assert_eq!(back.column(1).unwrap().data, t.column(1).unwrap().data);
         let empty = DataTable::new("e", vec![]).unwrap();
         assert_eq!(write_json_table(&empty), "[]\n");
+    }
+
+    /// A member repeated within one object counts once, with its first value.
+    #[test]
+    fn repeated_members_keep_their_first_value() {
+        let t = read_json_table("t", r#"[{"a": 1, "b": 5, "a": 2}, {"a": null, "a": 3}]"#).unwrap();
+        assert_eq!(t.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        let a = t.column(0).unwrap().as_numeric().unwrap();
+        assert_eq!(a[0], 1.0);
+        assert!(a[1].is_nan());
     }
 
     #[test]

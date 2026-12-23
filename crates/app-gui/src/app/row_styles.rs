@@ -5,35 +5,56 @@
 
 use super::*;
 
+/// A colour scheme and the row count of each of its levels.
+type SchemePreview = (stat_viz::RowStyleScheme, Vec<usize>);
+
 /// The Colour and marker by column dialog.
 pub(super) struct ColorByDialog {
     /// Document (by id) whose rows are coloured.
     pub(super) document: u64,
     column: Option<usize>,
+    /// The scheme and its rows per level, for (column, table revision).
+    scheme: Option<((usize, u64), Option<SchemePreview>)>,
 }
 
 impl ColorByDialog {
     pub(super) fn new(document: u64, table: &DataTable, column: Option<usize>) -> Self {
         let column = column.or_else(|| (0..table.n_cols()).find(|&j| !crate::dialog_kit::is_continuous(table, j)));
-        Self { document, column }
+        Self { document, column, scheme: None }
     }
 }
 
 /// The levels (or ramp ends) the dialog previews: name, colour, marker.
-fn preview(ui: &mut egui::Ui, scheme: &stat_viz::RowStyleScheme) {
+/// Rows per level of a levels scheme, counted in one pass.
+fn level_counts(scheme: &stat_viz::RowStyleScheme) -> Vec<usize> {
+    match scheme {
+        stat_viz::RowStyleScheme::Levels { levels, codes, .. } => {
+            let mut n = vec![0; levels.len()];
+            for k in codes.iter().flatten() {
+                if let Some(c) = n.get_mut(*k) {
+                    *c += 1;
+                }
+            }
+            n
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn preview(ui: &mut egui::Ui, scheme: &stat_viz::RowStyleScheme, counts: &[usize]) {
     let dark = ui.visuals().dark_mode;
     let swatch = |ui: &mut egui::Ui, color: egui::Color32, shape: egui_plot::MarkerShape| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::hover());
         crate::report_view::paint_marker(ui.painter(), rect.center(), 5.0, shape, color, true);
     };
     match scheme {
-        stat_viz::RowStyleScheme::Levels { levels, codes, .. } => {
+        stat_viz::RowStyleScheme::Levels { levels, .. } => {
             const SHOWN: usize = 24;
             egui::Grid::new("color_by_preview").num_columns(3).striped(true).show(ui, |ui| {
                 for (k, (name, color, marker)) in levels.iter().take(SHOWN).enumerate() {
                     ui.horizontal(|ui| swatch(ui, theme::row_color(*color, dark), theme::row_marker(*marker)));
                     ui.label(name);
-                    let n = codes.iter().filter(|c| **c == Some(k)).count();
+                    let n = counts.get(k).copied().unwrap_or(0);
                     ui.label(RichText::new(count(n, "row", "rows")).weak());
                     ui.end_row();
                 }
@@ -107,12 +128,21 @@ impl StatsApp {
                     return Err("Choose a column".to_owned());
                 };
                 let name = table.columns()[j].name.clone();
-                let Some(scheme) = stat_viz::RowStyleScheme::of(table, &name) else {
+                // Worked out once per column and table state, not every frame.
+                let key = (j, table.revision());
+                if dialog.scheme.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let scheme = stat_viz::RowStyleScheme::of(table, &name).map(|s| {
+                        let counts = level_counts(&s);
+                        (s, counts)
+                    });
+                    dialog.scheme = Some((key, scheme));
+                }
+                let Some((_, Some((scheme, counts)))) = &dialog.scheme else {
                     return Err(format!("“{name}” has no values to colour by"));
                 };
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(crate::dialog_kit::em(ui) * 18.0).show(ui, |ui| {
-                    preview(ui, &scheme);
+                    preview(ui, scheme, counts);
                 });
                 crate::dialog_kit::ready(name.clone(), format!("Colour every row by “{name}”"))
             });

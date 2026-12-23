@@ -148,6 +148,7 @@ impl RecurrenceAnalysis {
         let group_col = request.group.map(column).transpose()?;
         // System id → (group label, rows).
         let mut ids: Vec<String> = Vec::new();
+        let mut id_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut system_group: Vec<String> = Vec::new();
         let mut system_rows: Vec<Vec<(usize, f64, bool)>> = Vec::new();
         let mut used = 0;
@@ -161,7 +162,7 @@ impl RecurrenceAnalysis {
             if group_col.is_some() && label.is_empty() {
                 continue;
             }
-            let k = match ids.iter().position(|s| *s == id) {
+            let k = match id_index.get(&id).copied() {
                 Some(k) => {
                     if system_group[k] != label {
                         return Err(invalid(format!(
@@ -174,6 +175,7 @@ impl RecurrenceAnalysis {
                     k
                 }
                 None => {
+                    id_index.insert(id.clone(), ids.len());
                     ids.push(id);
                     system_group.push(label);
                     system_rows.push(Vec::new());
@@ -384,6 +386,7 @@ impl RecurrenceAnalysis {
                 membership,
                 estimate: Some("Mean cumulative function".to_owned()),
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }

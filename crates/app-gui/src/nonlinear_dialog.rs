@@ -371,7 +371,7 @@ impl NonlinearDialog {
                     });
                 }
                 if grouped {
-                    ui.checkbox(&mut row.shared, "").widget_info(|| {
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut row.shared, "")).widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::Checkbox,
                             true,
@@ -429,6 +429,10 @@ impl NonlinearDialog {
                 ui.end_row();
             }
             if self.kind == Kind::Library && self.group.is_none() {
+                // A curve is not compared with itself.
+                if self.compare_with == Some(self.form) {
+                    self.compare_with = None;
+                }
                 ui.label("Compare with:");
                 egui::ComboBox::from_id_salt("nonlinear_compare")
                     .selected_text(self.compare_with.map_or("No comparison", CurveForm::label))
@@ -455,7 +459,7 @@ impl NonlinearDialog {
                 ui.add(egui::DragValue::new(&mut self.max_iterations).range(1..=10_000));
                 ui.end_row();
             });
-            ui.checkbox(&mut self.profile, "Profile intervals (refits the model along each parameter)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.profile, "Profile intervals (refits the model along each parameter)"));
         });
         let request = self.request(table)?;
         let what = match &request.model {
@@ -596,7 +600,7 @@ impl NonlinearDialog {
             MethodChoice::Outliers => FitMethod::RemoveOutliers { q: self.q_percent / 100.0 },
         };
         request.compare_with =
-            if self.kind == Kind::Library && self.group.is_none() { self.compare_with } else { None };
+            if self.kind == Kind::Library && self.group.is_none() { self.compare_with.filter(|f| *f != self.form) } else { None };
         request.confidence_level = self.level;
         request.profile_intervals = self.profile;
         request.max_iterations = self.max_iterations;
@@ -617,5 +621,29 @@ impl Remember for NonlinearDialog {
         let mut numeric = columns.iter().copied().filter(|&c| kit::is_numeric(table, c));
         self.response = numeric.next();
         self.predictor = numeric.next();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::Column;
+
+    /// A comparison with the fitted curve itself is not sent (the report
+    /// would leave it out without a word).
+    #[test]
+    fn a_curve_is_not_compared_with_itself() {
+        let table = DataTable::new(
+            "t",
+            vec![Column::numeric("x", vec![1.0, 2.0, 3.0, 4.0]), Column::numeric("y", vec![2.0, 3.0, 5.0, 9.0])],
+        )
+        .unwrap();
+        let mut d = NonlinearDialog::new();
+        (d.response, d.predictor) = (Some(1), Some(0));
+        let other = CurveForm::ALL.into_iter().find(|f| *f != d.form).unwrap();
+        d.compare_with = Some(other);
+        assert_eq!(d.request(&table).unwrap().compare_with, Some(other));
+        d.form = other;
+        assert_eq!(d.request(&table).unwrap().compare_with, None);
     }
 }

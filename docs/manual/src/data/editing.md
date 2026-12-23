@@ -13,8 +13,10 @@ right-aligned so their digits line up; a missing number or date shows as a
 faint dot. A computed number with more than ten significant digits (a group
 mean, say) is shown to eight; whole numbers, such as identifiers, are always
 shown in full. Hover over a shortened number for the full value, which is also
-what editing, copying and saving use. Hover over the **?** in the toolbar for a summary of the mouse
-and keyboard controls.
+what editing, copying and saving use. The round **?** button at the end of
+the toolbar (**Editing tips**) summarises the mouse and keyboard controls:
+point at it to see them, or click it to keep them open while you try them (a
+click anywhere else closes them).
 
 ![The data grid with the Longley sample](../images/data-grid.png)
 
@@ -133,17 +135,19 @@ projects.
 
 ## Column charts
 
-**Column charts** on the grid toolbar draws a small chart under each
-column heading, over the rows analyses use (excluded rows and rows outside
-the active subset are left out):
+A small chart under each column heading shows its values, over the rows
+analyses use (excluded rows and rows outside the active subset are left
+out). The charts are on when a table opens; **Column charts** on the grid
+toolbar turns them off and on again for that table.
 
 - a continuous column: a 12-bin histogram;
 - a nominal or ordinal column: a bar per level, at most eight, the most
   frequent kept and the rest pooled into one "other levels" bar;
 - a date column: the values in row order, as a line.
 
-Hover a bar for its range or level and count (and the column's missing
-values); click it to select its rows, with the usual Shift, ⌘/Ctrl and
+Point at a bar and it lights up (a deeper colour on a faintly tinted strip),
+with its range or level and count (and the column's missing values) in a
+tooltip; click it to select its rows, with the usual Shift, ⌘/Ctrl and
 ⌥/Alt modifiers. The charts are recomputed only when the data or the
 excluded rows change.
 
@@ -179,8 +183,8 @@ or the new column has an unused name.
 Data ▸ New random column… (also Edit ▸ Add column ▸ Random values…) adds a column of random draws, one per row, from
 any distribution of the [distribution calculator](../analyses/describe.md#distribution-calculator).
 Choose the distribution and its parameters, the column's name and a **seed**:
-the same seed always gives the same values, so a random column can be
-recreated exactly. The column is added at the end of the table as one
+the same seed always gives the same values, on macOS, Windows and Linux
+alike, so a random column can be recreated exactly. The column is added at the end of the table as one
 undoable step. (Formula columns also have seeded random-number functions for
 values that should follow the rows.) Gamma and beta draws with very small
 shapes (down to about 0.005) are formed on the log scale, so they are never
@@ -310,8 +314,11 @@ pane above the grid then shows the cursor cell's whole value in a
 multi-line editor, with its row, column and length in characters.
 
 - Type in the pane, then **Save** (or ⌘/Ctrl + Enter) to store the text.
-  Moving the cell cursor to another cell stores it too; **Revert** puts back
-  the cell's value.
+  Moving the cell cursor to another cell stores it too, and so do saving,
+  exporting or closing the project, and inserting, deleting or sorting rows
+  or columns. **Revert** puts back the cell's value.
+- If a script or another edit changed the cell while you were typing, your
+  text is not stored over the change. **Revert** shows the cell as it is now.
 - The edit is one cell edit: Edit ▸ Undo reverses it, and reports re-run as
   for any edit. The text is checked against the column's type, so a numeric
   column still takes only numbers (the reason shows above the pane).

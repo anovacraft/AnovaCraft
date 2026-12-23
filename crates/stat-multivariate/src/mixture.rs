@@ -28,7 +28,10 @@
 //! VII `λₖ = tr Wₖ / (nₖ p)`; EEI `diag(W)/n`; VVI `diag(Wₖ)/nₖ`; EEE `W/n`;
 //! VVV `Wₖ/nₖ`. An optional ridge is added to every covariance diagonal
 //! (as `reg_covar` in scikit-learn) to keep the estimates positive
-//! definite. Iterations stop when the log-likelihood changes by less than
+//! definite. With [`MixtureOptions::relative_ridge`] it is scaled by each
+//! column's variance (by their mean for the spherical EII and VII, whose
+//! variance is shared by the columns), so that it does not depend on the
+//! columns' units. Iterations stop when the log-likelihood changes by less than
 //! `tolerance · (1 + |ℓ|)`.
 //!
 //! # Starts
@@ -190,6 +193,9 @@ pub struct MixtureOptions {
     pub tolerance: f64,
     /// Added to every covariance diagonal after each M-step (≥ 0).
     pub ridge: f64,
+    /// Whether `ridge` is a fraction of each column's variance (of their
+    /// mean for EII and VII) rather than an absolute amount.
+    pub relative_ridge: bool,
     /// Seed of the random starts.
     pub seed: u64,
 }
@@ -207,6 +213,7 @@ impl MixtureOptions {
             max_iterations: 1000,
             tolerance: 1e-8,
             ridge: 0.0,
+            relative_ridge: false,
             seed: 1,
         }
     }
@@ -320,7 +327,7 @@ struct Params {
 
 /// M-step from membership probabilities `z`; `None` when a component is
 /// (nearly) empty.
-fn m_step(points: &[Vec<f64>], z: &[Vec<f64>], structure: CovarianceStructure, ridge: f64) -> Option<Params> {
+fn m_step(points: &[Vec<f64>], z: &[Vec<f64>], structure: CovarianceStructure, ridge: &[f64]) -> Option<Params> {
     let (n, p, k) = (points.len(), points[0].len(), z[0].len());
     let nk: Vec<f64> = (0..k).map(|c| z.iter().map(|zi| zi[c]).sum()).collect();
     if nk.iter().any(|&m| m <= 10.0 * f64::EPSILON * n as f64) {
@@ -402,7 +409,7 @@ fn m_step(points: &[Vec<f64>], z: &[Vec<f64>], structure: CovarianceStructure, r
     };
     for c in &mut cov {
         for (a, row) in c.iter_mut().enumerate() {
-            row[a] += ridge;
+            row[a] += ridge[a];
         }
     }
     Some(Params { weights: nk.iter().map(|m| m / nf).collect(), means, cov })
@@ -443,18 +450,37 @@ fn e_step(points: &[Vec<f64>], params: &Params) -> Option<(Vec<Vec<f64>>, f64)> 
     ll.is_finite().then_some((z, ll))
 }
 
+/// The ridge added to each covariance diagonal element.
+fn ridge_per_column(points: &[Vec<f64>], options: &MixtureOptions) -> Vec<f64> {
+    let p = points[0].len();
+    if !options.relative_ridge {
+        return vec![options.ridge; p];
+    }
+    let n = points.len() as f64;
+    let var: Vec<f64> = (0..p)
+        .map(|j| {
+            let m = points.iter().map(|x| x[j]).sum::<f64>() / n;
+            points.iter().map(|x| (x[j] - m).powi(2)).sum::<f64>() / n
+        })
+        .collect();
+    let spherical = matches!(options.structure, CovarianceStructure::Eii | CovarianceStructure::Vii);
+    let mean = var.iter().sum::<f64>() / p as f64;
+    var.iter().map(|&v| options.ridge * (if spherical { mean } else { v }).max(f64::MIN_POSITIVE)).collect()
+}
+
 /// One EM run from membership probabilities `z0`; `None` when it breaks
 /// down (an empty component or a singular covariance).
 fn em(points: &[Vec<f64>], z0: Vec<Vec<f64>>, options: &MixtureOptions) -> Option<GaussianMixture> {
+    let ridge = ridge_per_column(points, options);
     let mut z = z0;
-    let mut params = m_step(points, &z, options.structure, options.ridge)?;
+    let mut params = m_step(points, &z, options.structure, &ridge)?;
     let (mut znew, mut ll) = e_step(points, &params)?;
     let mut converged = false;
     let mut iterations = 0;
     while iterations < options.max_iterations {
         iterations += 1;
         z = znew;
-        let next = m_step(points, &z, options.structure, options.ridge)?;
+        let next = m_step(points, &z, options.structure, &ridge)?;
         let (zn, lln) = e_step(points, &next)?;
         params = next;
         znew = zn;
@@ -525,23 +551,47 @@ pub fn fit_gaussian_mixture(points: &[Vec<f64>], options: &MixtureOptions) -> Re
     if options.ridge.is_nan() || options.ridge < 0.0 {
         return Err(invalid("the ridge must be zero or positive"));
     }
+    let partitions = start_partitions(points, options, None)?;
+    fit_from_partitions(points, &partitions, options)
+}
+
+/// The starting partitions of [`fit_gaussian_mixture`]: they depend on the
+/// data, `k`, the start method, the number of starts and the seed, not on
+/// the covariance structure. `tree` is a Ward tree of `points` to cut
+/// instead of building one.
+fn start_partitions(
+    points: &[Vec<f64>],
+    options: &MixtureOptions,
+    tree: Option<&crate::hierarchical::Dendrogram>,
+) -> Result<Vec<Vec<usize>>> {
+    let (n, k) = (points.len(), options.k);
     let starts = if k == 1 { 1 } else { options.starts };
-    let mut best: Option<GaussianMixture> = None;
-    for s in 0..starts {
-        let labels = if k == 1 {
-            vec![0; n]
-        } else if s == 0 {
-            match options.start {
-                MixtureStart::KMeans => {
-                    k_means(points, &KMeansOptions { seed: options.seed, ..KMeansOptions::new(k) })?.assignments
+    (0..starts)
+        .map(|s| {
+            Ok(if k == 1 {
+                vec![0; n]
+            } else if s == 0 {
+                match (options.start, tree) {
+                    (MixtureStart::KMeans, _) => {
+                        k_means(points, &KMeansOptions { seed: options.seed, ..KMeansOptions::new(k) })?.assignments
+                    }
+                    (MixtureStart::Hierarchical, Some(tree)) => tree.cut(k)?,
+                    (MixtureStart::Hierarchical, None) => hierarchical_clustering(points, Linkage::Ward)?.cut(k)?,
                 }
-                MixtureStart::Hierarchical => hierarchical_clustering(points, Linkage::Ward)?.cut(k)?,
-            }
-        } else {
-            let seed = options.seed.wrapping_add((s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            k_means(points, &KMeansOptions { seed, starts: 1, ..KMeansOptions::new(k) })?.assignments
-        };
-        if let Some(fit) = em(points, one_hot(&labels, k), options) {
+            } else {
+                let seed = options.seed.wrapping_add((s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                k_means(points, &KMeansOptions { seed, starts: 1, ..KMeansOptions::new(k) })?.assignments
+            })
+        })
+        .collect()
+}
+
+/// EM from each partition, keeping the largest likelihood.
+fn fit_from_partitions(points: &[Vec<f64>], partitions: &[Vec<usize>], options: &MixtureOptions) -> Result<GaussianMixture> {
+    let k = options.k;
+    let mut best: Option<GaussianMixture> = None;
+    for labels in partitions {
+        if let Some(fit) = em(points, one_hot(labels, k), options) {
             if best.as_ref().is_none_or(|b| fit.log_likelihood > b.log_likelihood + 1e-10 * b.log_likelihood.abs()) {
                 best = Some(fit);
             }
@@ -652,14 +702,41 @@ pub fn select_gaussian_mixture(
     if let Some(&k) = ks.iter().find(|&&k| k == 0 || k > points.len()) {
         return Err(invalid(format!("cannot fit {k} components to {} rows", points.len())));
     }
-    let jobs: Vec<(CovarianceStructure, usize)> =
-        structures.iter().flat_map(|&s| ks.iter().map(move |&k| (s, k))).collect();
+    // Settings are checked as a single fit would; then the starting
+    // partitions are made once per number of components (one Ward tree
+    // serving every k) and shared by every covariance structure.
+    if base.starts == 0 {
+        return Err(invalid("no mixture could be fitted: use at least one start"));
+    }
+    if base.ridge.is_nan() || base.ridge < 0.0 {
+        return Err(invalid("no mixture could be fitted: the ridge must be zero or positive"));
+    }
+    let tree = if base.start == MixtureStart::Hierarchical && ks.iter().any(|&k| k > 1) {
+        Some(hierarchical_clustering(points, Linkage::Ward))
+    } else {
+        None
+    };
+    let partitions: Vec<std::result::Result<Vec<Vec<usize>>, String>> = ks
+        .par_iter()
+        .map(|&k| {
+            let tree = match &tree {
+                Some(Ok(t)) => Some(t),
+                Some(Err(e)) if k > 1 => return Err(e.to_string()),
+                _ => None,
+            };
+            start_partitions(points, &MixtureOptions { k, ..*base }, tree).map_err(|e| e.to_string())
+        })
+        .collect();
+    let jobs: Vec<(CovarianceStructure, usize, usize)> =
+        structures.iter().flat_map(|&s| ks.iter().enumerate().map(move |(i, &k)| (s, i, k))).collect();
     let candidates: Vec<MixtureCandidate> = jobs
         .par_iter()
-        .map(|&(structure, k)| MixtureCandidate {
+        .map(|&(structure, i, k)| MixtureCandidate {
             structure,
             k,
-            fit: fit_gaussian_mixture(points, &MixtureOptions { k, structure, ..*base }).map_err(|e| e.to_string()),
+            fit: partitions[i].clone().and_then(|p| {
+                fit_from_partitions(points, &p, &MixtureOptions { k, structure, ..*base }).map_err(|e| e.to_string())
+            }),
         })
         .collect();
     let best = candidates

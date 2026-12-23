@@ -1,0 +1,14 @@
+{
+ "version": "1.0.0",
+ "commit": "d2ad2078",
+ "platform": "linux-x86_64",
+ "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+ "profile": "release",
+ "app": "target/release/app-gui",
+ "app_sha256": "7852e3ca3e1c91ff423ff23726569199ba236a13d89af43e6a36ffd10393ee11",
+ "os": "Ubuntu 24.04.5 LTS (Linux)",
+ "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+ "python": "3.13.18",
+ "date": "2026-12-22",
+ "scope": "full"
+}

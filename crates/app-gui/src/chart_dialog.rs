@@ -233,10 +233,9 @@ impl ChartDialog {
             self.kind,
             ChartKind::IndividualsAndMovingRange | ChartKind::MeanAndRange | ChartKind::MeanAndStdDev
         );
-        if !basic && (self.sigma_multiple != 3.0 || self.standard) {
-            return Err("Other σ multiples and standard values apply to individuals, X̄–R and X̄–S charts".into());
-        }
-        if self.standard && self.standard_sigma <= 0.0 {
+        // Other chart kinds ignore the σ multiple and standard values (their
+        // controls are greyed out), so leftovers from a basic chart are fine.
+        if basic && self.standard && self.standard_sigma <= 0.0 {
             return Err("The standard σ must be positive".into());
         }
         if self.kind == ChartKind::ShortRun && self.part.is_none() {
@@ -319,7 +318,7 @@ impl ChartDialog {
                     ui.add(egui::DragValue::new(&mut self.range_span).range(2..=25));
                 });
             }
-            ui.checkbox(&mut self.standard, "Limits from standard (historical) values");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.standard, "Limits from standard (historical) values"));
             if self.standard {
                 ui.horizontal(|ui| {
                     ui.label("Process center:");
@@ -345,7 +344,7 @@ impl ChartDialog {
         .response
         .on_disabled_hover_text("These apply to individuals, X̄–R and X̄–S charts");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.last, "Show only the last");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.last, "Show only the last"));
             ui.add_enabled(self.last, egui::DragValue::new(&mut self.last_count).range(2..=10_000))
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Last subgroups"));
             ui.label("subgroups");

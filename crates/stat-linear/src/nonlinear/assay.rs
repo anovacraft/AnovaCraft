@@ -80,7 +80,8 @@ impl DerivedValue {
 /// `q = g(θ)` at `theta` with covariance `covariance` (`P × P`; NaN rows and
 /// columns for parameters held at a bound are treated as zero variance).
 /// The gradient is taken by central differences with step
-/// `ε^{1/3}·max(|θⱼ|, 10⁻⁸)`.
+/// `ε^{1/3}·max(|θⱼ|, se(θⱼ), 10⁻⁸)`, so an estimate near 0 does not get a
+/// step lost in rounding.
 #[must_use]
 pub fn delta_method(g: &dyn Fn(&[f64]) -> f64, theta: &[f64], covariance: &Matrix, t_critical: f64) -> DerivedValue {
     let q = g(theta);
@@ -91,7 +92,9 @@ pub fn delta_method(g: &dyn Fn(&[f64]) -> f64, theta: &[f64], covariance: &Matri
     let mut grad = vec![0.0; p];
     let mut point = theta.to_vec();
     for j in 0..p {
-        let h = f64::EPSILON.cbrt() * theta[j].abs().max(1e-8);
+        let se = covariance[(j, j)];
+        let se = if se.is_finite() && se > 0.0 { se.sqrt() } else { 0.0 };
+        let h = f64::EPSILON.cbrt() * theta[j].abs().max(se).max(1e-8);
         point[j] = theta[j] + h;
         let up = g(&point);
         point[j] = theta[j] - h;
@@ -361,7 +364,12 @@ mod tests {
         let d = delta_method(&|t: &[f64]| t[0] + t[1], &[1.0, 1.0], &cov, 1.0);
         assert!((d.std_error - 1.0).abs() < 1e-9);
         let d = delta_method(&|t: &[f64]| t[0].ln(), &[-1.0], &Matrix::from_rows(&[vec![1.0]]).unwrap(), 1.0);
-        assert!(d.estimate.is_nan());
+        assert!(d.estimate.is_nan());        // An estimate near 0 with a wide spread: g = θ² has gradient 2θ ≈ 0,
+        // but a step of 10⁻⁸ beside θ = 10⁻¹² lost g in rounding when g also
+        // carries a large constant.
+        let cov = Matrix::from_rows(&[vec![1.0]]).unwrap();
+        let d = delta_method(&|t: &[f64]| 1e6 + 3.0 * t[0], &[1e-12], &cov, 1.0);
+        assert!((d.std_error - 3.0).abs() < 1e-4, "{}", d.std_error);
     }
 
     #[test]

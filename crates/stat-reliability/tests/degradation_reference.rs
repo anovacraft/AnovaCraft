@@ -187,3 +187,67 @@ fn destructive_degradation_matches_scipy() {
         close(got.wald.1, w[1], 3e-3, &format!("F({t}) upper"));
     }
 }
+
+/// The drawn curve is the fitted median, not the location: for the smallest
+/// extreme-value family the two differ by σ·ln ln 2 on the transformed scale
+/// (ln ln 2 = −0.366 512 920 581 664, the median of the standard smallest
+/// extreme-value distribution), and for the normal they coincide.
+#[test]
+fn destructive_median_is_the_distribution_median() {
+    let case = cases().get("destructive").unwrap().clone();
+    let data = DestructiveData {
+        times: nums(case.get("times").unwrap()),
+        values: nums(case.get("values").unwrap()),
+        stresses: nums(case.get("stresses").unwrap()),
+    };
+    for (family, z50) in [(RegressionFamily::Normal, 0.0), (RegressionFamily::SmallestExtremeValue, -0.366_512_920_581_664), (RegressionFamily::LargestExtremeValue, 0.366_512_920_581_664)] {
+        let model = DestructiveModel {
+            family,
+            response: ScaleTransform::Log,
+            time: ScaleTransform::Sqrt,
+            stress: Some(StressVariable::new(StressTransform::Arrhenius)),
+            use_stress: Some(num(case.get("use").unwrap())),
+            threshold: num(case.get("threshold").unwrap()),
+            direction: FailureDirection::Falling,
+        };
+        let fit = fit_destructive(&data, &model).unwrap();
+        let sigma = fit.parameters.last().unwrap().exp();
+        let s = Some(num(case.get("use").unwrap()));
+        for t in [10.0, 100.0, 1000.0] {
+            let shift = fit.median_at(t, s).ln() - fit.location_at(t, s).ln();
+            assert!((shift - sigma * z50).abs() < 1e-12, "{family:?} at {t}: {shift} vs {}", sigma * z50);
+        }
+    }
+}
+
+/// A degradation rate of 10⁻⁶ per hour: the quantile limits are those of
+/// the same data in thousands of hours, rescaled. A fixed differentiation
+/// step of 10⁻⁶ changed the rate's sign and gave no limits.
+#[test]
+fn destructive_limits_do_not_depend_on_the_time_unit() {
+    let times: Vec<f64> = (0..40).map(|i| 500.0 * f64::from(i / 4 + 1)).collect();
+    let noise = |i: i32| 0.0004 * (f64::from((i * 7919) % 17) / 8.0 - 1.0);
+    let values: Vec<f64> = times.iter().enumerate().map(|(i, t)| 10.0 - 1e-6 * t + noise(i as i32)).collect();
+    let model = DestructiveModel {
+        family: RegressionFamily::Normal,
+        response: ScaleTransform::Identity,
+        time: ScaleTransform::Identity,
+        stress: None,
+        use_stress: None,
+        threshold: 9.99,
+        direction: FailureDirection::Falling,
+    };
+    let fit = |scale: f64| {
+        let data = DestructiveData {
+            times: times.iter().map(|t| t / scale).collect(),
+            values: values.clone(),
+            stresses: Vec::new(),
+        };
+        fit_destructive(&data, &model).unwrap().quantile(0.1, None, 0.95)
+    };
+    let (hours, thousands) = (fit(1.0), fit(1000.0));
+    assert!(hours.wald.0.is_finite() && hours.wald.1.is_finite(), "{hours:?}");
+    close(hours.estimate, 1000.0 * thousands.estimate, 1e-6, "t₀.₁");
+    close(hours.wald.0, 1000.0 * thousands.wald.0, 1e-4, "lower");
+    close(hours.wald.1, 1000.0 * thousands.wald.1, 1e-4, "upper");
+}

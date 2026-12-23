@@ -3,7 +3,8 @@ name = "app-model"
 description = "GUI-independent application logic: analysis reports, plot data and linked brushing. The egui front end (app-gui) is a thin layer over this crate."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Above the workspace's 1.85 for `File::try_lock` (recovery folders).
+rust-version = "1.89"
 license.workspace = true
 publish.workspace = true
 
@@ -20,6 +21,9 @@ odbc = ["dep:odbc-api"]
 
 [dependencies]
 calamine = "0.26"
+# Parquet files (File ▸ Open): Snappy, Zstandard and gzip pages only, no Arrow.
+parquet = { version = "60", default-features = false, features = ["snap", "zstd", "flate2-rust_backend"] }
+bytes = "1"
 # Images opened as tables of pixels (File ▸ Open) and saved back (Export ▸ Image).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
 mysql = { version = "28", default-features = false, features = ["default-rust", "rustls-tls-ring"], optional = true }

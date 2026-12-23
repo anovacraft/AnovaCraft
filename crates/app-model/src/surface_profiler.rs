@@ -148,6 +148,15 @@ pub trait SurfaceModel {
     fn observations(&self) -> Vec<Observation> {
         Vec::new()
     }
+
+    /// Exact Shapley values of the prediction at each of `points` from the
+    /// model's trees (TreeSHAP), for tree models; `None` (the default) for
+    /// any other model, whose Shapley values are computed from its
+    /// predictions.
+    fn tree_shapley(&self, points: &[Vec<TermValue>]) -> Option<crate::model_explanation::TreeShapley> {
+        let _ = points;
+        None
+    }
 }
 
 /// Which profilers a model report shows (saved with the project).
@@ -159,11 +168,18 @@ pub struct ProfilerOptions {
     pub show_surface_profiler: bool,
     /// Observed data in the 3-D profiler.
     pub show_observed: bool,
+    /// Model explanation sections (predictive models).
+    pub explain: crate::model_explanation::ExplainOptions,
 }
 
 impl Default for ProfilerOptions {
     fn default() -> Self {
-        Self { show_profiler: true, show_surface_profiler: false, show_observed: false }
+        Self {
+            show_profiler: true,
+            show_surface_profiler: false,
+            show_observed: false,
+            explain: crate::model_explanation::ExplainOptions::default(),
+        }
     }
 }
 
@@ -502,27 +518,14 @@ fn contour_levels(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 /// Contour segments of `level` inside one cell with corners (counter-clockwise
 /// from lower left) `[x, y, value]`, by marching squares.
 fn cell_crossings(corners: &[[f64; 3]; 4], level: f64) -> Vec<([f64; 2], [f64; 2])> {
-    let above: Vec<bool> = corners.iter().map(|c| c[2] >= level).collect();
     // Edge e joins corner e and corner e + 1.
-    let crossing = |e: usize| -> Option<[f64; 2]> {
+    let crossing = |e: usize| -> [f64; 2] {
         let (a, b) = (corners[e], corners[(e + 1) % 4]);
-        if above[e] == above[(e + 1) % 4] {
-            return None;
-        }
         let t = ((level - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0);
-        Some([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
     };
-    let edges: Vec<(usize, [f64; 2])> = (0..4).filter_map(|e| crossing(e).map(|p| (e, p))).collect();
-    match edges.as_slice() {
-        [(_, a), (_, b)] => vec![(*a, *b)],
-        [_, _, _, _] => {
-            // Saddle: cut off each corner whose side differs from the centre's.
-            let centre = corners.iter().map(|c| c[2]).sum::<f64>() / 4.0 >= level;
-            let at = |e: usize| edges.iter().find(|(k, _)| *k == e).map(|(_, p)| *p);
-            (0..4).filter(|&c| above[c] != centre).filter_map(|c| Some((at((c + 3) % 4)?, at(c)?))).collect()
-        }
-        _ => Vec::new(),
-    }
+    let values = corners.map(|c| c[2]);
+    stat_viz::density::cell_edge_pairs(&values, level).iter().map(|&(a, b)| (crossing(a), crossing(b))).collect()
 }
 
 /// An orthographic view of the unit cube `[−1, 1]³` (x, y factors across, the

@@ -16,6 +16,10 @@ use super::*;
 use crate::dialog_kit::{ComboExt, Dialog, Outcome, ready};
 use crate::plot_style_menu::{PasteTarget, StyleRequest};
 
+/// The file requests' titles (the iPad runs the command again under them).
+pub(super) const TEMPLATE_TITLE: &str = "New project from template";
+const TEMPLATE_DATA_TITLE: &str = "Data for the template";
+
 /// The Duplicate on another table dialog.
 pub(super) struct DuplicateDialog {
     /// The document whose report is copied (by id).
@@ -53,6 +57,15 @@ pub(super) struct TemplateDialog {
     folder_mapping: Option<ColumnMapping>,
     /// Problems reading files, shown in the dialog.
     message: Option<String>,
+    /// The table whose "Data file…" was pressed last: the picker's answer
+    /// (on a later frame on iPad) goes to that table only.
+    asking: Option<usize>,
+}
+
+/// Whether table `i` takes a file now: its own button was just pressed, or
+/// it asked last and the picker has an answer waiting.
+fn takes_file(i: usize, clicked: bool, asking: Option<usize>, waiting: impl FnOnce() -> bool) -> bool {
+    clicked || (asking == Some(i) && waiting())
 }
 
 /// "Name (numeric, continuous)".
@@ -233,7 +246,7 @@ impl StatsApp {
         else {
             return;
         };
-        match std::fs::write(&path, text) {
+        match app_model::safe_write::write_file(&path, text) {
             Ok(()) => {
                 let mut message = format!(
                     "Saved the template {}: its reports, graphs, dashboards and plot styles, without data.",
@@ -249,13 +262,21 @@ impl StatsApp {
     }
 
     /// File ▸ New project from template…: ask for the template file.
+    /// (On iPad the picker answers later and this runs again.)
     pub(super) fn new_from_template(&mut self) {
-        let Some(path) = file_io::pick_open_file("New project from template", "Project template", &[TEMPLATE_EXTENSION])
+        let Some(path) = file_io::pick_open_file(TEMPLATE_TITLE, "Project template", &[TEMPLATE_EXTENSION])
         else {
             return;
         };
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| ProjectTemplate::parse(&t).map_err(|e| e.to_string())) {
-            Ok(template) => self.open_template(app_model::file_formats::name_from_path(&path), template),
+        self.new_from_template_file(&path);
+    }
+
+    /// Read the template at `path` and open the New project from template
+    /// dialog for it (also for a template opened from the Finder or
+    /// Explorer, or dropped on the window).
+    pub(super) fn new_from_template_file(&mut self, path: &std::path::Path) {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| ProjectTemplate::parse(&t).map_err(|e| e.to_string())) {
+            Ok(template) => self.open_template(app_model::file_formats::name_from_path(path), template),
             Err(e) => self.error(format!("Could not read {}: {e}", path.display())),
         }
     }
@@ -271,6 +292,7 @@ impl StatsApp {
             sources: (0..n).map(|_| None).collect(),
             folder_mapping: None,
             message: None,
+            asking: None,
         };
         // A one-table template starts on the table shown, if it fits.
         if n == 1
@@ -286,14 +308,15 @@ impl StatsApp {
 
     /// The New project from template dialog, when open.
     pub(super) fn template_dialog(&mut self, ctx: &egui::Context) {
+        // Borrowed, not copied: this runs every frame.
+        fn table_of<'a>(documents: &'a [Document], source: &'a TemplateSource) -> Option<&'a DataTable> {
+            match source {
+                TemplateSource::Open(id) => documents.iter().find(|d| d.id == *id).map(|d| &*d.table),
+                TemplateSource::File(_, t) => Some(t),
+            }
+        }
         let Some(dialog) = &mut self.template else { return };
         let documents = &self.documents;
-        let table_of = |source: &TemplateSource| -> Option<DataTable> {
-            match source {
-                TemplateSource::Open(id) => documents.iter().find(|d| d.id == *id).map(|d| (*d.table).clone()),
-                TemplateSource::File(_, t) => Some(t.clone()),
-            }
-        };
         let mut pick: Option<(Option<usize>, PathBuf)> = None;
         let outcome = Dialog::new("New project from template").creates().without_reset().action("Create").show(ctx, |ui| {
             ui.label(format!("Template: {}", dialog.name));
@@ -343,17 +366,21 @@ impl StatsApp {
                                 }
                             }
                         });
-                    if ui.button("Data file…").clicked()
-                        && let Some(path) = file_io::pick_open_file("Data for the template", "Data", &app_model::file_formats::OPEN_EXTENSIONS)
+                    let clicked = ui.button("Data file…").clicked();
+                    if clicked {
+                        dialog.asking = Some(i);
+                    }
+                    if takes_file(i, clicked, dialog.asking, || file_io::answer_waiting(TEMPLATE_DATA_TITLE))
+                        && let Some(path) = file_io::pick_open_file(TEMPLATE_DATA_TITLE, "Data", &app_model::file_formats::OPEN_EXTENSIONS)
                     {
                         pick = Some((Some(i), path));
                     }
                 });
                 match source {
                     Some((s, mapping)) => {
-                        if let Some(table) = table_of(s) {
-                            mapping_grid(ui, ("template", i), mapping, &table);
-                            if let Err(e) = mapping.pairs(&table) {
+                        if let Some(table) = table_of(documents, s) {
+                            mapping_grid(ui, ("template", i), mapping, table);
+                            if let Err(e) = mapping.pairs(table) {
                                 missing.get_or_insert(e.to_string());
                             }
                         }
@@ -463,4 +490,20 @@ impl StatsApp {
 /// "1 plot" or "n plots".
 fn dialog_kit_count(n: usize) -> String {
     crate::dialog_kit::count(n, "plot", "plots")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes_file;
+
+    /// The picker's late answer (iPad) goes to the table that asked, not
+    /// to the first table drawn.
+    #[test]
+    fn a_late_file_answer_goes_to_the_table_that_asked() {
+        let asking = Some(1);
+        assert!(!takes_file(0, false, asking, || true), "table 1 asked, not table 0");
+        assert!(takes_file(1, false, asking, || true));
+        assert!(!takes_file(1, false, asking, || false), "no answer yet");
+        assert!(takes_file(0, true, asking, || false), "a press takes the file at once (desktop)");
+    }
 }

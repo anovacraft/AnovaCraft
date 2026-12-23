@@ -386,7 +386,16 @@ struct OdeModel<'a> {
     x0: f64,
     x: Vec<f64>,
     failure: Option<String>,
+    /// Step limit of each solve: [`FIT_ODE_STEPS`] while fitting, the
+    /// solver's default when drawing the fitted curve.
+    max_steps: usize,
 }
+
+/// Step limit of each solve while fitting. A normal fit takes about 50 steps
+/// per solve; where the search wanders into a region where the solution
+/// meets a pole, every solve used the solver's default 100,000 steps before
+/// failing, and the fit ran for minutes.
+const FIT_ODE_STEPS: usize = 10_000;
 
 impl OdeModel<'_> {
     fn solve(&mut self, theta: &[f64], xs: &[f64]) -> std::result::Result<Vec<f64>, String> {
@@ -414,7 +423,8 @@ impl OdeModel<'_> {
                 }
             }
         };
-        match solve_initial_value(&mut rhs, self.x0, &[theta[self.initial]], xs, &OdeOptions::default()) {
+        let options = OdeOptions { max_steps: self.max_steps, ..OdeOptions::default() };
+        match solve_initial_value(&mut rhs, self.x0, &[theta[self.initial]], xs, &options) {
             Ok(sol) => Ok(sol.values.into_iter().map(|v| v[0]).collect()),
             Err(e) => Err(failure.map_or_else(|| e.to_string(), |f| format!("{e} ({f})"))),
         }
@@ -543,8 +553,8 @@ impl Setup<'_> {
             _ => vec![0.0; k],
         };
         let mut per_group: Vec<Option<Vec<f64>>> = vec![None; self.groups.len()];
-        if let (Kind::Library { form }, true) = (&self.kind, auto) {
-            if self.groups.len() > 1 {
+        if let (Kind::Library { form }, true) = (&self.kind, auto)
+            && self.groups.len() > 1 {
                 for (g, slot) in per_group.iter_mut().enumerate() {
                     let pos = self.of_group(positions, g);
                     let x: Vec<f64> = pos.iter().map(|&p| self.x[p]).collect();
@@ -552,7 +562,6 @@ impl Setup<'_> {
                     *slot = form.starting_values(&x, &y).ok();
                 }
             }
-        }
         let mut out = Vec::with_capacity(owner.len());
         for &(j, g) in owner {
             let p = &self.settings[j];
@@ -619,6 +628,24 @@ impl Setup<'_> {
         };
         let xs: Vec<Vec<f64>> = groups.iter().map(|g| g.iter().map(|&p| self.x[p]).collect()).collect();
         let ys: Vec<Vec<f64>> = groups.iter().map(|g| g.iter().map(|&p| self.y[p]).collect()).collect();
+        if matches!(self.kind, Kind::Ode { .. }) {
+            // A differential equation's solution is only seen at the distinct
+            // times; with fewer than parameters, they cannot all be estimated
+            // and the search wanders (where the rate meets a pole, slowly).
+            let mut times: Vec<(usize, f64)> =
+                xs.iter().enumerate().flat_map(|(g, x)| x.iter().map(move |&t| (g, t))).collect();
+            times.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            times.dedup();
+            if times.len() < owner.len() {
+                return Err(invalid(format!(
+                    "the model has {} parameters but the data have only {} distinct {}; it needs at least as many \
+                     distinct values as parameters",
+                    owner.len(),
+                    times.len(),
+                    if times.len() == 1 { "value of the predictor" } else { "values of the predictor" }
+                )));
+            }
+        }
         let mut parts: Vec<Box<dyn ModelFunction + '_>> = Vec::with_capacity(n_groups);
         let names: Vec<String> = self.settings.iter().map(|p| p.name.clone()).collect();
         for g in 0..n_groups {
@@ -641,6 +668,7 @@ impl Setup<'_> {
                         x0: *x0,
                         x: xs[g].clone(),
                         failure: None,
+                        max_steps: FIT_ODE_STEPS,
                     }));
                 }
                 Kind::Implicit { text, x, y } => {
@@ -786,6 +814,7 @@ impl Predictor {
                     x0: *x0,
                     x: Vec::new(),
                     failure: None,
+                    max_steps: OdeOptions::default().max_steps,
                 };
                 let xs: Vec<f64> = points.iter().map(|p| p[0]).collect();
                 m.solve(&local, &xs).ok()
@@ -1059,10 +1088,14 @@ impl NonlinearAnalysis {
         };
         let numeric_model: Vec<&[f64]> =
             model_columns.iter().filter_map(|&j| table.columns()[j].as_numeric()).collect();
+        // A blank text cell in a model column is missing, like a missing number.
+        let text_model: Vec<&stat_data::Column> =
+            model_columns.iter().map(|&j| &table.columns()[j]).filter(|c| c.as_numeric().is_none()).collect();
         let x_all = x_col.and_then(|j| table.columns()[j].as_numeric());
         let row_ok = |row: usize| -> bool {
             y_all[row].is_finite()
                 && numeric_model.iter().all(|v| v[row].is_finite())
+                && text_model.iter().all(|c| !c.level_text(row).is_empty())
                 && group_col.is_none_or(|c| !c.level_text(row).is_empty())
                 && weight_col.is_none_or(|w| w[row].is_finite() && w[row] > 0.0)
         };
@@ -1081,25 +1114,43 @@ impl NonlinearAnalysis {
             return Err(invalid("no usable rows"));
         }
         // Data sets: numeric labels ascending, text in order of appearance.
+        // Each label once, with the number stored for it (a numeric or date
+        // column), which the prediction formula tests against.
         let label = |row: usize| group_col.map_or_else(String::new, |c| c.level_text(row));
+        let stored = group_col.and_then(Column::as_numeric);
         let mut groups: Vec<String> = Vec::new();
+        let mut group_values: Vec<f64> = Vec::new();
+        let mut index_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut row_group: Vec<usize> = Vec::with_capacity(used.len());
         for &r in &used {
             let l = label(r);
-            if !groups.contains(&l) {
+            let k = *index_of.entry(l.clone()).or_insert_with(|| {
                 groups.push(l);
+                group_values.push(stored.map_or(f64::NAN, |v| v[r]));
+                groups.len() - 1
+            });
+            row_group.push(k);
+        }
+        if stored.is_some() {
+            let mut order: Vec<usize> = (0..groups.len()).collect();
+            order.sort_by(|&a, &b| group_values[a].total_cmp(&group_values[b]));
+            let mut rank = vec![0; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                rank[old] = new;
+            }
+            groups = order.iter().map(|&k| groups[k].clone()).collect();
+            group_values = order.iter().map(|&k| group_values[k]).collect();
+            for k in &mut row_group {
+                *k = rank[*k];
             }
         }
-        if let Some(v) = group_col.and_then(Column::as_numeric) {
-            let mut keyed: Vec<(f64, String)> = groups
-                .iter()
-                .map(|l| (used.iter().find(|&&r| label(r) == *l).map_or(f64::NAN, |&r| v[r]), l.clone()))
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            groups = keyed.into_iter().map(|(_, l)| l).collect();
-        }
-        let group_index = |row: usize| groups.iter().position(|g| *g == label(row));
-        used.sort_by_key(|&r| group_index(r).unwrap_or(usize::MAX));
-        let group_of: Vec<usize> = used.iter().map(|&r| group_index(r).unwrap_or(0)).collect();
+        let mut paired: Vec<(usize, usize)> = used.iter().copied().zip(row_group).collect();
+        paired.sort_by_key(|&(_, g)| g);
+        used = paired.iter().map(|&(r, _)| r).collect();
+        let group_of: Vec<usize> = paired.iter().map(|&(_, g)| g).collect();
+        let final_index: std::collections::HashMap<&str, usize> =
+            groups.iter().enumerate().map(|(k, g)| (g.as_str(), k)).collect();
+        let group_index = |row: usize| final_index.get(label(row).as_str()).copied();
         let x: Vec<f64> = used.iter().map(|&r| x_all.map_or(f64::NAN, |v| v[r])).collect();
         let y: Vec<f64> = used.iter().map(|&r| y_all[r]).collect();
         let w: Vec<f64> = match request.weighting {
@@ -1397,8 +1448,10 @@ impl NonlinearAnalysis {
             distances = fit.residuals.iter().map(|r| -r).collect();
             let (x_lo, x_hi) = span(&x_used);
             let (y_lo, y_hi) = span(&y_used);
+            // A constant column is padded on its own scale: 1e-12 added to
+            // 2000 is lost to rounding and leaves a one-point grid.
             let pad = |lo: f64, hi: f64| {
-                let d = 0.1 * (hi - lo).max(1e-12);
+                let d = if hi > lo { 0.1 * (hi - lo) } else { 0.1 * lo.abs().max(1.0) };
                 (lo - d, hi + d)
             };
             let ((x_lo, x_hi), (y_lo, y_hi)) = (pad(x_lo, x_hi), pad(y_lo, y_hi));
@@ -1448,8 +1501,15 @@ impl NonlinearAnalysis {
         };
         // Inverse prediction: rows with a response and no predictor value.
         let mut inverse = Vec::new();
-        if let (Some(xv), 1) = (x_all, varied.len()) {
-            if !matches!(kind, Kind::Implicit { .. }) {
+        if let (Some(xv), 1) = (x_all, varied.len())
+            && !matches!(kind, Kind::Implicit { .. }) {
+                // Each data set's range of the predictor, found once.
+                let mut group_ranges = vec![(f64::INFINITY, f64::NEG_INFINITY); groups.len()];
+                for (v, &g) in x_used.iter().zip(&group_used) {
+                    if v.is_finite() && g < group_ranges.len() {
+                        group_ranges[g] = (group_ranges[g].0.min(*v), group_ranges[g].1.max(*v));
+                    }
+                }
                 for r in 0..n {
                     if !(y_all[r].is_finite() && xv[r].is_nan()) || states.is_excluded(r) {
                         continue;
@@ -1458,9 +1518,7 @@ impl NonlinearAnalysis {
                         continue;
                     }
                     let Some(g) = (if group_col.is_some() { group_index(r) } else { Some(0) }) else { continue };
-                    let xg: Vec<f64> =
-                        x_used.iter().zip(&group_used).filter(|(_, gg)| **gg == g).map(|(v, _)| *v).collect();
-                    let range = span(&xg);
+                    let range = group_ranges[g];
                     let w0 = match request.weighting {
                         Weighting::InverseResponseSquared => 1.0 / (y_all[r] * y_all[r]),
                         Weighting::InverseResponse => 1.0 / y_all[r].abs(),
@@ -1468,18 +1526,21 @@ impl NonlinearAnalysis {
                         Weighting::Equal => 1.0,
                     };
                     let mut ev = predictor.evaluator();
+                    // A zero response under 1/Y or 1/Y² weights has an
+                    // infinite weight: its x is still estimated, without
+                    // limits (an infinite half-width never crosses).
+                    let finite_weight = w0.is_finite();
                     let mut at = |v: f64| {
-                        let l = predictor.with_limits_with(&mut ev, fit, g, &[vec![v]], &|_| w0)?;
+                        let l = predictor.with_limits_with(&mut ev, fit, g, &[vec![v]], &|_| if finite_weight { w0 } else { 1.0 })?;
                         let (value, _, (lo, _)) = l[0];
-                        Some((value, value - lo))
+                        Some((value, if finite_weight { value - lo } else { f64::INFINITY }))
                     };
                     inverse.push((r, g, inverse_predict(y_all[r], range, &mut at)));
                 }
             }
-        }
         // Prediction formula.
         let formula =
-            Self::prediction_formula_text(&kind, x_name.as_deref(), &names, &theta, &outcome, &groups, group_col);
+            Self::prediction_formula_text(&kind, x_name.as_deref(), &names, &theta, &outcome, &groups, &group_values, group_col);
         let starts = setup.starts(&all, &outcome.owner, None).unwrap_or_else(|_| vec![f64::NAN; outcome.owner.len()]);
         let automatic_start = outcome.owner.iter().map(|&(k, _)| request.parameters[k].start.is_none()).collect();
         Ok(Self {
@@ -1535,6 +1596,7 @@ impl NonlinearAnalysis {
 
     /// The prediction formula: the library form or formula with the
     /// estimates written in, one branch per data set.
+    #[allow(clippy::too_many_arguments)]
     fn prediction_formula_text(
         kind: &Kind,
         x_name: Option<&str>,
@@ -1542,6 +1604,7 @@ impl NonlinearAnalysis {
         theta: &[f64],
         outcome: &FitOutcome,
         groups: &[String],
+        group_values: &[f64],
         group_col: Option<&Column>,
     ) -> std::result::Result<String, String> {
         let body = |g: usize| -> std::result::Result<String, String> {
@@ -1568,7 +1631,8 @@ impl NonlinearAnalysis {
         let mut text = String::new();
         for (g, label) in groups.iter().enumerate() {
             let test = if col.as_numeric().is_some() {
-                format!("{reference} == {}", float_literal(label.parse::<f64>().unwrap_or(f64::NAN)))
+                // The stored number: a date or value label does not parse.
+                format!("{reference} == {}", float_literal(group_values[g]))
             } else {
                 format!("{reference} == {label:?}")
             };
@@ -1712,15 +1776,14 @@ impl NonlinearAnalysis {
             _ => format!("{} = {}", self.response_name, self.model_text),
         };
         row("Model", model);
-        if let NonlinearModel::Differential { initial, .. } = &self.request.model {
-            if let Kind::Ode { x0, .. } = self.predictor.kind {
+        if let NonlinearModel::Differential { initial, .. } = &self.request.model
+            && let Kind::Ode { x0, .. } = self.predictor.kind {
                 let x = self.x_name.clone().unwrap_or_default();
                 row(
                     "Initial value",
                     format!("{} = {initial} at {x} = {}", self.response_name, format_number(x0, DIGITS)),
                 );
             }
-        }
         if let Some(g) = &self.group_name {
             row("Data sets", format!("{} (by {g}): {}", self.groups.len(), self.groups.join(", ")));
             let shared: Vec<&str> =
@@ -1897,15 +1960,14 @@ impl NonlinearAnalysis {
                 }
             }
         }
-        if let Some(note) = &self.comparison_note {
-            if self.comparisons.is_empty() {
+        if let Some(note) = &self.comparison_note
+            && self.comparisons.is_empty() {
                 return section(
                     SectionKind::NonlinearComparison,
                     "Model Comparison",
                     SectionContent::Note(note.clone()),
                 );
             }
-        }
         section(
             SectionKind::NonlinearComparison,
             "Model Comparison (extra sum-of-squares F test, valid when the simpler model is a special case of the other; AICc)",
@@ -2123,8 +2185,15 @@ impl NonlinearAnalysis {
                     cells.push(format_number(e, DIGITS));
                     cells.push(side(p.lower));
                     cells.push(side(p.upper));
+                    let zero_weighted = p.response == 0.0
+                        && matches!(
+                            self.request.weighting,
+                            Weighting::InverseResponse | Weighting::InverseResponseSquared
+                        );
                     cells.push(if p.several_solutions {
                         "the curve reaches this response more than once; the lowest solution is shown".to_owned()
+                    } else if zero_weighted {
+                        "a zero response has no 1/Y weight, so its limits cannot be computed".to_owned()
                     } else if p.lower.is_none() || p.upper.is_none() {
                         "the interval reaches the end of the standards' range".to_owned()
                     } else {
@@ -2460,15 +2529,14 @@ pub(crate) fn from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport>
                     })
                 })
                 .collect::<Result<_>>()?;
-            if let NonlinearModel::Library { form, .. } = request.model {
-                if settings.len() != form.parameter_names().len() {
+            if let NonlinearModel::Library { form, .. } = request.model
+                && settings.len() != form.parameter_names().len() {
                     return Err(invalid(format!(
                         "nonlinear regression: the {} model has {} parameters",
                         form.label(),
                         form.parameter_names().len()
                     )));
                 }
-            }
             request.parameters = settings;
         }
         Some(_) => return Err(invalid("nonlinear regression: parameters must be a list")),
@@ -2507,11 +2575,10 @@ pub(crate) fn from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport>
         Some("outliers") => FitMethod::RemoveOutliers { q: v.get("q").and_then(JsonValue::as_f64).unwrap_or(0.01) },
         Some(other) => return Err(invalid(format!("nonlinear regression: unknown method {other:?}"))),
     };
-    if let FitMethod::RemoveOutliers { q } = request.method {
-        if !(q > 0.0 && q < 1.0) {
+    if let FitMethod::RemoveOutliers { q } = request.method
+        && !(q > 0.0 && q < 1.0) {
             return Err(invalid("nonlinear regression: q must be between 0 and 1"));
         }
-    }
     if let Some(key) = text("compare") {
         request.compare_with = Some(
             CurveForm::from_key(key).ok_or_else(|| invalid(format!("nonlinear regression: unknown form {key:?}")))?,
@@ -2526,6 +2593,7 @@ pub(crate) fn from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport>
         show_profiler: flag("show_profiler", false),
         show_surface_profiler: flag("show_surface_profiler", defaults.show_surface_profiler),
         show_observed: flag("show_observed", defaults.show_observed),
+        ..Default::default()
     };
     Ok(SavedReport::Nonlinear { request, profilers })
 }
@@ -2876,6 +2944,67 @@ mod tests {
         assert!(a.saveable_columns().iter().any(|c| c.key == "inverse_predicted" && (c.values[12] - x0).abs() < 1e-12));
     }
 
+    /// Fix-plan D30: a grouped fit by a date column writes each group's
+    /// stored number in the formula (249); a constant, large column does not
+    /// break the implicit curve's grid (583); a zero response under 1/Y
+    /// weights is still read off the curve and says why it has no limits
+    /// (590).
+    #[test]
+    fn date_groups_constant_columns_and_zero_responses() {
+        use stat_data::temporal::{TemporalDisplay, TemporalFormat, seconds_from_civil};
+        let base = table();
+        let conc: Vec<f64> = base.column(0).unwrap().as_numeric().unwrap()[..12].to_vec();
+        let rate: Vec<f64> = base.column(1).unwrap().as_numeric().unwrap()[..12].to_vec();
+        let mut c2 = conc.clone();
+        c2.extend(&conc);
+        let mut r2 = rate.clone();
+        r2.extend(rate.iter().map(|r| 0.8 * r));
+        let days: Vec<f64> = (0..24).map(|i| seconds_from_civil(2024, 3, if i < 12 { 1 } else { 8 }, 0, 0, 0.0)).collect();
+        let t = DataTable::new(
+            "g",
+            vec![
+                Column::numeric("Conc", c2),
+                Column::numeric("Rate", r2),
+                Column::date_time("Day", days, TemporalDisplay::new(TemporalFormat::Date)),
+            ],
+        )
+        .unwrap();
+        let rows = RowStateManager::new(24);
+        let req = NonlinearRequest { group: Some(2), ..NonlinearRequest::library(1, 0, CurveForm::MichaelisMenten) };
+        let a = NonlinearAnalysis::run(&t, &rows, &req).unwrap();
+        let cols = a.saveable_columns();
+        let predicted = &cols.iter().find(|c| c.key == "predicted").unwrap().values;
+        let formula = cols.iter().find(|c| c.key == "prediction_formula").unwrap().formula.clone().unwrap();
+        let eval = crate::formula::evaluate(&t, None, &formula, 0..24).unwrap();
+        for (r, v) in eval.values.iter().enumerate() {
+            let crate::formula::FormulaValue::Number(v) = v else { panic!("row {r}: {v:?}\n{formula}") };
+            assert!((v - predicted[r]).abs() < 1e-9 * v.abs(), "row {r}\n{formula}");
+        }
+
+        // Y constant at 2000: no panic in the grid of the implicit curve.
+        let xs: Vec<f64> = (0..10).map(f64::from).collect();
+        let t = DataTable::new("c", vec![Column::numeric("X", xs.clone()), Column::numeric("Y", vec![2000.0; 10])]).unwrap();
+        let req = NonlinearRequest::implicit(&t, 1, "Y - a - b * X", &[("a", 1990.0), ("b", 0.5)]);
+        let _ = NonlinearAnalysis::run(&t, &RowStateManager::new(10), &req);
+
+        // y = 2x − 5 with 1/Y weights; a last row with y = 0 and no x.
+        let mut x = xs.iter().map(|v| v + 1.0).collect::<Vec<_>>();
+        let mut y: Vec<f64> = x.iter().enumerate().map(|(i, v)| 2.0 * v - 5.0 + if i % 2 == 0 { 0.05 } else { -0.05 }).collect();
+        x.push(f64::NAN);
+        y.push(0.0);
+        let t = DataTable::new("z", vec![Column::numeric("X", x), Column::numeric("Y", y)]).unwrap();
+        let mut req = NonlinearRequest::formula(&t, 1, "a + b * X", &[("a", 0.0), ("b", 1.0)]);
+        req.weighting = Weighting::InverseResponse;
+        let a = NonlinearAnalysis::run(&t, &RowStateManager::new(11), &req).unwrap();
+        let (_, p) = a.inverse_predictions()[0];
+        let x0 = p.estimate.expect("the line reaches 0 within the range");
+        assert!((x0 - 2.5).abs() < 0.05, "{x0}");
+        let s = a.sections();
+        let inv = s.iter().find(|x| x.kind == SectionKind::NonlinearInverse).unwrap();
+        let SectionContent::Table(inv) = &inv.content else { panic!() };
+        assert!(inv.rows[0].last().unwrap().contains("zero response"), "{:?}", inv.rows[0]);
+    }
+
     #[test]
     fn differential_equation_matches_the_closed_form() {
         // First-order decay: dC/dt = −k·C, C(0) = C0, i.e. C0·exp(−k·t).
@@ -2897,6 +3026,33 @@ mod tests {
         // The rate may only use the predictor and the response.
         let bad = NonlinearRequest::differential(1, 0, "-k * C * Other", "C0", &[("k", 0.3), ("C0", 9.0)]);
         assert!(NonlinearAnalysis::run(&t, &rows, &bad).is_err());
+    }
+
+    /// With fewer distinct times than parameters the search wandered to
+    /// where the rate meets a pole, and each solve took the solver's full
+    /// 100,000 steps: minutes. It is now refused at once, and each solve
+    /// while fitting stops at a much lower step limit.
+    #[test]
+    fn differential_equation_needs_as_many_distinct_times_as_parameters() {
+        let info = crate::sample::catalog().into_iter().find(|s| s.name.starts_with("Substrate depletion")).unwrap();
+        let sample = (info.build)();
+        let request = sample.reports.iter().find_map(|r| match r.unscoped() {
+            SavedReport::Nonlinear { request, .. } => Some(request.clone()),
+            _ => None,
+        });
+        let request = request.expect("a differential equation report");
+        let mut table = sample.table.clone();
+        let predictor = (0..table.n_cols()).find(|&j| table.column(j).unwrap().name.starts_with("Time")).unwrap();
+        let n = table.n_rows();
+        let name = table.column(predictor).unwrap().name.clone();
+        table.replace_column(predictor, Column::numeric(name, (0..n).map(|i| (i % 2) as f64).collect())).unwrap();
+        let started = std::time::Instant::now();
+        let e = NonlinearAnalysis::run(&table, &RowStateManager::new(n), &request).unwrap_err().to_string();
+        assert!(e.contains("only 2 distinct values"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // The sample itself still fits.
+        assert!(NonlinearAnalysis::run(&sample.table, &RowStateManager::new(n), &request).is_ok());
+        assert!(FIT_ODE_STEPS < OdeOptions::default().max_steps);
     }
 
     #[test]

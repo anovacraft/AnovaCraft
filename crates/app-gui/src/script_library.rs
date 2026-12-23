@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use app_model::project::ProjectScript;
 use eframe::egui::{self, RichText};
+use crate::menus::ContextMenuExt as _;
 
 /// How often the folder is listed again while the section is open.
 const REFRESH: Duration = Duration::from_secs(3);
@@ -81,7 +82,8 @@ impl ScriptLibrary {
         project: Option<(&str, &[ProjectScript])>,
     ) -> Vec<LibraryRequest> {
         let mut requests = Vec::new();
-        let response = egui::CollapsingHeader::new(RichText::new("Scripts").strong())
+        let response = egui::CollapsingHeader::new(crate::theme::kicker_text(ui, "Scripts"))
+            .icon(crate::report_view::chevron_icon)
             .id_salt("script_library")
             .default_open(false)
             .show(ui, |ui| {
@@ -118,7 +120,7 @@ impl ScriptLibrary {
                         if item.clicked() {
                             requests.push(LibraryRequest::File(path.clone(), LibraryOp::Open));
                         }
-                        item.context_menu(|ui| {
+                        item.styled_context_menu(|ui| {
                             for (label, op) in [
                                 ("Run", LibraryOp::Run),
                                 ("Open in Script window", LibraryOp::Open),
@@ -145,7 +147,7 @@ impl ScriptLibrary {
                             if item.clicked() {
                                 requests.push(LibraryRequest::Project(i, ProjectRequest::Open));
                             }
-                            item.context_menu(|ui| {
+                            item.styled_context_menu(|ui| {
                                 for (label, op) in [
                                     ("Run", ProjectRequest::Run),
                                     ("Open in Script window", ProjectRequest::Open),

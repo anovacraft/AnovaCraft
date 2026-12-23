@@ -20,7 +20,9 @@ Every one of these dialogs asks for:
 - **Signal columns** — numeric columns, one report each.
 - **X column** (optional) — the time or position of each sample, numeric
   or date-time. The rows are sorted by it, so the table need not be in
-  order. Without it, the rows are read in table order.
+  order. Without it, the rows are read in table order and each sample's
+  position is its count within its group (0, 1, 2, …), so channels
+  interleaved row by row are each one sample apart.
 - **Samples per unit of time** (only without an x column) — the sampling
   rate, for frequencies in cycles per second (or per your unit of time).
   Left unticked, frequencies are in cycles per sample (per row).
@@ -40,7 +42,9 @@ sample, a jittery clock — the signal is **resampled** onto an even grid at
 that step by linear interpolation, and the report's summary says so.
 Excluded rows and rows with a missing value are left out (and, being
 uneven gaps, are interpolated over); the summary counts them. Two samples
-at the same x in one signal are an error naming the rows.
+at the same x in one signal are an error naming the rows, and so is an x
+value so far off that the even grid would need more than 50 times as many
+samples as the signal has (at least 65,536, at most 16.7 million).
 
 Frequencies are reported in *cycles per unit of x*, *cycles per second*
 for a date-time x, *cycles per unit of time* with a sampling rate, or
@@ -57,7 +61,7 @@ report of each kind.
 
 ## Fourier spectrum
 
-Series and Signals ▸ Fourier spectrum… breaks each signal into sine waves by the
+Series and Signals ▸ Signals and spectra ▸ Fourier spectrum… breaks each signal into sine waves by the
 fast Fourier transform (of any length: lengths with only small prime
 factors directly, others by Bluestein's algorithm), and shows how strong
 each frequency is.
@@ -68,7 +72,7 @@ Options:
   reduce *leakage*, the spreading of a strong tone into neighbouring
   frequencies: Rectangular (none: sharpest peaks, most leakage), **Hann**
   (the default, a good general choice), Hamming, Blackman, Flat-top
-  (accurate peak heights, broad peaks), Kaiser (β = 8.6) and Tukey
+  (accurate peak heights, broad peaks), Kaiser (β = 8.6; any β from 0 to 700 in scripts) and Tukey
   (α = 0.25). Amplitudes are corrected for the window's average, so a
   tone's peak keeps its height.
 - **Remove first** — nothing, **the mean** (the default; otherwise a large
@@ -118,7 +122,7 @@ mains hum and a 120 Hz motor tone above a broad hump from the shaker.
 
 ## Digital filter
 
-Series and Signals ▸ Digital filter… keeps or removes a range of frequencies.
+Series and Signals ▸ Signals and spectra ▸ Digital filter… keeps or removes a range of frequencies.
 
 - **Filter**:
   - **Butterworth** — the flattest pass band (no ripple).
@@ -184,10 +188,13 @@ at 80 Hz removes the 120 Hz motor tone from the microphone.
 
 ## Convolution and correlation
 
-Series and Signals ▸ Convolution and correlation… offers five operations:
+Series and Signals ▸ Signals and spectra ▸ Convolution and correlation… offers five operations:
 
 - **Cross-correlation with a second signal** — the second column is read
-  with the same x and group columns. The correlation at lag ℓ pairs the
+  with the same x and group columns. Both signals are put on one even grid
+  by time (where their time ranges overlap, at the first signal's step,
+  interpolating linearly), so a second signal that starts later, has gaps or
+  is recorded at another spacing still lines up. The correlation at lag ℓ pairs the
   first signal at time t + ℓ with the second at time t, so a peak at a
   **positive lag** means the first signal follows the second by ℓ samples;
   the summary says this in words and gives the lag in time units.
@@ -226,7 +233,7 @@ accelerometer 10 ms after the microphone hears it.
 
 ## Wavelets
 
-Series and Signals ▸ Wavelets… splits a signal into an *approximation* (the
+Series and Signals ▸ Signals and spectra ▸ Wavelets… splits a signal into an *approximation* (the
 smooth part) and *details* at successively coarser scales by the discrete
 wavelet transform: at each level the current approximation is filtered
 into a low-pass half (the next approximation) and a high-pass half (that

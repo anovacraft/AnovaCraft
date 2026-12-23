@@ -1,10 +1,16 @@
 # Reliability
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 How long things last, and when they fail. Life data are special because
 some units are often still working when the study ends (*censored*): we
 know they lasted at least that long. These methods use those rows too.
 
 ![The Reliability menu](../images/guide-menu-reliability.png)
+
+Each heading below except *Planning* is a submenu of the Reliability menu:
+rest the pointer on its name to see its items. **Test plans…**, the only
+item under *Planning*, sits at the end of the menu itself.
 
 ## Life data
 

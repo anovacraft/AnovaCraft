@@ -144,7 +144,7 @@ impl GaugeDialog {
         }
         kit::more_options(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.use_tolerance, "Tolerance (USL − LSL):");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_tolerance, "Tolerance (USL − LSL):"));
                 ui.add_enabled(
                     self.use_tolerance,
                     egui::DragValue::new(&mut self.tolerance).speed(0.01).range(1e-12..=f64::MAX),
@@ -156,10 +156,10 @@ impl GaugeDialog {
                 ui.label("× σ");
             });
             if self.kind == GaugeStudyKind::Crossed {
-                ui.checkbox(
+                ui.add(crate::dialog_kit::CheckBox::new(
                     &mut self.pool_interaction,
                     format!("Pool interaction into error when p > {POOLING_LEVEL}"),
-                );
+                ));
             }
         });
         let Some(part) = self.part else { return Err("Choose a part column".into()) };
@@ -219,8 +219,8 @@ impl GaugeDialog {
     fn expanded_options(&mut self, ui: &mut egui::Ui, table: &DataTable) {
         let all: Vec<usize> = (0..table.n_cols()).collect();
         let name = |i: usize| kit::name(table, i);
-        ui.checkbox(&mut self.parts_within_operators, "Parts nested within operators (destructive test)");
-        ui.checkbox(&mut self.interactions, "Two-factor interactions");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.parts_within_operators, "Parts nested within operators (destructive test)"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.interactions, "Two-factor interactions"));
         ui.label("Extra factors:");
         let mut remove = None;
         egui::Grid::new("gauge_factors").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {

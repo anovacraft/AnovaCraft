@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use app_model::notebook::{CellKind, CellOutput, Notebook, NotebookCell};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
@@ -84,6 +84,34 @@ pub enum NotebookEvent {
     Delete,
     /// Rename the notebook.
     Rename(String),
+}
+
+/// A change to the cells' order.
+#[derive(Clone, Copy, Debug)]
+enum CellMove {
+    /// Two cells trade places.
+    Swap(usize, usize),
+    /// A cell is deleted.
+    Remove(usize),
+    /// A cell is inserted at this position.
+    Insert(usize),
+}
+
+impl CellMove {
+    /// Where the cell at `index` is after the change (`None`: deleted).
+    fn apply(self, index: usize) -> Option<usize> {
+        match self {
+            Self::Swap(a, b) if index == a => Some(b),
+            Self::Swap(a, b) if index == b => Some(a),
+            Self::Swap(..) => Some(index),
+            Self::Remove(r) => match index.cmp(&r) {
+                std::cmp::Ordering::Less => Some(index),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(index - 1),
+            },
+            Self::Insert(k) => Some(if index >= k { index + 1 } else { index }),
+        }
+    }
 }
 
 /// A cell being run.
@@ -180,15 +208,38 @@ impl NotebookWindow {
         let cell = self.running.as_ref()?.cell;
         let kernel = self.kernel.as_ref()?;
         let mut done = None;
-        for reply in kernel.replies.try_iter() {
-            match reply {
-                Reply::Printed(line) => {
+        let mut lost = false;
+        loop {
+            match kernel.replies.try_recv() {
+                Ok(Reply::Printed(line)) => {
                     if let Some(c) = notebook.cells.get_mut(cell) {
                         c.outputs.push(CellOutput::Printed(line));
                     }
                 }
-                Reply::Done(run) => done = Some(*run),
+                Ok(Reply::Done(run)) => done = Some(*run),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    lost = true;
+                    break;
+                }
             }
+        }
+        if done.is_none() && lost {
+            // The worker thread ended without an answer (a panic in an
+            // analysis): the cell failed, and a fresh worker starts next time.
+            // Waiting on it would block every script until a restart.
+            self.running = None;
+            self.queue.clear();
+            self.kernel = None;
+            if let Some(c) = notebook.cells.get_mut(cell) {
+                c.outputs.push(CellOutput::Error {
+                    message: "The notebook stopped unexpectedly while running this cell, and its variables were lost. \
+                              Run the cells again."
+                        .to_owned(),
+                    line: None,
+                });
+            }
+            return None;
         }
         let run = done?;
         self.running = None;
@@ -204,6 +255,45 @@ impl NotebookWindow {
             self.queue.clear();
         }
         Some((cell, run))
+    }
+
+    /// Keep the running cell and the Run all queue on the same cells after
+    /// cells move, so output goes to, and runs start in, the right ones.
+    fn renumber(&mut self, change: CellMove) {
+        if let Some(r) = &mut self.running
+            && let Some(cell) = change.apply(r.cell)
+        {
+            r.cell = cell;
+        }
+        self.queue = self.queue.iter().filter_map(|&c| change.apply(c)).collect();
+    }
+
+    /// The notebook is gone (its project was closed) while a cell runs: stop
+    /// the run and, once the worker answers, forget it, so that other scripts,
+    /// notebook cells and agent calls are not kept waiting for good.
+    pub fn poll_detached(&mut self) {
+        let Some(running) = &self.running else { return };
+        running.cancel.store(true, Ordering::Relaxed);
+        self.queue.clear();
+        let Some(kernel) = &self.kernel else {
+            self.running = None;
+            return;
+        };
+        loop {
+            match kernel.replies.try_recv() {
+                Ok(Reply::Printed(_)) => {}
+                Ok(Reply::Done(_)) => {
+                    self.running = None;
+                    return;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.running = None;
+                    self.kernel = None;
+                    return;
+                }
+            }
+        }
     }
 
     /// The next cell waiting to run (Run all), as a Run event.
@@ -257,7 +347,14 @@ impl NotebookWindow {
         self.sync_editors(notebook.cells.len());
         let mut open = true;
         let mut event = None;
-        egui::Window::new(format!("Notebook — {} in “{project_name}”", notebook.name))
+        // "Notebook — Notebook in …" would stutter: a notebook still under its
+        // default name is just "Notebook in …".
+        let title = if notebook.name.trim().eq_ignore_ascii_case("notebook") {
+            format!("Notebook in “{project_name}”")
+        } else {
+            format!("Notebook — {} in “{project_name}”", notebook.name)
+        };
+        crate::dialog_window::DialogWindow::new(title)
             .id(egui::Id::new(("notebook_window", self.serial)))
             .open(&mut open)
             .default_size([700.0, 640.0])
@@ -319,7 +416,7 @@ impl NotebookWindow {
                 self.sync_editors(notebook.cells.len());
                 self.focus = Some(notebook.cells.len() - 1);
             }
-            crate::menus::menu_button(ui, "Notebook", |ui| {
+            crate::menus::menu_button(ui, "Notebook ▾", |ui| {
                 if ui.button("Clear outputs").clicked() {
                     notebook.clear_outputs();
                     ui.close_menu();
@@ -393,22 +490,26 @@ impl NotebookWindow {
                 notebook.cells.swap(i, i - 1);
                 self.editors.swap(i, i - 1);
                 self.editing.swap(i, i - 1);
+                self.renumber(CellMove::Swap(i, i - 1));
             }
             Some(CellAction::Down(i)) if i + 1 < notebook.cells.len() => {
                 notebook.cells.swap(i, i + 1);
                 self.editors.swap(i, i + 1);
                 self.editing.swap(i, i + 1);
+                self.renumber(CellMove::Swap(i, i + 1));
             }
             Some(CellAction::Delete(i)) => {
                 notebook.cells.remove(i);
                 self.editors.remove(i);
                 self.editing.remove(i);
+                self.renumber(CellMove::Remove(i));
             }
             Some(CellAction::InsertBelow(i, kind)) => {
                 notebook.cells.insert(i + 1, NotebookCell::new(kind, ""));
                 let id = self.editor_id();
                 self.editors.insert(i + 1, CodeEditor::new(id));
                 self.editing.insert(i + 1, kind == CellKind::Text);
+                self.renumber(CellMove::Insert(i + 1));
                 self.focus = Some(i + 1);
             }
             Some(CellAction::ShowReport(table, title)) => event = Some(NotebookEvent::ShowReport { table, title }),
@@ -457,7 +558,7 @@ impl NotebookWindow {
                     if ui.small_button("↑").on_hover_text("Move up").clicked() {
                         action = Some(CellAction::Up(i));
                     }
-                    crate::menus::menu_button(ui, "+", |ui| {
+                    crate::menus::menu_button(ui, "+ ▾", |ui| {
                         if ui.button("Code cell below").clicked() {
                             action = Some(CellAction::InsertBelow(i, CellKind::Code));
                             ui.close_menu();
@@ -638,7 +739,10 @@ fn outputs(ui: &mut egui::Ui, outputs: &[CellOutput], pal: &ScriptPalette, cell:
                 if !title.is_empty() {
                     ui.label(RichText::new(title).strong());
                 }
-                egui::ScrollArea::horizontal().id_salt(("notebook_table", cell, k)).show(ui, |ui| {
+                // Long tables scroll in a box of their own, with cues where rows
+                // or columns are cut off.
+                let height = crate::dialog_kit::em(ui) * 20.0;
+                egui::ScrollArea::both().id_salt(("notebook_table", cell, k)).max_height(height).show(ui, |ui| {
                     egui::Grid::new(("notebook_grid", cell, k)).striped(true).show(ui, |ui| {
                         for c in &table.columns {
                             ui.label(RichText::new(c).strong());
@@ -651,9 +755,73 @@ fn outputs(ui: &mut egui::Ui, outputs: &[CellOutput], pal: &ScriptPalette, cell:
                             ui.end_row();
                         }
                     });
+                    crate::dialog_kit::overflow_cues(ui);
+                    crate::dialog_kit::horizontal_overflow_cues(ui);
                 });
+                if table.rows.len() > 18 {
+                    ui.label(RichText::new(format!("{} rows; scroll to see them all", table.rows.len())).weak().small());
+                }
             }
         }
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deleting, moving or inserting other cells while one runs keeps the
+    /// running cell and the Run all queue on the same cells.
+    #[test]
+    fn running_cell_and_queue_follow_moved_cells() {
+        let mut w = NotebookWindow::new(1, "n", 1);
+        w.running = Some(Running { cell: 3, cancel: Arc::new(AtomicBool::new(false)) });
+        w.queue = VecDeque::from([4, 5]);
+        w.renumber(CellMove::Remove(1));
+        assert_eq!(w.running.as_ref().map(|r| r.cell), Some(2));
+        assert_eq!(w.queue, [3, 4]);
+        w.renumber(CellMove::Swap(3, 2));
+        assert_eq!(w.running.as_ref().map(|r| r.cell), Some(3));
+        assert_eq!(w.queue, [2, 4]);
+        w.renumber(CellMove::Insert(3));
+        assert_eq!(w.running.as_ref().map(|r| r.cell), Some(4));
+        assert_eq!(w.queue, [2, 5]);
+        w.renumber(CellMove::Remove(2));
+        assert_eq!(w.queue, [4], "a deleted waiting cell leaves the queue");
+    }
+
+    /// A worker thread that ends without answering (a panic in an analysis
+    /// a cell called) fails the cell instead of leaving it running for good,
+    /// which kept every other script waiting until a restart.
+    #[test]
+    fn a_worker_that_ends_without_answering_fails_the_cell() {
+        let mut notebook = Notebook::new("N".to_owned());
+        let (jobs, _) = channel::<Job>();
+        let (_, replies) = channel::<Reply>();
+        let mut w = NotebookWindow::new(1, "N", 1);
+        w.kernel = Some(Kernel { jobs, replies });
+        w.running = Some(Running { cell: 0, cancel: Arc::new(AtomicBool::new(false)) });
+        w.queue.push_back(1);
+        assert!(w.poll(&mut notebook).is_none());
+        assert!(!w.is_running() && w.kernel.is_none() && w.queue.is_empty());
+        assert!(matches!(notebook.cells[0].outputs.last(), Some(CellOutput::Error { .. })));
+    }
+
+    /// With its notebook gone, a running cell is cancelled and forgotten once
+    /// the worker answers.
+    #[test]
+    fn a_detached_run_is_cancelled_and_forgotten() {
+        let (jobs, _) = channel::<Job>();
+        let (tx, replies) = channel::<Reply>();
+        let mut w = NotebookWindow::new(1, "N", 1);
+        w.kernel = Some(Kernel { jobs, replies });
+        let cancel = Arc::new(AtomicBool::new(false));
+        w.running = Some(Running { cell: 0, cancel: Arc::clone(&cancel) });
+        w.poll_detached();
+        assert!(cancel.load(Ordering::Relaxed) && w.is_running(), "cancelled, waiting for the worker");
+        drop(tx);
+        w.poll_detached();
+        assert!(!w.is_running());
+    }
 }

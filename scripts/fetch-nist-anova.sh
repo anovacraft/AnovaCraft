@@ -14,8 +14,10 @@ mkdir -p "$dest"
 out="$dest/AtmWtAg.dat"
 curl -fsSL https://www.itl.nist.gov/div898/strd/anova/AtmWtAg.dat -o "$out.tmp"
 # NIST serves the files with DOS line endings; keep them as text with LF.
-tr -d '\r' < "$out.tmp" > "$out"
+# Checked before it replaces the tracked file, so a wrong page leaves it alone.
+tr -d '\r' < "$out.tmp" > "$out.new"
 rm -f "$out.tmp"
-grep -q "Between" "$out" || { echo "unexpected content in $out" >&2; exit 1; }
+grep -q "Between" "$out.new" || { echo "unexpected content from NIST; $out left as it was" >&2; rm -f "$out.new"; exit 1; }
+mv "$out.new" "$out"
 echo "Fetched $out."
 echo "Check it with: cargo test -p stat-strd --test anova_certified -- --nocapture"

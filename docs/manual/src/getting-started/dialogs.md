@@ -33,6 +33,16 @@ work the same way.
 
 ## The foot of the dialog
 
+- The buttons follow desktop convention: **Reset** and **Script** at the
+  left; **Cancel** and the main button at the right, the main button last
+  and filled in the accent blue. Tool windows such as Save plot, Figure page
+  and Run script over a folder put their main action (**Save as…**,
+  **Export page as…**, **Run**) in the same place and colour.
+- Check boxes are small squares (ticked: filled with a white tick), radio
+  buttons circles, so one choice among several never looks like an on/off
+  option. Options that do not apply yet (the meaning of a censor column
+  before one is chosen, a resolution for a vector format) are dimmed, with
+  a note or a hover text saying why.
 - **Run** (analyses) or **Create** (designs and new tables) does the work.
   While something is missing, the button is unavailable and the line above it
   says what to do, marked with ⚠: "Choose a response", "Choose at least one
@@ -49,6 +59,7 @@ work the same way.
   It stays on for other dialogs until you turn it off.
 - **Enter** runs and **Escape** cancels. While you are typing in a field,
   Enter only finishes the field; press **⌘/Ctrl+Enter** to run from there.
+  When **Cancel** or **Reset** has keyboard focus, Enter presses it.
 
 ## More options
 
@@ -61,9 +72,34 @@ a larger seed in a project or script is read as that largest one.
 
 ## Moving and resizing
 
-Dialogs open in the middle of the window. Drag a dialog's title bar to move
-it out of the way of the data, and drag its edges to make it larger. It
-reopens where you left it.
+On macOS, Windows and Linux a dialog opens in a window of its own, with the
+system's title bar, centred over the app's window. Drag its title bar to
+move it anywhere on the screen: out of the way of the data, outside the
+app's window, or onto a second display. It is as tall as its contents and
+grows or shrinks with them (when you choose more options, or show the
+script); drag its edges to make it larger. Close it with Cancel, Escape, its
+close button or ⌘W (Ctrl+W on Windows and Linux). Closed and opened again,
+it reopens where you left it.
+
+- **On macOS** a dialog floats in front of the app's other windows, so
+  clicking in the data grid to select columns leaves it in view; while
+  another app is in front it is hidden, and it comes back with AnovaCraft.
+- **On Windows and Linux** a dialog is an ordinary window: clicking the
+  app's window brings that window to the front. The dialog stays in the
+  taskbar until it is closed.
+- You can still drag a variable from the sidebar onto a dialog's lists.
+- Other windows open the same way: Settings, About, the Script and Notebook
+  windows, Save plot, Figure page and the graph key and note editors.
+- Questions that ask about the window they are in (unsaved changes,
+  restoring unsaved work, removing a table) stay inside that window. So do
+  dialogs asked for from a report or graph in a window of its own: they
+  open inside that window.
+
+Where a dialog is drawn inside a window (those questions, and on the iPad)
+its title bar is plain, in the dialog's own colour, with the name in the
+middle and a small grey × at the right that closes it (it gets a round grey
+backing under the pointer); drag the title bar to move it and its edges to
+resize it.
 
 ## Remembered settings
 
@@ -77,7 +113,7 @@ columns forgets them, as does closing the document.
 
 ## Editing an analysis
 
-Choose **Edit analysis…** at the top of a report's **⋯ Options** menu (or
+Choose **Edit analysis…** in a report's **⋯ Options** menu, below its options (or
 right-click the report's heading). The report's dialog opens with its
 columns and settings filled in. Change what you need, then:
 

@@ -187,14 +187,14 @@ impl MapDialog {
         ui.label("Covariance structures to compare:");
         egui::Grid::new("mixture_structures").num_columns(2).show(ui, |ui| {
             for (i, s) in CovarianceStructure::ALL.into_iter().enumerate() {
-                ui.checkbox(&mut self.structures[i], format!("{} — {}", s.key(), s.label().to_lowercase()));
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.structures[i], format!("{} — {}", s.key(), s.label().to_lowercase())));
                 if i % 2 == 1 {
                     ui.end_row();
                 }
             }
         });
         kit::more_options(ui, |ui| {
-            ui.checkbox(&mut self.standardize_mixture, "Standardize columns before fitting")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize_mixture, "Standardize columns before fitting"))
                 .on_hover_text("Estimates are still reported in the columns' own units");
             ui.horizontal(|ui| {
                 ui.label("First start from:");
@@ -332,7 +332,7 @@ impl MapDialog {
         });
         kit::more_options(ui, |ui| {
             if !self.distances {
-                ui.checkbox(&mut self.standardize, "Standardize columns (recommended when units differ)");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize columns (recommended when units differ)"));
             }
             ui.horizontal(|ui| {
                 ui.label("Dimensions:");
@@ -347,7 +347,7 @@ impl MapDialog {
                         EmbeddingMethod::MetricScaling => "Set the most iterations:",
                         _ => "Set the number of iterations:",
                     };
-                    ui.checkbox(&mut self.custom_iterations, what);
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.custom_iterations, what));
                     ui.add_enabled(
                         self.custom_iterations,
                         egui::DragValue::new(&mut self.iterations).range(10..=10_000),

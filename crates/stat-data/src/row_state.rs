@@ -227,6 +227,21 @@ impl RowStateManager {
         self.saved_revision
     }
 
+    /// Whether `other` has the same state for every row, the selection apart
+    /// (which no analysis reads).
+    #[must_use]
+    pub fn same_apart_from_selection(&self, other: &Self) -> bool {
+        self.saved_revision == other.saved_revision
+            || (self.flags.len() == other.flags.len()
+                && self.flags.iter().zip(&other.flags).all(|(a, b)| a | SELECTED == b | SELECTED)
+                && self.active_subset == other.active_subset
+                && self.style_column == other.style_column
+                && self.subset_names == other.subset_names
+                && self.members == other.members
+                && self.colors == other.colors
+                && self.markers == other.markers)
+    }
+
     /// Put back `revision`, a saved revision these row states had with
     /// exactly the exclusion, hiding, colours, markers and subsets they have
     /// now (an undo that restored them). Passing any other revision breaks
@@ -895,6 +910,11 @@ mod tests {
         m.select([1], SelectionMode::Replace);
         m.clear_selection();
         assert_eq!(m.saved_revision(), s0, "selection is not a saved change");
+        let mut same = RowStateManager::new(3);
+        same.select([2], SelectionMode::Replace);
+        assert!(same.same_apart_from_selection(&m));
+        same.set_color([1], Some(RowColor { r: 1, g: 2, b: 3 }));
+        assert!(!same.same_apart_from_selection(&m));
         m.set_hidden([0], true);
         let s1 = m.saved_revision();
         assert_ne!(s1, s0);

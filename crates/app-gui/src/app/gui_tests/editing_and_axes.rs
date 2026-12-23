@@ -64,7 +64,7 @@ fn typing_in_the_main_grid_edits_the_table_it_shows() {
     let b_name = gui.app().documents[b].name().to_owned();
     gui.app_mut().documents[b].workspace = Workspace::Data;
     gui.run();
-    gui.click("New window");
+    gui.click("Open in window");
     gui.perform(Action::Activate(a));
     gui.app_mut().documents[a].workspace = Workspace::Data;
     gui.run();
@@ -282,4 +282,29 @@ fn removing_a_dashboard_asks_first_and_undo_brings_it_back() {
     gui.menu(&["Edit", "Undo remove dashboard “Greenhouse overview”"]);
     assert_eq!(tiles(&gui).as_ref(), Some(&before), "back with its tiles");
     assert_eq!(gui.app().shown_dashboard(), Some(id), "and shown again");
+}
+
+/// Scrolling the cell being edited out of view keeps what was typed and
+/// ends the edit, instead of leaving an editor nobody can reach.
+#[test]
+fn an_edit_scrolled_out_of_view_is_kept() {
+    let mut gui = Gui::with_sample("Flower measurements");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.app_mut().documents[active].workspace = Workspace::Data;
+    gui.run();
+    let rows = gui.app().documents[active].table.n_rows();
+    gui.grid(vec![GridRequest::InsertRows { at: rows, count: 300 }]);
+    let n = gui.app().documents[active].table.n_rows();
+    let doc = &mut gui.app_mut().documents[active];
+    let table = std::sync::Arc::clone(&doc.table);
+    doc.grid.begin_edit(&table, 0, 0, Some("5.55".to_owned()));
+    gui.run();
+    assert!(gui.app().documents[active].grid.is_editing());
+    gui.app_mut().documents[active].grid.scroll_to_row(n - 1);
+    gui.run();
+    gui.run();
+    let doc = &gui.app().documents[active];
+    assert!(!doc.grid.is_editing(), "the edit ended");
+    assert_eq!(doc.table.column(0).unwrap().cell_text(0), "5.55");
 }

@@ -130,7 +130,7 @@ impl AttributeDialog {
         .response
         .on_hover_text("Each run of consecutive rows with the same value gets its own center line and limits");
         kit::more_options(ui, |ui| {
-            ui.checkbox(&mut self.run_rules, "Apply run rules (patterns as well as points outside the limits)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.run_rules, "Apply run rules (patterns as well as points outside the limits)"));
         });
         let Some(count) = self.count else {
             return Err(match self.kind {

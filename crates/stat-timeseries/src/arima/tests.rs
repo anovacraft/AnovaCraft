@@ -240,6 +240,12 @@ fn stepwise_search_on_simulated_ar2() {
 fn exact_fit_is_reported() {
     let e = fit_arima(&[1.0; 8], &ArimaSpec::new(0, 1, 0), &[], &ArimaOptions::default()).unwrap_err();
     assert!(e.to_string().contains("fits the series exactly"), "{e}");
+    // A straight line with drift: the optimum is finite (a sum of squares of
+    // 10⁻³¹ from rounding) but still an exact fit.
+    let line: Vec<f64> = (0..40).map(|t| 0.1 * f64::from(t)).collect();
+    let spec = ArimaSpec { constant: true, ..ArimaSpec::new(0, 1, 0) };
+    let e = fit_arima(&line, &spec, &[], &ArimaOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("fits the series exactly"), "{e}");
 }
 
 /// A huge seasonal period is refused before any polynomial is allocated.
@@ -250,4 +256,129 @@ fn huge_period_is_refused() {
         let spec = ArimaSpec::new(0, 0, 0).seasonal(1, 1, 0, period);
         assert!(matches!(fit_arima(&y, &spec, &[], &ArimaOptions::default()), Err(StatError::InsufficientData { .. })));
     }
+}
+
+/// The forecast recursion as first written: dense products with T,
+/// scanning every entry for zeros.
+fn forecast_integrated_dense(st: &ForecastState, horizon: usize) -> (Vec<f64>, Vec<f64>) {
+    let r = st.a.len();
+    let nd = st.delta.len();
+    let s = r + nd;
+    let mut phi = st.phi.clone();
+    phi.resize(r, 0.0);
+    let mut rvec = vec![1.0];
+    rvec.extend_from_slice(&st.theta);
+    rvec.resize(r, 0.0);
+    // Transition matrix (row-major).
+    let mut t = vec![0.0; s * s];
+    for i in 0..r {
+        t[i * s] = phi[i];
+        if i + 1 < r {
+            t[i * s + i + 1] = 1.0;
+        }
+    }
+    if nd > 0 {
+        t[r * s] = 1.0;
+        for j in 0..nd {
+            t[r * s + r + j] = st.delta[j];
+        }
+        for j in 1..nd {
+            t[(r + j) * s + r + j - 1] = 1.0;
+        }
+    }
+    let mut z = vec![0.0; s];
+    z[0] = 1.0;
+    z[r..].copy_from_slice(&st.delta);
+    let mut a = st.a.clone();
+    a.extend_from_slice(&st.lags);
+    let mut p = vec![0.0; s * s];
+    for i in 0..r {
+        for j in 0..r {
+            p[i * s + j] = st.p[i * r + j];
+        }
+    }
+    let mut mean = Vec::with_capacity(horizon);
+    let mut var = Vec::with_capacity(horizon);
+    let mut tp = vec![0.0; s * s];
+    for _ in 0..horizon {
+        mean.push(z.iter().zip(&a).map(|(zi, ai)| zi * ai).sum());
+        let mut v = 0.0;
+        for i in 0..s {
+            if z[i] == 0.0 {
+                continue;
+            }
+            for j in 0..s {
+                v += z[i] * p[i * s + j] * z[j];
+            }
+        }
+        var.push(v);
+        let an: Vec<f64> = (0..s).map(|i| (0..s).map(|j| t[i * s + j] * a[j]).sum()).collect();
+        a = an;
+        for i in 0..s {
+            for j in 0..s {
+                tp[i * s + j] = (0..s).filter(|&k| t[i * s + k] != 0.0).map(|k| t[i * s + k] * p[k * s + j]).sum();
+            }
+        }
+        for i in 0..s {
+            for j in 0..s {
+                let mut v: f64 = (0..s).filter(|&k| t[j * s + k] != 0.0).map(|k| tp[i * s + k] * t[j * s + k]).sum();
+                if i < r && j < r {
+                    v += rvec[i] * rvec[j];
+                }
+                p[i * s + j] = v;
+            }
+        }
+    }
+    (mean, var)
+}
+
+/// A state for `forecast_integrated`: AR(1) with a seasonal MA term at lag
+/// `period`, one regular and one seasonal difference.
+fn seasonal_state(period: usize) -> ForecastState {
+    let mut rng = Rng::new(period as u64);
+    let mut theta = vec![0.0; period];
+    theta[0] = 0.3;
+    theta[period - 1] = -0.6;
+    let r = period + 1;
+    // (1 − B)(1 − B^period) = 1 − B − B^period + B^(period+1).
+    let mut delta = vec![0.0; period + 1];
+    delta[0] = 1.0;
+    delta[period - 1] += 1.0;
+    delta[period] = -1.0;
+    let a: Vec<f64> = (0..r).map(|_| rng.normal()).collect();
+    let mut p = vec![0.0; r * r];
+    for i in 0..r {
+        p[i * r + i] = 1.0 + rng.next_f64();
+        if i + 1 < r {
+            p[i * r + i + 1] = 0.2;
+            p[(i + 1) * r + i] = 0.2;
+        }
+    }
+    ForecastState {
+        n: 0,
+        phi: vec![0.5],
+        theta,
+        delta,
+        a,
+        p,
+        lags: (0..period + 1).map(|_| rng.normal()).collect(),
+        constant: None,
+        regressors: 0,
+        inputs: Vec::new(),
+    }
+}
+
+/// Products with only the non-zero entries of T give the dense results
+/// exactly, and a long seasonal period forecasts in moments.
+#[test]
+fn sparse_forecast_products_equal_the_dense_ones() {
+    for period in [4, 12, 30] {
+        let st = seasonal_state(period);
+        assert_eq!(forecast_integrated(&st, 2 * period + 3), forecast_integrated_dense(&st, 2 * period + 3));
+    }
+    let st = seasonal_state(366);
+    let start = std::time::Instant::now();
+    let (mean, var) = forecast_integrated(&st, 20);
+    assert!(mean.iter().chain(&var).all(|v| v.is_finite()));
+    assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
 }

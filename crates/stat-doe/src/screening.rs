@@ -24,6 +24,7 @@
 //! `q ≡ 1 mod 4`, antisymmetric when `q ≡ 3 mod 4`).
 
 use crate::design::{Design, Factor, PointType, default_factor_names};
+use crate::evaluation::correlation;
 use stat_core::{Result, StatError};
 
 /// First rows of the cyclic Plackett–Burman designs.
@@ -76,13 +77,52 @@ pub fn plackett_burman_runs(k: usize, n: usize) -> Result<Design> {
     let m = pb_matrix(n)
         .ok_or_else(|| invalid(format!("supported Plackett–Burman run sizes are {PLACKETT_BURMAN_SIZES:?}")))?;
     let runs: Vec<Vec<f64>> = m.into_iter().map(|r| r[..k].to_vec()).collect();
+    let note = interaction_note(&runs, k);
     let factors = default_factor_names(k).into_iter().map(Factor::coded).collect();
     let mut d =
         Design::new(format!("Plackett–Burman, {k} factors ({n} runs)"), factors, runs, vec![PointType::Factorial; n])?;
-    d.notes.push(
-        "Main effects are orthogonal; each two-factor interaction is partially aliased with main effects.".to_owned(),
-    );
+    d.notes.push(note.to_owned());
     Ok(d)
+}
+
+/// How the two-factor interactions of a ±1 design with orthogonal columns
+/// relate to its main effects. In the power-of-two (Sylvester) sizes each
+/// interaction column equals another column of the matrix, so it is fully
+/// aliased with that factor or, when no factor uses that column, clear of
+/// all of them; in the other sizes interactions are partially aliased with
+/// many main effects (Plackett & Burman 1946).
+fn interaction_note(runs: &[Vec<f64>], k: usize) -> &'static str {
+    let n = runs.len() as f64;
+    let (mut full, mut partial, mut clear) = (false, false, false);
+    for a in 0..k {
+        for b in a + 1..k {
+            let mut any = false;
+            for c in (0..k).filter(|&c| c != a && c != b) {
+                let r: f64 = runs.iter().map(|row| row[a] * row[b] * row[c]).sum::<f64>().abs() / n;
+                if r > 1.0 - 1e-9 {
+                    full = true;
+                    any = true;
+                } else if r > 1e-9 {
+                    partial = true;
+                    any = true;
+                }
+            }
+            clear |= !any;
+        }
+    }
+    match (full, partial, clear) {
+        (false, false, _) => "Main effects are orthogonal; no two-factor interaction is aliased with a main effect.",
+        (_, true, _) => {
+            "Main effects are orthogonal; each two-factor interaction is partially aliased with main effects."
+        }
+        (true, false, false) => {
+            "Main effects are orthogonal; each two-factor interaction is fully aliased with a main effect."
+        }
+        (true, false, true) => {
+            "Main effects are orthogonal; each two-factor interaction is either fully aliased with one main effect \
+             or clear of all of them."
+        }
+    }
 }
 
 /// A finite field `GF(p^e)` with elements numbered `0..q` (base-`p` digits are
@@ -341,19 +381,6 @@ pub struct DsdSummary {
     pub quadratic_se: f64,
 }
 
-/// Pearson correlation of two columns (NaN if either is constant).
-fn correlation(a: &[f64], b: &[f64]) -> f64 {
-    let n = a.len() as f64;
-    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
-    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
-    for (x, y) in a.iter().zip(b) {
-        sab += (x - ma) * (y - mb);
-        saa += (x - ma).powi(2);
-        sbb += (y - mb).powi(2);
-    }
-    if saa <= 0.0 || sbb <= 0.0 { f64::NAN } else { sab / (saa * sbb).sqrt() }
-}
-
 fn dsd_summary(runs: &[Vec<f64>], order: usize) -> DsdSummary {
     let n = runs.len();
     let k = runs.first().map_or(0, Vec::len);
@@ -492,6 +519,20 @@ mod tests {
         assert!(plackett_burman(0).is_err());
         assert!(plackett_burman_runs(12, 12).is_err());
         assert!(plackett_burman_runs(5, 28).is_err());
+    }
+
+    /// 7 factors in 8 runs: A×B equals another factor's column. 2 factors in
+    /// 8 runs: the interaction is a column no factor uses. 4 factors: some of
+    /// each. 12 and 24 runs: partial.
+    #[test]
+    fn interaction_notes_match_the_aliasing() {
+        let note = |k, n| plackett_burman_runs(k, n).unwrap().notes.join(" ");
+        assert!(note(7, 8).contains("fully aliased with a main effect"), "{}", note(7, 8));
+        assert!(note(2, 8).contains("no two-factor interaction is aliased"), "{}", note(2, 8));
+        assert!(note(4, 8).contains("either fully aliased"), "{}", note(4, 8));
+        assert!(note(15, 16).contains("fully aliased with a main effect"));
+        assert!(note(11, 12).contains("partially aliased"));
+        assert!(note(23, 24).contains("partially aliased"));
     }
 
     #[test]

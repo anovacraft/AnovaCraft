@@ -4,12 +4,12 @@
 
 use crate::dialog_kit::ComboExt as _;
 use app_model::Project;
-use app_model::doe::{DesignKind, DesignRequest, DsdOptions, create_design, design_project, dsd_comparison_table};
+use app_model::doe::{DesignKind, DesignRequest, DsdOptions, create_design, design_project, design_project_from, dsd_comparison_table};
 use eframe::egui::{self, RichText};
 use stat_data::DataTable;
 use stat_doe::factorial::{fractional_factorial, resolution_label, tabulated_fractions};
 use stat_doe::screening::MAX_DSD_CENTER_RUNS;
-use stat_doe::{AxialDistance, ChangeLevel, Factor, ModelFormula, Units, default_factor_names};
+use stat_doe::{AxialDistance, ChangeLevel, Design, Factor, ModelFormula, Units, default_factor_names};
 use stat_doe::{ScreeningFactor, categorical_screening};
 use stat_doe::{SpaceFillingKind, space_filling};
 
@@ -58,7 +58,7 @@ enum AlphaChoice {
     Custom,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 struct FactorRow {
     name: String,
     low: f64,
@@ -73,13 +73,23 @@ struct FactorRow {
     categorical: bool,
 }
 
-/// A design preview: its description, number of runs and factor names.
-type DesignPreview = (String, usize, Vec<String>);
+/// A design preview: its description, number of runs and notes, and the
+/// table and design it was made from (for the exact request kept beside it,
+/// which Create then uses rather than searching again).
+type DesignPreview = (String, usize, Vec<String>, std::sync::Arc<(DataTable, Design)>);
+
+/// Seconds the settings of a searched design (optimal, split-plot,
+/// categorical screening) must stay unchanged before it is made, so typing
+/// or dragging a number does not run the search at every step.
+const SEARCH_PAUSE: f64 = 0.4;
 
 #[derive(Clone)]
 pub struct DesignDialog {
     kind: usize,
     factors: Vec<FactorRow>,
+    /// Factors taken away by lowering the count (typing "10" over "5"
+    /// passes through "1"): they come back as they were when it rises.
+    removed_factors: Vec<FactorRow>,
     fraction: usize,
     alpha: AlphaChoice,
     custom_alpha: f64,
@@ -113,8 +123,13 @@ pub struct DesignDialog {
     /// factor interactions in the model.
     default_runs: bool,
     interactions: bool,
-    /// The request the preview was computed for, and the preview.
-    preview: Option<(DesignRequest, Result<DesignPreview, String>)>,
+    /// What the preview depends on ([`preview_key`]), the request it was
+    /// computed for, and the preview.
+    preview: Option<(DesignRequest, DesignRequest, Result<DesignPreview, String>)>,
+    /// A changed key for a searched design and when it last changed.
+    pending: Option<(DesignRequest, f64)>,
+    /// Center runs in the previewed design (shown while Default is ticked).
+    preview_centers: usize,
 }
 
 impl DesignDialog {
@@ -129,6 +144,7 @@ impl DesignDialog {
         let mut d = Self {
             kind: kind.min(KIND_NAMES.len() - 1),
             factors: Vec::new(),
+            removed_factors: Vec::new(),
             fraction: 1,
             alpha: AlphaChoice::Rotatable,
             custom_alpha: 1.5,
@@ -154,6 +170,8 @@ impl DesignDialog {
             default_runs: true,
             interactions: false,
             preview: None,
+            pending: None,
+            preview_centers: 0,
         };
         d.set_factor_count(k);
         if d.kind == CATEGORICAL_SCREENING {
@@ -196,8 +214,15 @@ impl DesignDialog {
 
     fn set_factor_count(&mut self, k: usize) {
         let defaults = default_factor_names(k);
-        self.factors.truncate(k);
+        while self.factors.len() > k {
+            let last = self.factors.pop().expect("more than k factors");
+            self.removed_factors.push(last);
+        }
         while self.factors.len() < k {
+            if let Some(row) = self.removed_factors.pop() {
+                self.factors.push(row);
+                continue;
+            }
             let name = defaults
                 .iter()
                 .find(|n| !self.factors.iter().any(|f| f.name == **n))
@@ -294,15 +319,51 @@ impl DesignDialog {
         }
     }
 
-    fn refresh_preview(&mut self) {
+    /// Bring the preview up to date; false while a searched design waits
+    /// for the settings to stop changing.
+    fn refresh_preview(&mut self, ctx: &egui::Context) -> bool {
         let request = self.request();
-        if self.preview.as_ref().is_some_and(|(r, _)| *r == request) {
-            return;
+        let key = preview_key(&request);
+        // A new response name or units change the table but not the design
+        // or its preview.
+        if self.preview.as_ref().is_some_and(|(k, _, _)| *k == key) {
+            return true;
         }
+        // The first preview comes at once; later ones wait for a pause.
+        if self.preview.is_some()
+            && matches!(
+                request.kind,
+                DesignKind::DOptimal { .. }
+                    | DesignKind::IOptimal { .. }
+                    | DesignKind::SplitPlot { .. }
+                    | DesignKind::CategoricalScreening { .. }
+            )
+        {
+            let now = ctx.input(|i| i.time);
+            match &self.pending {
+                Some((k, at)) if *k == key && now - at >= SEARCH_PAUSE => {}
+                Some((k, at)) if *k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_PAUSE - (now - at)));
+                    return false;
+                }
+                _ => {
+                    self.pending = Some((key, now));
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_PAUSE));
+                    return false;
+                }
+            }
+        }
+        self.pending = None;
+        let mut centers = 0;
         let result = create_design(&request)
-            .map(|(_, d)| (d.description.clone(), d.n_runs(), d.notes.clone()))
+            .map(|(table, d)| {
+                centers = d.point_types.iter().filter(|p| **p == stat_doe::design::PointType::Center).count();
+                (d.description.clone(), d.n_runs(), d.notes.clone(), std::sync::Arc::new((table, d)))
+            })
             .map_err(|e| e.to_string());
-        self.preview = Some((request, result));
+        self.preview_centers = centers;
+        self.preview = Some((key, request, result));
+        true
     }
 
     /// Show the dialog; Create returns the design table and a one-line
@@ -320,13 +381,23 @@ impl DesignDialog {
                 *self = Self::new(self.kind);
                 Outcome::Open
             }
-            Outcome::Run(request, place) => match design_project(&request) {
-                Ok(created) => Outcome::Run(created, place),
-                Err(e) => {
-                    self.preview = Some((request, Err(e.to_string())));
-                    Outcome::Open
+            Outcome::Run(request, place) => {
+                // The previewed design when it was made for this very request.
+                let made = match &self.preview {
+                    Some((_, r, Ok(p))) if *r == request => {
+                        let (table, design) = (*p.3).clone();
+                        design_project_from(&request, table, design)
+                    }
+                    _ => design_project(&request),
+                };
+                match made {
+                    Ok(created) => Outcome::Run(created, place),
+                    Err(e) => {
+                        self.preview = Some((preview_key(&request), request, Err(e.to_string())));
+                        Outcome::Open
+                    }
                 }
-            },
+            }
             Outcome::Open => Outcome::Open,
             Outcome::Cancel => Outcome::Cancel,
         }
@@ -499,15 +570,18 @@ impl DesignDialog {
                     ui.radio_value(&mut self.alpha, AlphaChoice::Rotatable, "Rotatable");
                     ui.radio_value(&mut self.alpha, AlphaChoice::Spherical, "Spherical (√k)");
                     ui.radio_value(&mut self.alpha, AlphaChoice::FaceCentered, "Face-centered (1)");
-                    ui.radio_value(&mut self.alpha, AlphaChoice::Custom, "Custom:");
-                    ui.add_enabled(
-                        self.alpha == AlphaChoice::Custom,
-                        egui::DragValue::new(&mut self.custom_alpha).speed(0.01).range(0.1..=10.0),
-                    );
+                    // The choice and its number wrap together.
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.alpha, AlphaChoice::Custom, "Custom:");
+                        ui.add_enabled(
+                            self.alpha == AlphaChoice::Custom,
+                            egui::DragValue::new(&mut self.custom_alpha).speed(0.01).range(0.1..=10.0),
+                        );
+                    });
                 });
                 ui.add_enabled(
                     self.alpha != AlphaChoice::FaceCentered,
-                    egui::Checkbox::new(
+                    crate::dialog_kit::CheckBox::new(
                         &mut self.inscribed,
                         "Inscribed: keep the axial points within the factor limits",
                     ),
@@ -579,12 +653,15 @@ impl DesignDialog {
                 ui.label("Center points:");
                 let own_default = matches!(kind, DesignKind::CentralComposite { .. } | DesignKind::BoxBehnken);
                 if own_default {
-                    ui.checkbox(&mut self.default_centers, "Default");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.default_centers, "Default"));
                 }
-                ui.add_enabled(
-                    !(own_default && self.default_centers),
-                    egui::DragValue::new(&mut self.center_points).range(0..=50),
-                );
+                if own_default && self.default_centers {
+                    // The number the default gives, shown but not editable.
+                    let mut shown = self.preview_centers;
+                    ui.add_enabled(false, egui::DragValue::new(&mut shown));
+                } else {
+                    ui.add(egui::DragValue::new(&mut self.center_points).range(0..=50));
+                }
             });
         }
 
@@ -599,7 +676,7 @@ impl DesignDialog {
                 });
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.randomize, "Randomize run order, seed");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.randomize, "Randomize run order, seed"));
                 ui.add_enabled(self.randomize, crate::dialog_kit::seed_value(&mut self.random_seed));
             });
             ui.horizontal(|ui| {
@@ -615,15 +692,20 @@ impl DesignDialog {
 
         // Preview: the design's notes; its description and run count are
         // the summary under the settings.
-        self.refresh_preview();
+        if !self.refresh_preview(ui.ctx()) {
+            return Err("Working out the design…".into());
+        }
+        let request = self.request();
         match &self.preview {
-            Some((request, Ok((description, n, notes)))) => {
+            Some((_, _, Ok((description, n, notes, _)))) => {
                 if !notes.is_empty() {
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("design_notes").max_height(kit::em(ui) * 9.0).show(ui, |ui| {
                         for note in notes {
                             ui.label(RichText::new(note).small().monospace());
                         }
+                        ui.add_space(4.0);
+                        kit::overflow_cues(ui);
                     });
                 }
                 // Most descriptions already give the run count.
@@ -634,9 +716,21 @@ impl DesignDialog {
                 };
                 kit::ready(request.clone(), summary)
             }
-            Some((_, Err(e))) => Err(sentence_fragment(e)),
+            Some((_, _, Err(e))) => Err(sentence_fragment(e)),
             None => Err("Set up the design".into()),
         }
+    }
+}
+
+/// What a design preview depends on: the request without its units and
+/// response name, which change only the table (the response is kept when it
+/// clashes with a factor name, which is an error).
+fn preview_key(request: &DesignRequest) -> DesignRequest {
+    let clash = request.factors.iter().any(|f| f.name == request.response.trim());
+    DesignRequest {
+        units: Units::Coded,
+        response: if clash { request.response.clone() } else { String::new() },
+        ..request.clone()
     }
 }
 
@@ -668,7 +762,7 @@ impl DesignDialog {
         let default = self.screening_default_runs();
         ui.horizontal(|ui| {
             ui.label("Runs:");
-            ui.checkbox(&mut self.default_runs, format!("Default ({default})"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.default_runs, format!("Default ({default})")));
             if self.default_runs {
                 self.runs = default;
             }
@@ -678,7 +772,7 @@ impl DesignDialog {
         kit::note(
             ui,
             "Continuous factors run at their low and high settings; categorical factors at each of their levels, \
-             which come out as a text column L1, L2, …. The runs are chosen by coordinate exchange to maximize \
+             which come out as a text column of levels L1, L2 and so on. The runs are chosen by coordinate exchange to maximize \
              det(XᵀX), with each categorical factor coded by orthonormal contrasts, so a design that balances every \
              pair of factors scores 100%.",
         );
@@ -870,5 +964,44 @@ fn kind_help(kind: usize) -> &'static str {
             "Runs chosen by coordinate exchange to minimize the average prediction variance over the region for the \
               model you specify: the most precise predictions (preferred for response surfaces)."
         }
+    }
+}
+
+#[cfg(test)]
+mod factor_count_tests {
+    use super::*;
+
+    /// Typing "10" over "5" passes through "1": the four factors taken away
+    /// on the way come back with their names and ranges.
+    #[test]
+    fn typing_a_count_keeps_factor_settings() {
+        let mut d = DesignDialog::new(0);
+        d.set_factor_count(5);
+        for (i, f) in d.factors.iter_mut().enumerate() {
+            f.name = format!("Temp {i}");
+            f.high = 100.0 + i as f64;
+        }
+        let before = d.factors.clone();
+        d.set_factor_count(1);
+        d.set_factor_count(10);
+        assert_eq!(d.factors.len(), 10);
+        assert_eq!(&d.factors[..5], &before[..], "names and ranges come back");
+    }
+
+    /// The response name and units change the table, not the design, so
+    /// typing a response name does not run the design search again; a
+    /// response named like a factor still does (it is an error).
+    #[test]
+    fn response_and_units_do_not_change_the_preview() {
+        let mut d = DesignDialog::new(0);
+        let key = preview_key(&d.request());
+        d.response = "Strength".into();
+        d.coded = !d.coded;
+        assert_eq!(preview_key(&d.request()), key);
+        d.response = d.factors[0].name.clone();
+        assert_ne!(preview_key(&d.request()), key);
+        d.factors[0].high += 1.0;
+        d.response = "Strength".into();
+        assert_ne!(preview_key(&d.request()), key, "a factor range is part of the design");
     }
 }

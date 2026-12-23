@@ -14,7 +14,7 @@
 //! open path.
 //!
 //! # Safety
-//! This is the only module in the workspace that uses `unsafe`: plain C calls
+//! One of the few modules that use `unsafe` (with `ios_scene` and `ios_documents`): plain C calls
 //! into CoreFoundation and the Apple Event Manager (part of CoreServices),
 //! with the types and constants of their public headers. Every pointer passed
 //! in is either a valid local, a `'static` C string, or one handed to us by

@@ -83,27 +83,11 @@ pub struct MultivariatePoint {
     pub signal: bool,
 }
 
-/// Lower-triangular Cholesky factor of a symmetric positive definite matrix
-/// (row-major `p × p`), or `None` when it is not positive definite.
+/// Lower-triangular Cholesky factor of a symmetric positive definite matrix,
+/// or `None` when it is not numerically positive definite (the shared
+/// relative pivot test, so a constant or collinear column is singular).
 fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let p = a.len();
-    let mut l = vec![vec![0.0; p]; p];
-    for i in 0..p {
-        for j in 0..=i {
-            let s: f64 = a[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
-            if i == j {
-                // Relative tolerance against the diagonal, so a constant or
-                // collinear column is reported as singular.
-                if s.is_nan() || s <= 1e-12 * a[i][i].abs() {
-                    return None;
-                }
-                l[i][i] = s.sqrt();
-            } else {
-                l[i][j] = s / l[j][j];
-            }
-        }
-    }
-    Some(l)
+    stat_core::eigen::cholesky(a)
 }
 
 /// `dᵀ A⁻¹ d` from the Cholesky factor `L` of `A`.
@@ -313,6 +297,11 @@ pub fn hotelling_t2_chart(subgroups: &[Vec<Vec<f64>>], reference: Option<usize>,
         let scale = pf * (nf - 1.0) / df2;
         (cov, scale * (mf - 1.0) * f, scale * (mf + 1.0) * f)
     };
+    // A variable that varies only by rounding is constant, whatever its pivot.
+    let scales = stat_core::eigen::column_scales(&reference_set.iter().flatten().collect::<Vec<_>>(), p);
+    if stat_core::eigen::covariance_cholesky(&cov, &scales).is_none() {
+        return Err(singular());
+    }
     let l = cholesky(&cov).ok_or_else(singular)?;
     let deviations: Vec<Vec<f64>> = means.iter().map(|x| x.iter().zip(&mean).map(|(a, b)| a - b).collect()).collect();
     let points = deviations
@@ -508,6 +497,9 @@ pub fn mewma_chart(
     let obs: Vec<&[f64]> = observations[..m].iter().map(Vec::as_slice).collect();
     let mean = mean_vector(&obs, p);
     let cov = covariance(&obs, p);
+    if stat_core::eigen::covariance_cholesky(&cov, &stat_core::eigen::column_scales(&obs, p)).is_none() {
+        return Err(singular());
+    }
     let l = cholesky(&cov).ok_or_else(singular)?;
     let mut z = vec![0.0; p];
     let mut decay = 1.0;

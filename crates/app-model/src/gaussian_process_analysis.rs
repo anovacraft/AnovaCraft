@@ -226,12 +226,16 @@ pub(crate) fn contour_section(
     let mut segments: Vec<Polyline> = Vec::new();
     let mut labels = Vec::new();
     let mut step = 0.0;
-    if hi > lo {
+    // A surface that varies only in its last digits is drawn as constant:
+    // with lo / step past 2⁵³, k + 1 would equal k and the loop not end.
+    if hi - lo > 1e-12 * lo.abs().max(hi.abs()) {
         step = crate::axis_settings::nice_step((hi - lo) / 10.0);
         let (x0, dx) = (xs[0], xs[1] - xs[0]);
         let (y0, dy) = (ys[0], ys[1] - ys[0]);
         let mut k = (lo / step).floor() + 1.0;
-        while k * step < hi && labels.len() < 44 {
+        let mut tries = 0;
+        while k * step < hi && labels.len() < 44 && tries < 200 {
+            tries += 1;
             let level = k * step;
             let lines = contour_lines(grid, level, |i| i as f64);
             if let Some(longest) = lines.iter().max_by_key(|l| l.len()) {
@@ -738,6 +742,18 @@ pub fn request_from_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A surface near 10⁹ that varies only by rounding ends (fix-plan D28,
+    /// 568): it used to loop for ever once k + 1 rounded to k.
+    #[test]
+    fn nearly_constant_contour_ends() {
+        let base = 1e9;
+        let grid: Vec<Vec<f64>> =
+            (0..5).map(|i| (0..5).map(|j| base + f64::from((i + j) % 2) * base * f64::EPSILON).collect()).collect();
+        let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let s = contour_section(SectionKind::GaussianProcessContours, "c", ("x", "y"), (&xs, &xs), &grid, Vec::new());
+        assert_eq!(s.kind, SectionKind::GaussianProcessContours);
+    }
     use stat_data::Column;
 
     /// 30 rows: y = sin(3a) + b² + 2·[g = "Q"] + noise, with a role column.

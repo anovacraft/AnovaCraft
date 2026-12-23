@@ -108,7 +108,10 @@ fn standardize(cols: &[Vec<f64>], scale: bool) -> (Vec<Vec<f64>>, Vec<f64>, Vec<
         .iter()
         .map(|c| {
             let n = c.len() as f64;
-            let m = c.iter().sum::<f64>() / n;
+            // A constant column centres to exactly 0: its mean can round
+            // (0.1 × 7 / 7), leaving an sd of 10⁻¹⁷ that scaling blew up.
+            let constant = c.iter().all(|v| *v == c[0]);
+            let m = if constant { c.first().copied().unwrap_or(0.0) } else { c.iter().sum::<f64>() / n };
             let sd = (c.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (n - 1.0).max(1.0)).sqrt();
             let s = if scale && sd > 0.0 { sd } else { 1.0 };
             means.push(m);
@@ -400,8 +403,17 @@ impl PlsFit {
     /// units) with the first `a` factors.
     #[must_use]
     pub fn predict(&self, a: usize, x: &[f64]) -> Vec<f64> {
+        self.predict_rows(a, std::iter::once(x)).pop().unwrap_or_default()
+    }
+
+    /// [`PlsFit::predict`] for each row, building the coefficients once
+    /// rather than per row.
+    #[must_use]
+    pub fn predict_rows<'r>(&self, a: usize, rows: impl IntoIterator<Item = &'r [f64]>) -> Vec<Vec<f64>> {
         let (b0, b) = self.coefficients(a);
-        (0..b0.len()).map(|k| b0[k] + x.iter().zip(&b).map(|(xj, row)| xj * row[k]).sum::<f64>()).collect()
+        rows.into_iter()
+            .map(|x| (0..b0.len()).map(|k| b0[k] + x.iter().zip(&b).map(|(xj, row)| xj * row[k]).sum::<f64>()).collect())
+            .collect()
     }
 
     /// Scores of one row of predictor values (original units) on the first
@@ -462,6 +474,7 @@ pub fn cross_validate_pls(
     let folds = fold_of.iter().copied().max().map_or(0, |m| m + 1);
     let mut errors = vec![vec![0.0; n]; max_factors + 1];
     for f in 0..folds {
+        stat_core::interrupt::check()?;
         let fit_rows: Vec<usize> = (0..n).filter(|&i| fold_of[i] != f).collect();
         let held: Vec<usize> = (0..n).filter(|&i| fold_of[i] == f).collect();
         if held.is_empty() || fit_rows.len() < 2 {
@@ -471,11 +484,11 @@ pub fn cross_validate_pls(
             cols.iter().map(|c| rows.iter().map(|&i| c[i]).collect()).collect()
         };
         let model = fit_pls(&pick(x, &fit_rows), &pick(y, &fit_rows), max_factors.max(1), scale_x, scale_y, algorithm)?;
-        for &i in &held {
-            let row: Vec<f64> = x.iter().map(|c| c[i]).collect();
-            for (a, e) in errors.iter_mut().enumerate() {
-                let pred = model.predict(a, &row);
-                e[i] = y.iter().zip(&pred).map(|(c, p)| (c[i] - p).powi(2)).sum::<f64>();
+        let rows: Vec<Vec<f64>> = held.iter().map(|&i| x.iter().map(|c| c[i]).collect()).collect();
+        for (a, e) in errors.iter_mut().enumerate() {
+            let preds = model.predict_rows(a, rows.iter().map(Vec::as_slice));
+            for (&i, pred) in held.iter().zip(&preds) {
+                e[i] = y.iter().zip(pred).map(|(c, p)| (c[i] - p).powi(2)).sum::<f64>();
             }
         }
     }
@@ -506,6 +519,18 @@ pub fn choose_factors(errors: &[Vec<f64>]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column of 0.1 (whose mean rounds) stays a column of zeros.
+    #[test]
+    fn constant_columns_centre_to_zero() {
+        for n in 6..10 {
+            for v in [0.1, 0.3, 0.7, 1.1, 2.3] {
+                let (out, means, scales) = standardize(&[vec![v; n]], true);
+                assert!(out[0].iter().all(|x| *x == 0.0), "{v} × {n}: {:?}", out[0]);
+                assert_eq!((means[0], scales[0]), (v, 1.0));
+            }
+        }
+    }
     use stat_core::rng::Rng;
 
     /// 40 rows, 6 correlated predictors driven by 2 latent variables, and

@@ -258,46 +258,70 @@ pub struct NonparametricEstimate {
     pub total_weight: f64,
     /// Largest finite end of any observation.
     pub max_time: f64,
+    /// [`NonparametricEstimate::cumulative`], kept once computed: reports
+    /// call [`NonparametricEstimate::cdf_at`] for every row.
+    cumulative: CumulativeCache,
+}
+
+/// A computed-once copy of the cumulative masses, ignored by comparisons.
+#[derive(Debug, Clone, Default)]
+struct CumulativeCache(std::sync::OnceLock<Vec<f64>>);
+
+impl PartialEq for CumulativeCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl NonparametricEstimate {
+    /// An estimate from its innermost intervals and summaries.
+    #[must_use]
+    pub fn new(
+        intervals: Vec<TurnbullInterval>,
+        iterations: usize,
+        log_likelihood: f64,
+        total_weight: f64,
+        max_time: f64,
+    ) -> Self {
+        Self { intervals, iterations, log_likelihood, total_weight, max_time, cumulative: CumulativeCache::default() }
+    }
+
     /// `F̂` after interval `j`: `Σ_{k ≤ j} sₖ`.
     #[must_use]
     pub fn cumulative(&self) -> Vec<f64> {
-        let mut acc = 0.0;
-        self.intervals
-            .iter()
-            .map(|iv| {
-                acc += iv.probability;
-                acc.min(1.0)
-            })
-            .collect()
+        self.cumulative_ref().to_vec()
+    }
+
+    fn cumulative_ref(&self) -> &[f64] {
+        self.cumulative.0.get_or_init(|| {
+            let mut acc = 0.0;
+            self.intervals
+                .iter()
+                .map(|iv| {
+                    acc += iv.probability;
+                    acc.min(1.0)
+                })
+                .collect()
+        })
     }
 
     /// `F̂(t)` where it is determined (outside the innermost intervals that
     /// are not single points); inside one, the straight line between its ends
     /// in `t`. `None` beyond the largest finite time when mass remains there.
+    ///
+    /// Each call sums the probabilities afresh (`O(m)`); to evaluate many
+    /// times use [`NonparametricEstimate::lookup`].
     #[must_use]
     pub fn cdf_at(&self, t: f64) -> Option<f64> {
-        let cum = self.cumulative();
-        let mut before = 0.0;
-        for (j, iv) in self.intervals.iter().enumerate() {
-            let inside_left = t > iv.lower || (iv.lower_closed && t == iv.lower);
-            if !inside_left {
-                return Some(before);
-            }
-            if t >= iv.upper {
-                before = cum[j];
-                continue;
-            }
-            // Inside a proper innermost interval.
-            if !iv.upper.is_finite() || !iv.lower.is_finite() {
-                return None;
-            }
-            let f = (t - iv.lower) / (iv.upper - iv.lower);
-            return Some(before + f * (cum[j] - before));
-        }
-        Some(before)
+        self.lookup().cdf_at(t)
+    }
+
+    /// A table for evaluating `F̂` and plotting positions at many times: the
+    /// cumulative probabilities are summed once and each time is found by a
+    /// binary search over the innermost intervals (`O(log m)` per time).
+    #[must_use]
+    pub fn lookup(&self) -> CdfLookup<'_> {
+        CdfLookup { intervals: &self.intervals, cumulative: self.cumulative() }
     }
 
     /// Vertices of the estimated survival curve `1 − F̂` from `start`: flat
@@ -351,6 +375,56 @@ fn right_key(o: &LifeObservation) -> EndKey {
     EndKey { value: o.upper, rank: 1 }
 }
 
+/// `F̂` of a [`NonparametricEstimate`] with its cumulative probabilities
+/// summed once ([`NonparametricEstimate::lookup`]).
+#[derive(Debug, Clone)]
+pub struct CdfLookup<'a> {
+    intervals: &'a [TurnbullInterval],
+    cumulative: Vec<f64>,
+}
+
+impl CdfLookup<'_> {
+    /// `F̂` after the intervals before `j` (zero for `j = 0`).
+    fn before(&self, j: usize) -> f64 {
+        if j == 0 { 0.0 } else { self.cumulative[j - 1] }
+    }
+
+    /// `F̂(t)`, as [`NonparametricEstimate::cdf_at`].
+    ///
+    /// The innermost intervals are disjoint and increasing, so every interval
+    /// ending at or before `t` lies wholly at or before it and the first one
+    /// ending after `t` decides the value.
+    #[must_use]
+    pub fn cdf_at(&self, t: f64) -> Option<f64> {
+        let j = self.intervals.partition_point(|iv| t >= iv.upper);
+        let before = self.before(j);
+        let Some(iv) = self.intervals.get(j) else { return Some(before) };
+        let inside_left = t > iv.lower || (iv.lower_closed && t == iv.lower);
+        if !inside_left {
+            return Some(before);
+        }
+        if !iv.upper.is_finite() || !iv.lower.is_finite() {
+            return None;
+        }
+        let f = (t - iv.lower) / (iv.upper - iv.lower);
+        Some(before + f * (self.cumulative[j] - before))
+    }
+
+    /// Plotting position at `t`: the midpoint of `F̂`'s jump at `t` when an
+    /// innermost interval with probability ends there, otherwise `F̂(t)`.
+    #[must_use]
+    pub fn plotting_position(&self, t: f64) -> Option<f64> {
+        let first = self.intervals.partition_point(|iv| iv.upper < t);
+        let jump = (first..self.intervals.len())
+            .take_while(|&j| self.intervals[j].upper == t)
+            .find(|&j| self.intervals[j].probability > 0.0);
+        match jump {
+            Some(j) => Some(0.5 * (self.before(j) + self.cumulative[j])),
+            None => self.cdf_at(t),
+        }
+    }
+}
+
 /// Turnbull's (1976) self-consistent nonparametric estimate (see the module
 /// docs).
 ///
@@ -358,6 +432,12 @@ fn right_key(o: &LifeObservation) -> EndKey {
 /// [`StatError::ConvergenceFailure`] if the iterations do not settle
 /// (maximum change of a mass below `1e-13`) within 100 000 steps.
 pub fn turnbull(data: &LifeData) -> Result<NonparametricEstimate> {
+    turnbull_with(data, true)
+}
+
+/// [`turnbull`], iterating even where the product-limit form applies when
+/// `closed_form` is false.
+fn turnbull_with(data: &LifeData, closed_form: bool) -> Result<NonparametricEstimate> {
     let obs = data.observations();
     // Sorted end points: (key, is_left).
     let mut ends: Vec<(EndKey, bool)> = Vec::with_capacity(2 * obs.len());
@@ -373,12 +453,16 @@ pub fn turnbull(data: &LifeData) -> Result<NonparametricEstimate> {
         }
     }
     let m = inner.len();
-    // Membership αᵢⱼ as index lists.
-    let members: Vec<Vec<usize>> = obs
+    // Membership αᵢⱼ: the innermost intervals are disjoint and increasing,
+    // so those inside an observation form one run `first..end` (kept as a
+    // range rather than a list of indices, which grew with n × m).
+    let members: Vec<std::ops::Range<usize>> = obs
         .iter()
         .map(|o| {
             let (l, r) = (left_key(o), right_key(o));
-            (0..m).filter(|&j| inner[j].0.cmp(&l).is_ge() && inner[j].1.value <= r.value).collect()
+            let first = inner.partition_point(|iv| iv.0.cmp(&l).is_lt());
+            let end = inner.partition_point(|iv| iv.1.value <= r.value);
+            first..end.max(first)
         })
         .collect();
     let total = data.total_weight();
@@ -386,9 +470,9 @@ pub fn turnbull(data: &LifeData) -> Result<NonparametricEstimate> {
     let em = |s: &[f64]| -> Vec<f64> {
         let mut next = vec![0.0; m];
         for (i, js) in members.iter().enumerate() {
-            let denom: f64 = js.iter().map(|&j| s[j]).sum();
+            let denom: f64 = s[js.clone()].iter().sum();
             if denom > 0.0 {
-                for &j in js {
+                for j in js.clone() {
                     next[j] += weights[i] * s[j] / denom;
                 }
             }
@@ -400,11 +484,31 @@ pub fn turnbull(data: &LifeData) -> Result<NonparametricEstimate> {
             .iter()
             .zip(&weights)
             .map(|(js, w)| {
-                let p: f64 = js.iter().map(|&j| s[j]).sum();
+                let p: f64 = s[js.clone()].iter().sum();
                 w * p.ln()
             })
             .sum()
     };
+    let max_time = data.finite_range().1;
+    let finish = |s: Vec<f64>, iterations: usize| {
+        let intervals = inner
+            .iter()
+            .zip(&s)
+            .map(|((l, r), &p)| TurnbullInterval {
+                lower: l.value,
+                upper: r.value,
+                lower_closed: l.rank == 0,
+                probability: if p < 1e-14 { 0.0 } else { p },
+            })
+            .collect();
+        NonparametricEstimate::new(intervals, iterations, total * loglik(&s), total, max_time)
+    };
+    // Exact failures and right-censored times only: the self-consistent
+    // estimate is the product-limit (Kaplan–Meier) estimate (Efron 1967),
+    // which needs no iterations.
+    if closed_form && obs.iter().all(|o| o.lower == o.upper || o.upper == f64::INFINITY) {
+        return Ok(finish(product_limit(obs, &inner, &weights), 0));
+    }
     let mut s = vec![1.0 / m as f64; m];
     let mut ll = loglik(&s);
     let mut iterations = 0;
@@ -450,24 +554,45 @@ pub fn turnbull(data: &LifeData) -> Result<NonparametricEstimate> {
     }
     let sum: f64 = s.iter().sum();
     s.iter_mut().for_each(|p| *p /= sum);
-    let intervals = inner
+    Ok(finish(s, iterations))
+}
+
+/// The product-limit masses of the innermost intervals for exact and
+/// right-censored observations (normalized `weights`): each point `[t, t]`
+/// takes `S(t−)·d/R`, with `d` the weight failing at `t` and `R` the weight
+/// still at risk there (a time censored at `t` counts as at risk), and an
+/// interval open to infinity takes what survives the last failure.
+fn product_limit(obs: &[LifeObservation], inner: &[(EndKey, EndKey)], weights: &[f64]) -> Vec<f64> {
+    let mut by_time: Vec<usize> = (0..obs.len()).collect();
+    by_time.sort_by(|&a, &b| obs[a].lower.total_cmp(&obs[b].lower));
+    let mut at_risk: f64 = weights.iter().sum();
+    let mut next = 0;
+    let mut survival = 1.0;
+    inner
         .iter()
-        .zip(&s)
-        .map(|((l, r), &p)| TurnbullInterval {
-            lower: l.value,
-            upper: r.value,
-            lower_closed: l.rank == 0,
-            probability: if p < 1e-14 { 0.0 } else { p },
+        .map(|(l, r)| {
+            if l.rank == 0 && l.value == r.value {
+                let t = l.value;
+                // Remove everything that ended before t.
+                while next < by_time.len() && obs[by_time[next]].lower < t {
+                    at_risk -= weights[by_time[next]];
+                    next += 1;
+                }
+                let deaths: f64 = by_time[next..]
+                    .iter()
+                    .take_while(|&&i| obs[i].lower == t)
+                    .filter(|&&i| obs[i].upper == t)
+                    .map(|&i| weights[i])
+                    .sum();
+                let mass = if at_risk > 0.0 { survival * deaths / at_risk } else { 0.0 };
+                survival -= mass;
+                mass
+            } else {
+                // The interval after the last failure, up to infinity.
+                std::mem::replace(&mut survival, 0.0)
+            }
         })
-        .collect();
-    let max_time = data.finite_range().1;
-    Ok(NonparametricEstimate {
-        intervals,
-        iterations,
-        log_likelihood: total * loglik(&s),
-        total_weight: total,
-        max_time,
-    })
+        .collect()
 }
 
 /// `∫_{u₁}^{u₂} (F̂(u) − u)² / (u(1 − u)) du` for `F̂` rising linearly from
@@ -536,6 +661,32 @@ pub fn censored_anderson_darling(estimate: &NonparametricEstimate, fit: &FittedD
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With exact and right-censored times only, the product-limit masses
+    /// equal the self-consistency iterations' fixed point.
+    #[test]
+    fn product_limit_equals_the_self_consistent_estimate() {
+        let mut rng = stat_core::rng::Rng::new(17);
+        for case in 0..20 {
+            let n = 5 + case * 3;
+            let obs: Vec<LifeObservation> = (0..n)
+                .map(|i| {
+                    let t = (rng.next_f64() * 20.0).round() + 1.0;
+                    let w = if i % 4 == 0 { 2.0 } else { 1.0 };
+                    if rng.next_f64() < 0.35 { LifeObservation::right(t, w) } else { LifeObservation::exact(t, w) }
+                })
+                .collect();
+            let data = LifeData::new(obs).unwrap();
+            let (closed, iterated) = (turnbull(&data).unwrap(), turnbull_with(&data, false).unwrap());
+            assert_eq!(closed.intervals.len(), iterated.intervals.len());
+            assert_eq!(closed.iterations, 0);
+            for (a, b) in closed.intervals.iter().zip(&iterated.intervals) {
+                assert_eq!((a.lower, a.upper, a.lower_closed), (b.lower, b.upper, b.lower_closed));
+                assert!((a.probability - b.probability).abs() < 1e-9, "case {case}: {a:?} vs {b:?}");
+            }
+            assert!((closed.log_likelihood - iterated.log_likelihood).abs() < 1e-8 * iterated.log_likelihood.abs());
+        }
+    }
     use crate::kaplan_meier::kaplan_meier;
     use stat_core::distribution_fit::{FitFamily, anderson_darling_statistic, fit_distribution};
 
@@ -556,6 +707,57 @@ mod tests {
             assert!((1.0 - f - s.survival).abs() < 1e-10, "t = {}: {} vs {}", s.time, 1.0 - f, s.survival);
         }
         assert!(!est.is_complete());
+    }
+
+    /// The binary-search lookup gives what the original walk over the
+    /// intervals gave, at every end, inside intervals and between them
+    /// (fix plan E12, finding 580).
+    #[test]
+    fn lookup_matches_a_walk_over_the_intervals() {
+        let obs = vec![
+            LifeObservation::exact(2.0, 1.0),
+            LifeObservation::interval(1.0, 4.0, 2.0),
+            LifeObservation::left(3.0, 1.0),
+            LifeObservation::exact(5.0, 1.0),
+            LifeObservation::interval(4.5, 7.0, 1.0),
+            LifeObservation::right(6.0, 1.0),
+            LifeObservation::exact(7.0, 1.0),
+            LifeObservation::right(9.0, 1.0),
+        ];
+        let est = turnbull(&LifeData::new(obs).unwrap()).unwrap();
+        let cum = est.cumulative();
+        let walk = |t: f64| -> Option<f64> {
+            let mut before = 0.0;
+            for (j, iv) in est.intervals.iter().enumerate() {
+                if !(t > iv.lower || (iv.lower_closed && t == iv.lower)) {
+                    return Some(before);
+                }
+                if t >= iv.upper {
+                    before = cum[j];
+                    continue;
+                }
+                if !iv.upper.is_finite() || !iv.lower.is_finite() {
+                    return None;
+                }
+                return Some(before + (t - iv.lower) / (iv.upper - iv.lower) * (cum[j] - before));
+            }
+            Some(before)
+        };
+        let position = |t: f64| -> Option<f64> {
+            for (j, iv) in est.intervals.iter().enumerate() {
+                if iv.upper == t && iv.probability > 0.0 {
+                    return Some(0.5 * (if j == 0 { 0.0 } else { cum[j - 1] } + cum[j]));
+                }
+            }
+            walk(t)
+        };
+        let lookup = est.lookup();
+        let mut times: Vec<f64> = est.intervals.iter().flat_map(|iv| [iv.lower, iv.upper]).collect();
+        times.extend((0..=200).map(|k| f64::from(k) * 0.05));
+        for t in times.into_iter().filter(|t| t.is_finite()) {
+            assert_eq!(lookup.cdf_at(t), walk(t), "F at {t}");
+            assert_eq!(lookup.plotting_position(t), position(t), "position at {t}");
+        }
     }
 
     /// On complete data the integral form equals the computing formula.

@@ -113,26 +113,53 @@ pub fn spacer_and_formatter(settings: &AxisSettings, vertical: bool) -> (Spacer,
     (spacer, formatter)
 }
 
+/// The positions among `positions` (in data units) that keep their labels
+/// on an axis drawn at `units_per_point`: from the lowest up, each at
+/// least `gap` points beyond the last one kept.
+#[must_use]
+pub fn spaced_labels(positions: &[f64], units_per_point: f64, gap: f64) -> Vec<f64> {
+    let mut sorted: Vec<f64> = positions.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(f64::total_cmp);
+    if units_per_point.is_nan() || units_per_point <= 0.0 {
+        return sorted;
+    }
+    let min = gap * units_per_point;
+    let mut kept: Vec<f64> = Vec::new();
+    for v in sorted {
+        match kept.last() {
+            Some(&last) if v - last < min => {}
+            _ => kept.push(v),
+        }
+    }
+    kept
+}
+
 /// Rough width of a space and height of a line of tick-label text, in
 /// points: tick labels moved out by [`AxisSettings::label_gap`] are padded
 /// with at least that much blank text, so egui_plot leaves room for them,
 /// and [`PlotChrome::finish`] then moves them out exactly.
 const PAD_SPACE: f64 = 3.0;
 const PAD_LINE: f64 = 12.0;
+/// Room between the tick marks (or the canvas edge) and the tick labels, in
+/// points, so the labels never touch the ticks.
+pub const TICK_LABEL_PAD: f32 = 3.5;
 
 /// `text` padded on the side facing the plot when the axis's labels sit
 /// further out than usual (offset axis line, tick marks outside): blank
 /// lines above or below a horizontal axis's label, spaces beside a vertical
-/// one's. Unpadded when the labels sit in their usual place.
+/// one's. A horizontal axis's labels are unpadded when they sit in their
+/// usual place; a vertical axis's always get a space for [`TICK_LABEL_PAD`].
 #[must_use]
 pub fn pad_tick_label(text: String, settings: &AxisSettings, vertical: bool) -> String {
     let gap = settings.label_gap();
-    if text.is_empty() || gap <= 0.0 {
+    if text.is_empty() || (gap <= 0.0 && !vertical) {
         return text;
     }
     let opposite = settings.side == AxisSide::Opposite;
     if vertical {
-        let pad = " ".repeat((gap / PAD_SPACE).ceil() as usize);
+        // Always at least one space (wider than `TICK_LABEL_PAD`), so egui_plot
+        // leaves room for the labels' gap from the axis.
+        let pad = " ".repeat(((gap / PAD_SPACE).ceil() as usize).max(1));
         if opposite { pad + text.as_str() } else { text + pad.as_str() }
     } else {
         let pad = "\n".repeat((gap / PAD_LINE).ceil() as usize);
@@ -314,6 +341,24 @@ impl PlotChrome {
         self.math_title(&settings.title_text(default, false))
     }
 
+    /// The title of a vertical axis `length` points long: as
+    /// [`Self::axis_title`], but a default title longer than the axis is
+    /// broken over two lines (at the space nearest its middle), so it never
+    /// runs past the plot's ends.
+    #[must_use]
+    pub fn vertical_title(&self, settings: &AxisSettings, default: &str, length: f32) -> egui::WidgetText {
+        if settings.title.is_none() && settings.show_title {
+            let font = egui::FontId::new(theme::AXIS_TITLE_SIZE * self.scale, self.family.clone());
+            let width = self.ctx.fonts(|f| f.layout_no_wrap(default.to_owned(), font, egui::Color32::WHITE).size().x);
+            if width > 0.95 * length {
+                if let Some(two) = two_lines(default) {
+                    return self.title(two).into();
+                }
+            }
+        }
+        self.axis_title(settings, default)
+    }
+
     /// Finish a plot drawn with `transform`: restore the style, paint the
     /// canvas and grid behind the plot, and the axis lines.
     ///
@@ -331,7 +376,7 @@ impl PlotChrome {
         ui.set_style(self.saved);
         let pal = self.pal;
         let frame = *transform.frame();
-        let mut shapes = vec![egui::Shape::rect_filled(frame, 2.0, pal.plot_bg)];
+        let mut shapes = vec![egui::Shape::rect_filled(frame, theme::PLOT_RADIUS, pal.plot_bg)];
         let ppp = ui.ctx().pixels_per_point();
         let crisp = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
         let per_point = transform.dvalue_dpos();
@@ -379,21 +424,28 @@ impl PlotChrome {
         if !self.spines {
             return;
         }
-        // Axis lines along the sides the axes are drawn on, moved out by
-        // their offsets.
+        // The tinted canvas marks the edges of the data, so an axis line is
+        // drawn only where the canvas edge cannot stand in for it: an axis
+        // moved out from the data by an offset, or the left axis of a plot
+        // with a second vertical axis. Lines run along the sides the axes
+        // are drawn on, moved out by their offsets.
         let spine = egui::Stroke::new(1.0_f32, pal.axis_spine);
         let (ox, oy) = (axis_offset(&axes.x), axis_offset(&axes.y));
+        let x_line = ox > 0.0;
+        let y_line = self.vertical_axis && (oy > 0.0 || self.right_spine);
         let painter = ui.painter_at(frame.expand(1.0 + ox.max(oy)));
         let y = match axes.x.side {
             AxisSide::Standard => crisp(frame.bottom() - 0.5 + ox),
             AxisSide::Opposite => crisp(frame.top() - ox),
         };
-        painter.line_segment([egui::pos2(frame.left(), y), egui::pos2(frame.right(), y)], spine);
+        if x_line {
+            painter.line_segment([egui::pos2(frame.left(), y), egui::pos2(frame.right(), y)], spine);
+        }
         let x = match axes.y.side {
             AxisSide::Standard => crisp(frame.left() - oy),
             AxisSide::Opposite => crisp(frame.right() - 0.5 + oy),
         };
-        if self.vertical_axis {
+        if y_line {
             painter.line_segment([egui::pos2(x, frame.top()), egui::pos2(x, frame.bottom())], spine);
         }
         if self.right_spine {
@@ -401,6 +453,18 @@ impl PlotChrome {
             painter.line_segment([egui::pos2(x, frame.top()), egui::pos2(x, frame.bottom())], spine);
         }
     }
+}
+
+/// `text` broken at the space nearest its middle (`None` without a space).
+#[must_use]
+pub fn two_lines(text: &str) -> Option<String> {
+    let middle = text.chars().count() / 2;
+    let (cut, _) = text
+        .char_indices()
+        .filter(|(_, c)| *c == ' ')
+        .map(|(i, _)| (i, text[..i].chars().count().abs_diff(middle)))
+        .min_by_key(|&(_, d)| d)?;
+    Some(format!("{}\n{}", &text[..cut], &text[cut + 1..]))
 }
 
 /// The offset of an axis line from the data area, in screen points.
@@ -414,7 +478,7 @@ pub fn axis_offset(settings: &AxisSettings) -> f32 {
 /// written in math markup as markup. Labels padded by [`pad_tick_label`]
 /// are moved so the text sits `gap` beyond its usual place.
 fn place_tick_labels(ui: &egui::Ui, from: egui::layers::ShapeIdx, frame: egui::Rect, axes: &PlotAxes) {
-    let (gap_x, gap_y) = (axes.x.label_gap() as f32, axes.y.label_gap() as f32);
+    let (gap_x, gap_y) = (axes.x.label_gap() as f32 + TICK_LABEL_PAD, axes.y.label_gap() as f32 + TICK_LABEL_PAD);
     let markup: Vec<(String, stat_viz::MathText)> = [&axes.x, &axes.y]
         .iter()
         .flat_map(|a| a.custom_ticks.iter())
@@ -422,9 +486,6 @@ fn place_tick_labels(ui: &egui::Ui, from: egui::layers::ShapeIdx, frame: egui::R
         .filter(|m| m.as_plain().is_none())
         .map(|m| (m.plain_text(), m))
         .collect();
-    if gap_x <= 0.0 && gap_y <= 0.0 && markup.is_empty() {
-        return;
-    }
     let ctx = ui.ctx().clone();
     let layer = ui.layer_id();
     let end = ctx.graphics(|g| g.get(layer).map(|l| l.next_idx().0)).unwrap_or(0);
@@ -470,7 +531,16 @@ fn place_tick_labels(ui: &egui::Ui, from: egui::layers::ShapeIdx, frame: egui::R
                     if !outside {
                         return;
                     }
-                    egui::Vec2::ZERO
+                    // Unpadded tick labels (in the plot's monospace tick
+                    // font, unlike the axis titles) move `TICK_LABEL_PAD`
+                    // off the canvas.
+                    let tick = t.galley.job.sections.first().is_some_and(|s| s.format.font_id.family == egui::FontFamily::Monospace);
+                    match () {
+                        _ if !tick => egui::Vec2::ZERO,
+                        _ if rect.min.y >= frame.bottom() - 1.0 => egui::vec2(0.0, TICK_LABEL_PAD),
+                        _ if rect.max.y <= frame.top() + 1.0 => egui::vec2(0.0, -TICK_LABEL_PAD),
+                        _ => egui::Vec2::ZERO,
+                    }
                 };
                 t.pos += delta;
                 if let Some((_, m)) = markup.iter().find(|(plain, _)| plain == trimmed) {
@@ -551,6 +621,16 @@ pub fn with_broken_axes<'a>(
             pad_tick_label(text, &settings, true)
         });
     }
+    // The pointer readout gives data values, not drawn positions.
+    if axes.hover_coordinates && breaks.iter().any(Option::is_some) {
+        let (bx, by) = (breaks[0].clone(), breaks[1].clone());
+        plot = plot.label_formatter(move |name: &str, p: &egui_plot::PlotPoint| {
+            let value = |u: f64, b: &Option<stat_viz::BrokenAxis>| b.as_ref().map_or(u, |b| b.value_at(u));
+            let head = if name.is_empty() { String::new() } else { format!("{name}\n") };
+            let (x, y) = (value(p.x, &bx), value(p.y, &by));
+            format!("{head}x = {}\ny = {}", app_model::format::format_number(x, 6), app_model::format::format_number(y, 6))
+        });
+    }
     plot
 }
 
@@ -593,9 +673,11 @@ pub fn paint_break_marks(
 ) {
     let pal = theme::plot_palette(ui);
     let frame = *transform.frame();
-    let painter = ui.painter_at(frame.expand(8.0));
-    let stroke = egui::Stroke::new(1.2_f32, pal.axis_spine);
-    let (half, gap, slant) = (6.0, 2.0, 2.5);
+    let painter = ui.painter_at(frame.expand(10.0));
+    // In the text colour and wide enough to read at a glance: a break
+    // changes how the axis reads, so its marks must not pass for grid.
+    let stroke = egui::Stroke::new(2.0_f32, ui.visuals().text_color());
+    let (half, gap, slant) = (8.0, 3.0, 3.0);
     let mark = |c: egui::Pos2, vertical_spine: bool, style: stat_viz::BreakMark| {
         let at = [f64::from(c.x), f64::from(c.y)];
         let pos = |p: &[f64; 2]| egui::pos2(p[0] as f32, p[1] as f32);
@@ -817,6 +899,9 @@ pub struct TickEdit {
     pub text: String,
     /// Where the editor opens (screen).
     pub at: egui::Pos2,
+    /// The axis's major tick step, which sets how near another label may
+    /// sit before it counts as the same tick.
+    step: f64,
     /// The text field has been given the keyboard focus.
     focused: bool,
 }
@@ -863,7 +948,7 @@ impl TickEdit {
                 (v, format_tick(settings.format, v, step.max(f64::MIN_POSITIVE)))
             }
         };
-        Self { vertical, value, text, at: pos + egui::vec2(8.0, 8.0), focused: false }
+        Self { vertical, value, text, at: pos + egui::vec2(8.0, 8.0), step: t.major_step, focused: false }
     }
 }
 
@@ -908,12 +993,18 @@ pub fn tick_label_editor(ui: &egui::Ui, id: egui::Id, edit: &mut TickEdit, axes:
         open = false;
     }
     if let Some(label) = apply {
-        let s = if edit.vertical { &mut axes.y } else { &mut axes.x };
-        let tolerance = custom_tolerance(edit.value.abs().max(1.0));
-        s.set_custom_label(edit.value, label, tolerance);
+        edit.apply(axes, label);
         open = false;
     }
     open
+}
+
+impl TickEdit {
+    /// Put `label` (or the number, for `None`) at the edited tick.
+    fn apply(&self, axes: &mut PlotAxes, label: Option<String>) {
+        let s = if self.vertical { &mut axes.y } else { &mut axes.x };
+        s.set_custom_label(self.value, label, custom_tolerance(self.step));
+    }
 }
 
 /// The view a report plot shows: the user's dragged or typed limits
@@ -960,20 +1051,44 @@ pub fn labelled_x_ticks(transform: &PlotTransform, axes: &PlotAxes) -> Vec<(f64,
 }
 
 /// Text labels painted over a plot in screen space, each moved the least
-/// distance up or down needed to clear the labels placed before it (and any
-/// `obstacles`, such as the points they label), and kept inside `frame`.
+/// distance needed to clear the labels placed before it (and any
+/// `obstacles`, such as the points they label), and kept inside `frame`:
+/// up or down first, then to either side. With a halo, each label sits on
+/// a soft patch of the canvas colour, so lines and points under it never
+/// cut through the text.
 pub struct LabelLayer {
     frame: egui::Rect,
     placed: Vec<egui::Rect>,
     obstacles: Vec<egui::Rect>,
     shapes: Vec<egui::Shape>,
+    halo: Option<egui::Color32>,
 }
 
 impl LabelLayer {
     /// Labels inside `frame` (the plot area, in screen points).
     #[must_use]
     pub fn new(frame: egui::Rect) -> Self {
-        Self { frame, placed: Vec::new(), obstacles: Vec::new(), shapes: Vec::new() }
+        Self { frame, placed: Vec::new(), obstacles: Vec::new(), shapes: Vec::new(), halo: None }
+    }
+
+    /// Labels on halos of the plot's canvas colour (`pal.plot_bg`).
+    #[must_use]
+    pub fn with_halo(mut self, pal: &PlotPalette) -> Self {
+        self.halo = Some(pal.plot_bg.gamma_multiply(0.85));
+        self
+    }
+
+    /// Keep labels off a point marker of `radius` at `center`.
+    pub fn avoid_point(&mut self, center: egui::Pos2, radius: f32) {
+        self.avoid(egui::Rect::from_center_size(center, egui::vec2(2.0 * radius, 2.0 * radius)));
+    }
+
+    /// Push the label `galley` at `rect` (its halo first).
+    fn push_label(&mut self, rect: egui::Rect, galley: std::sync::Arc<egui::Galley>, color: egui::Color32) {
+        if let Some(halo) = self.halo {
+            self.shapes.push(egui::Shape::rect_filled(rect.expand2(egui::vec2(2.0, 0.5)), 3.0_f32, halo));
+        }
+        self.shapes.push(egui::Shape::galley(rect.min, galley, color));
     }
 
     /// `r` moved the least distance that brings it inside the frame.
@@ -998,9 +1113,18 @@ impl LabelLayer {
                 && !self.placed.iter().chain(&self.obstacles).any(|o| o.shrink(0.5).intersects(*r))
         };
         let step = (size.y * 0.5).max(1.0);
-        let rect = (0..60)
-            .flat_map(|k| [-(k as f32) * step, k as f32 * step])
-            .map(|dy| home.translate(egui::vec2(0.0, dy)))
+        let vertical = |k: usize| [-(k as f32) * step, k as f32 * step].map(|dy| egui::vec2(0.0, dy));
+        // Near places above and below, then beside (a label's width either
+        // way, nudged up or down), then further above and below.
+        let near = (0..8).flat_map(vertical);
+        let beside = [1.0_f32, -1.0, 0.5, -0.5].into_iter().flat_map(|f| {
+            (0..6).flat_map(move |k| [-(k as f32) * step, k as f32 * step].map(|dy| egui::vec2(f * (size.x + 4.0), dy)))
+        });
+        let far = (8..60).flat_map(vertical);
+        let rect = near
+            .chain(beside)
+            .chain(far)
+            .map(|d| home.translate(d))
             .find(|r| free(r))
             .unwrap_or(home);
         self.placed.push(rect);
@@ -1024,7 +1148,7 @@ impl LabelLayer {
             return None;
         }
         self.placed.push(rect);
-        self.shapes.push(egui::Shape::galley(rect.min, galley, color));
+        self.push_label(rect, galley, color);
         Some(rect)
     }
 
@@ -1040,7 +1164,7 @@ impl LabelLayer {
     ) -> egui::Rect {
         let galley = ui.fonts(|f| f.layout_no_wrap(text.into(), font, color));
         let rect = self.place(pos, anchor, galley.size());
-        self.shapes.push(egui::Shape::galley(rect.min, galley, color));
+        self.push_label(rect, galley, color);
         rect
     }
 
@@ -1154,7 +1278,7 @@ fn right_axis_section(ui: &mut egui::Ui, s: &mut AxisSettings, default_title: &s
     egui::Grid::new("axis_settings_y2").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         ui.label("Title");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.show_title, "");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.show_title, ""));
             let mut text = s.title.clone().unwrap_or_default();
             let edit = egui::TextEdit::singleline(&mut text).hint_text(default_title).desired_width(200.0);
             if ui.add_enabled(s.show_title, edit).on_hover_text(MARKUP_HINT).changed() {
@@ -1164,8 +1288,8 @@ fn right_axis_section(ui: &mut egui::Ui, s: &mut AxisSettings, default_title: &s
         ui.end_row();
         ui.label("Show");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.tick_marks, "Tick marks");
-            ui.checkbox(&mut s.tick_labels, "Tick labels");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.tick_marks, "Tick marks"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.tick_labels, "Tick labels"));
         });
         ui.end_row();
     });
@@ -1178,7 +1302,7 @@ fn right_axis_section(ui: &mut egui::Ui, s: &mut AxisSettings, default_title: &s
 fn title_row(ui: &mut egui::Ui, axes: &mut PlotAxes, heading: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Plot title").strong());
-        ui.checkbox(&mut axes.show_title, "Show");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut axes.show_title, "Show"));
     });
     let mut text = axes.title.clone().unwrap_or_default();
     let hint = app_model::axis_settings::split_title(heading).0;
@@ -1190,7 +1314,7 @@ fn title_row(ui: &mut egui::Ui, axes: &mut PlotAxes, heading: &str) {
 }
 
 fn plot_section(ui: &mut egui::Ui, axes: &mut PlotAxes, bounds: &mut Option<ViewBounds>) {
-    ui.checkbox(&mut axes.equal_scale, "Equal scale (one unit is the same length on both axes)");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut axes.equal_scale, "Equal scale (one unit is the same length on both axes)"));
     ui.add_enabled_ui(axes.equal_scale, |ui| {
         ui.horizontal(|ui| {
             ui.label("Scale ratio: one x unit as long as");
@@ -1200,7 +1324,7 @@ fn plot_section(ui: &mut egui::Ui, axes: &mut PlotAxes, bounds: &mut Option<View
     ui.horizontal(|ui| {
         let mut on = axes.print_scale.is_some();
         if ui
-            .checkbox(&mut on, "Print scale")
+            .add(crate::dialog_kit::CheckBox::new(&mut on, "Print scale"))
             .on_hover_text("Saved figures draw one horizontal unit this many millimetres long")
             .changed()
         {
@@ -1210,8 +1334,8 @@ fn plot_section(ui: &mut egui::Ui, axes: &mut PlotAxes, bounds: &mut Option<View
             ui.add(egui::DragValue::new(mm).range(0.001..=10_000.0).speed(0.1).prefix("1 x unit = ").suffix(" mm"));
         }
     });
-    ui.checkbox(&mut axes.hover_coordinates, "Show pointer coordinates");
-    ui.checkbox(&mut axes.show_key, "Show key below the plot");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut axes.hover_coordinates, "Show pointer coordinates"));
+    ui.add(crate::dialog_kit::CheckBox::new(&mut axes.show_key, "Show key below the plot"));
     ui.horizontal(|ui| {
         if ui.button("Fit view to data").on_hover_text("Automatic range on both axes").clicked() {
             *bounds = None;
@@ -1241,7 +1365,7 @@ fn axis_section(
         // Title.
         ui.label("Title");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.show_title, "");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.show_title, ""));
             let mut text = s.title.clone().unwrap_or_default();
             let edit = egui::TextEdit::singleline(&mut text).hint_text(default_title).desired_width(200.0);
             if ui.add_enabled(s.show_title, edit).on_hover_text(MARKUP_HINT).changed() {
@@ -1343,8 +1467,8 @@ fn axis_section(
 
         ui.label("Show");
         ui.horizontal(|ui| {
-            ui.add_enabled(!categorical, egui::Checkbox::new(&mut s.tick_marks, "Tick marks"));
-            ui.checkbox(&mut s.tick_labels, "Tick labels");
+            ui.add_enabled(!categorical, crate::dialog_kit::CheckBox::new(&mut s.tick_marks, "Tick marks"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.tick_labels, "Tick labels"));
         });
         ui.end_row();
 
@@ -1394,8 +1518,17 @@ fn axis_section(
     ticks_group(ui, id, s, view, vertical, categorical);
     spine_group(ui, id, s, categorical);
     if ui.small_button("Reset this axis").clicked() {
-        *s = AxisSettings::default();
+        reset_axis(s, bounds);
     }
+}
+
+/// Back to the default settings, including a typed range: the view held at
+/// it lets the axis fit the data again (as its "Automatic" button does).
+fn reset_axis(s: &mut AxisSettings, bounds: &mut Option<ViewBounds>) {
+    if s.range.is_some() {
+        *bounds = None;
+    }
+    *s = AxisSettings::default();
 }
 
 /// The "Ticks" group of an axis: which way the marks point, their length
@@ -1432,7 +1565,6 @@ fn ticks_group(
             "Write your own label at any value: it replaces the number of a tick there or adds a tick of its own. \
              Labels read math markup (\\pi for π). Double-click a tick label on the plot to edit it there.",
         );
-        let tolerance = |v: f64| app_model::axis_settings::custom_tolerance(v.abs().max(1.0));
         let mut remove = None;
         egui::Grid::new(("custom_ticks", id)).num_columns(3).show(ui, |ui| {
             for (i, c) in s.custom_ticks.iter_mut().enumerate() {
@@ -1455,7 +1587,11 @@ fn ticks_group(
             let span = view.map_or(1.0, |v| if vertical { v.y_max - v.y_min } else { v.x_max - v.x_min });
             let step = app_model::axis_settings::nice_step(span.abs() / 50.0);
             let value = if mid.is_finite() { (mid / step).round() * step } else { 0.0 };
-            s.set_custom_label(value, Some(format_tick(s.format, value, step)), tolerance(value));
+            s.set_custom_label(
+                value,
+                Some(format_tick(s.format, value, step)),
+                app_model::axis_settings::custom_tolerance(step),
+            );
         }
     });
 }
@@ -1471,7 +1607,7 @@ fn spine_group(ui: &mut egui::Ui, id: &str, s: &mut AxisSettings, categorical: b
             let max = app_model::axis_settings::MAX_AXIS_OFFSET;
             ui.add(egui::DragValue::new(&mut s.offset).range(0.0..=max).speed(0.2).prefix("offset ").suffix(" pt"));
         });
-        ui.add_enabled(!categorical, egui::Checkbox::new(&mut s.extend_to_ticks, "Extend to nearest ticks"))
+        ui.add_enabled(!categorical, crate::dialog_kit::CheckBox::new(&mut s.extend_to_ticks, "Extend to nearest ticks"))
             .on_hover_text("Widen the automatic range so the axis starts and ends on a major tick");
     });
 }
@@ -1488,7 +1624,7 @@ fn breaks_editor(ui: &mut egui::Ui, id: &str, s: &mut AxisSettings, view: Option
         ui.horizontal(|ui| {
             let mut on = !b.breaks.is_empty();
             let toggled = ui
-                .checkbox(&mut on, "Leave out")
+                .add(crate::dialog_kit::CheckBox::new(&mut on, "Leave out"))
                 .on_hover_text("Remove a stretch of the axis (drawn with break marks), to show values far apart")
                 .changed();
             if toggled {
@@ -1531,7 +1667,7 @@ fn breaks_editor(ui: &mut egui::Ui, id: &str, s: &mut AxisSettings, view: Option
                 .on_hover_text("Leave out another stretch: the middle third of the widest piece of the axis left");
             if add.clicked() {
                 if let Some(new) = next_break(b, shown) {
-                    b.breaks.push(new);
+                    add_break(b, new);
                 }
             }
             // Keep the list in axis order (segments follow the breaks).
@@ -1539,6 +1675,17 @@ fn breaks_editor(ui: &mut egui::Ui, id: &str, s: &mut AxisSettings, view: Option
             segments_group(ui, id, b);
         }
     });
+}
+
+/// Add break `new` in axis order. It splits one piece in two: the lower
+/// part keeps that piece's settings, the upper one starts as a default
+/// piece, and the pieces above keep theirs.
+fn add_break(b: &mut stat_viz::AxisBreaks, new: stat_viz::AxisBreak) {
+    let at = b.breaks.iter().take_while(|p| p.from <= new.from).count();
+    b.breaks.insert(at, new);
+    if at + 1 < b.segments.len() {
+        b.segments.insert(at + 1, stat_viz::AxisSegment::default());
+    }
 }
 
 /// The two ends of one break (data units), kept in order.
@@ -1601,7 +1748,7 @@ fn segments_group(ui: &mut egui::Ui, id: &str, b: &mut stat_viz::AxisBreaks) {
                 r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, &name));
                 let mut auto = seg.share.is_none();
                 if ui
-                    .checkbox(&mut auto, "Automatic share")
+                    .add(crate::dialog_kit::CheckBox::new(&mut auto, "Automatic share"))
                     .on_hover_text("Off: give this segment a fixed share of the axis length")
                     .changed()
                 {
@@ -1701,11 +1848,64 @@ mod tests {
         assert!(classify(&marks).iter().all(|m| m.1), "no minor rules by default");
         assert!(marks.iter().any(|m| m.value == 0.0));
     }
+
+    /// Labels on an axis in units of 1e-10 stay apart.
+    #[test]
+    fn tick_labels_on_tiny_axes_do_not_replace_each_other() {
+        let mut axes = PlotAxes::default();
+        for (value, text) in [(1e-10, "a"), (2e-10, "b")] {
+            let edit =
+                TickEdit { vertical: false, value, text: text.into(), at: egui::Pos2::ZERO, step: 1e-10, focused: false };
+            edit.apply(&mut axes, Some(text.into()));
+        }
+        assert_eq!(axes.x.custom_ticks.len(), 2);
+    }
+
+    /// A break added below an existing one keeps the upper pieces' settings
+    /// on the same stretches of the axis.
+    #[test]
+    fn an_added_break_keeps_segments_in_place() {
+        let brk = |from: f64, to: f64| stat_viz::AxisBreak { from, to };
+        let top = stat_viz::AxisSegment { share: Some(30.0), ..Default::default() };
+        let mut b = stat_viz::AxisBreaks {
+            breaks: vec![brk(50.0, 60.0)],
+            segments: vec![stat_viz::AxisSegment::default(), top],
+            ..Default::default()
+        };
+        add_break(&mut b, brk(10.0, 20.0));
+        assert_eq!(b.breaks[0].from, 10.0);
+        assert_eq!(b.segments.len(), 3);
+        assert_eq!(b.segments[2], top, "the piece above 60 keeps its share");
+    }
+
+    /// "Reset this axis" lets a typed range go as well.
+    #[test]
+    fn resetting_an_axis_drops_its_typed_range() {
+        let mut s = AxisSettings { range: Some([0.0, 5.0]), ..Default::default() };
+        let mut bounds = Some(ViewBounds { x_min: 0.0, x_max: 5.0, y_min: 0.0, y_max: 1.0 });
+        reset_axis(&mut s, &mut bounds);
+        assert!(s.range.is_none() && bounds.is_none());
+    }
 }
 
 #[cfg(test)]
 mod label_tests {
-    use super::LabelLayer;
+    use super::{LabelLayer, spaced_labels};
+
+    #[test]
+    fn long_titles_break_near_their_middle() {
+        assert_eq!(super::two_lines("Weight per unit of feed").as_deref(), Some("Weight per\nunit of feed"));
+        assert_eq!(super::two_lines("Weight"), None);
+    }
+
+    #[test]
+    fn crowded_tick_labels_are_thinned() {
+        // 1 unit per point: ticks 0, 5, 10, 30, 32, 60 with a 14-point gap.
+        let kept = spaced_labels(&[0.0, 5.0, 10.0, 30.0, 32.0, 60.0], 1.0, 14.0);
+        assert_eq!(kept, [0.0, 30.0, 60.0]);
+        // Far apart, all stay.
+        assert_eq!(spaced_labels(&[0.0, 5.0, 10.0], 0.1, 14.0), [0.0, 5.0, 10.0]);
+    }
     use eframe::egui::{Align2, Rect, pos2, vec2};
 
     #[test]
@@ -1723,5 +1923,20 @@ mod label_tests {
         // One past the right edge moves left.
         let d = layer.place(pos2(190.0, 20.0), Align2::LEFT_CENTER, size);
         assert!(frame.contains_rect(d), "{d:?}");
+    }
+
+    #[test]
+    fn a_boxed_in_label_moves_beside_its_place() {
+        // Obstacles above and below the label's place (a column of points)
+        // leave only room to the side.
+        let frame = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 100.0));
+        let mut layer = LabelLayer::new(frame);
+        for y in (0..100).step_by(4) {
+            layer.avoid(Rect::from_center_size(pos2(120.0, y as f32), vec2(48.0, 6.0)));
+        }
+        let size = vec2(40.0, 10.0);
+        let r = layer.place(pos2(100.0, 50.0), Align2::LEFT_CENTER, size);
+        assert!(!r.intersects(Rect::from_min_max(pos2(96.0, 0.0), pos2(144.0, 100.0)).shrink(0.5)), "{r:?}");
+        assert!((r.center().y - 50.0).abs() <= 30.0, "stayed near its row: {r:?}");
     }
 }

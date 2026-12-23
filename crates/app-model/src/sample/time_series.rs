@@ -1,6 +1,7 @@
 //! Samples for the Time Series menu: a seasonal series, an S-shaped adoption
 //! curve and a pair of series related at a lag.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table};
 use crate::project::SavedReport;
 use crate::series_explore::{
@@ -49,9 +50,9 @@ pub fn electricity_demand() -> DataTable {
             e = 0.5 * e + 0.015 * rng.normal();
             let m = (t % 12) as f64;
             let season = 1.0
-                + 0.11 * (2.0 * std::f64::consts::PI * m / 12.0).cos()
-                + 0.07 * (4.0 * std::f64::consts::PI * m / 12.0).cos();
-            ((820.0 + 2.1 * t as f64) * season * e.exp() * 10.0).round() / 10.0
+                + 0.11 * (2.0 * std::f64::consts::PI * m / 12.0).p_cos()
+                + 0.07 * (4.0 * std::f64::consts::PI * m / 12.0).p_cos();
+            ((820.0 + 2.1 * t as f64) * season * e.p_exp() * 10.0).round() / 10.0
         })
         .collect();
     table(
@@ -98,7 +99,7 @@ pub fn product_adoption() -> DataTable {
     let mut last = 0.0f64;
     let customers: Vec<f64> = (1..=48)
         .map(|t| {
-            let c = 52_000.0 / (1.0 + 80.0 * (-0.16 * f64::from(t)).exp()) * (0.02 * rng.normal()).exp();
+            let c = 52_000.0 / (1.0 + 80.0 * (-0.16 * f64::from(t)).p_exp()) * (0.02 * rng.normal()).p_exp();
             last = last.max(c.round());
             last
         })

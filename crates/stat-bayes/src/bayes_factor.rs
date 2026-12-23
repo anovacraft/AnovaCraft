@@ -42,7 +42,7 @@
 
 use crate::integrate::{integrate, integrate_log};
 use crate::univariate::{Summary, Univariate, summarize};
-use stat_core::special::{ln_beta, ln_gamma};
+use stat_core::special::{ln_beta, ln_gamma, stirling_error};
 use stat_core::{Result, StatError};
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -65,6 +65,9 @@ pub enum Direction {
 /// Verbal category of a Bayes factor `BF₁₀` (Lee & Wagenmakers 2013).
 #[must_use]
 pub fn evidence_label(bf10: f64) -> &'static str {
+    if bf10.is_nan() {
+        return "not defined";
+    }
     let (b, favour_null) = if bf10 >= 1.0 { (bf10, false) } else { (1.0 / bf10, true) };
     let strength = if b < 3.0 {
         "anecdotal"
@@ -110,19 +113,22 @@ pub fn ln_jzs_t(t: f64, n_eff: f64, df: f64, r: f64) -> f64 {
 }
 
 /// `ln` of the noncentral t density of `t` (`df`, noncentrality `ncp`), as
-/// `∫ φ(t√(v/ν) − λ) √(v/ν) f_{χ²_ν}(v) dv`, integrated in `ln v`.
+/// `∫ φ(t√(v/ν) − λ) √(v/ν) f_{χ²_ν}(v) dv`, integrated in `s = ln(v/ν)`.
+///
+/// With `h = ν/2` the χ² part is `h(s − (eˢ − 1))` about its mode `s = 0`
+/// plus the constant `½ ln h − ½ ln 2π − δ(h)` (`δ` the Stirling remainder),
+/// so no term of size `ν ln ν` enters the integrand: its rounding would
+/// otherwise exceed the quadrature's tolerance once `ν` passes about 10⁵,
+/// and the integration would run to its panel limit.
 #[must_use]
 pub fn ln_noncentral_t_density(t: f64, df: f64, ncp: f64) -> f64 {
     let h = 0.5 * df;
-    let ln_chi_norm = -h * std::f64::consts::LN_2 - ln_gamma(h);
-    let ln_f = |w: f64| {
-        let v = w.exp();
-        let z = t * (v / df).sqrt() - ncp;
-        -0.5 * LN_2PI - 0.5 * z * z + 0.5 * (v / df).ln() + ln_chi_norm + (h - 1.0) * w - 0.5 * v + w
+    let constant = 0.5 * h.ln() - 0.5 * LN_2PI - stirling_error(h);
+    let ln_f = |s: f64| {
+        let z = t * (0.5 * s).exp() - ncp;
+        -0.5 * LN_2PI - 0.5 * z * z + 0.5 * s + h * (s - s.exp_m1())
     };
-    // ln v of the χ² mode ≈ ln ν: centre the search there.
-    let centre = df.ln();
-    integrate_log(|w| ln_f(w + centre), 30.0)
+    constant + integrate_log(ln_f, 30.0)
 }
 
 /// A distribution tabulated on a grid of points with its density
@@ -143,16 +149,24 @@ impl GridDist {
     /// A density that is zero or non-finite everywhere.
     pub fn new(ln_density: impl Fn(f64) -> f64, lo: f64, hi: f64, n: usize) -> Result<Self> {
         let x: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
+        Self::at_points(ln_density, x)
+    }
+
+    /// Tabulate `exp(ln_density)` at increasing points `x` (steps may differ).
+    ///
+    /// # Errors
+    /// A density that is zero or non-finite everywhere.
+    pub fn at_points(ln_density: impl Fn(f64) -> f64, x: Vec<f64>) -> Result<Self> {
         let l: Vec<f64> = x.iter().map(|&v| ln_density(v)).collect();
         let peak = l.iter().copied().filter(|v| v.is_finite()).fold(f64::NEG_INFINITY, f64::max);
         if !peak.is_finite() {
             return Err(invalid("the posterior density could not be evaluated"));
         }
         let mut pdf: Vec<f64> = l.iter().map(|&v| if v.is_finite() { (v - peak).exp() } else { 0.0 }).collect();
-        let h = (hi - lo) / n as f64;
+        let h = |i: usize| x[i] - x[i - 1];
         let mut cdf = vec![0.0; x.len()];
         for i in 1..x.len() {
-            cdf[i] = cdf[i - 1] + 0.5 * h * (pdf[i - 1] + pdf[i]);
+            cdf[i] = cdf[i - 1] + 0.5 * h(i) * (pdf[i - 1] + pdf[i]);
         }
         let total = cdf[x.len() - 1];
         for v in &mut pdf {
@@ -161,9 +175,9 @@ impl GridDist {
         for v in &mut cdf {
             *v /= total;
         }
-        let mean = (1..x.len()).map(|i| 0.5 * h * (x[i - 1] * pdf[i - 1] + x[i] * pdf[i])).sum::<f64>();
+        let mean = (1..x.len()).map(|i| 0.5 * h(i) * (x[i - 1] * pdf[i - 1] + x[i] * pdf[i])).sum::<f64>();
         let m2 = (1..x.len())
-            .map(|i| 0.5 * h * ((x[i - 1] - mean).powi(2) * pdf[i - 1] + (x[i] - mean).powi(2) * pdf[i]))
+            .map(|i| 0.5 * h(i) * ((x[i - 1] - mean).powi(2) * pdf[i - 1] + (x[i] - mean).powi(2) * pdf[i]))
             .sum::<f64>();
         Ok(Self { x, pdf, cdf, mean, sd: m2.max(0.0).sqrt() })
     }
@@ -431,11 +445,16 @@ pub fn correlation(r: f64, n: f64, kappa: f64, direction: Direction, level: f64)
         Direction::Less => -1.0,
     };
     let ln_bf10 = ln_correlation_bf(n, r, kappa, sign);
-    let posterior = GridDist::new(
+    // Points equally spaced in atanh ρ around atanh r, where the posterior
+    // is close to normal with SD 1/√(n − 3): equal steps in ρ were wider
+    // than the whole posterior when |r| is close to 1.
+    let z_max = (1.0 - 1e-9_f64).atanh();
+    let half = 12.0 / (n - 3.0).max(1.0).sqrt() + 0.5;
+    let (z_lo, z_hi) = ((r.atanh() - half).max(-z_max), (r.atanh() + half).min(z_max));
+    let points: Vec<f64> = (0..=4000).map(|i| (z_lo + (z_hi - z_lo) * f64::from(i) / 4000.0).tanh()).collect();
+    let posterior = GridDist::at_points(
         |rho: f64| ln_correlation_likelihood_ratio(n, r, rho) + ln_stretched_beta(rho, kappa),
-        -1.0 + 1e-9,
-        1.0 - 1e-9,
-        4000,
+        points,
     )?;
     let robustness = robustness_scales(kappa, 1.0)
         .into_iter()
@@ -473,13 +492,29 @@ fn ln_dirichlet_norm(alpha: &[f64]) -> f64 {
     alpha.iter().map(|&a| ln_gamma(a)).sum::<f64>() - ln_gamma(alpha.iter().sum())
 }
 
+/// The prior concentration `a` must exceed this for an `i_n × j_n` table
+/// sampled by `sampling`: the independence model's margin priors are
+/// Dirichlet with parameters `aJ − (J − 1)` (rows) and `aI − (I − 1)`
+/// (columns), which must be positive, so `a > 1 − 1/J` where the row margin
+/// is random and `a > 1 − 1/I` where the column margin is.
+#[must_use]
+pub fn minimum_concentration(i_n: usize, j_n: usize, sampling: Sampling) -> f64 {
+    let (row_margin, col_margin) = (1.0 - 1.0 / j_n.max(1) as f64, 1.0 - 1.0 / i_n.max(1) as f64);
+    match sampling {
+        Sampling::FixedRows => col_margin,
+        Sampling::FixedColumns => row_margin,
+        Sampling::JointMultinomial | Sampling::Poisson => row_margin.max(col_margin),
+    }
+}
+
 /// `ln BF₁₀` (association against independence) of an `r × c` table of
 /// counts (`table[i][j]`), with prior concentration `a` (1 is the usual
 /// default).
 ///
 /// # Errors
 /// Fewer than two rows or columns, ragged rows, negative or non-integer
-/// counts, or `a ≤ 0`.
+/// counts, or `a` not above [`minimum_concentration`] (where a margin's
+/// Dirichlet prior would have a parameter ≤ 0).
 pub fn ln_contingency(table: &[Vec<f64>], sampling: Sampling, a: f64) -> Result<f64> {
     let i_n = table.len();
     let j_n = table.first().map_or(0, Vec::len);
@@ -491,6 +526,13 @@ pub fn ln_contingency(table: &[Vec<f64>], sampling: Sampling, a: f64) -> Result<
     }
     if a.is_nan() || a <= 0.0 {
         return Err(invalid("the prior concentration must be positive"));
+    }
+    let minimum = minimum_concentration(i_n, j_n, sampling);
+    if a <= minimum {
+        return Err(invalid(format!(
+            "for a {i_n} × {j_n} table the prior concentration must be above {minimum:.4} (1 − 1/levels), so that \
+             the independence model's margin priors are proper"
+        )));
     }
     let (fi, fj) = (i_n as f64, j_n as f64);
     let rows: Vec<f64> = table.iter().map(|r| r.iter().sum()).collect();
@@ -530,6 +572,40 @@ pub fn ln_contingency(table: &[Vec<f64>], sampling: Sampling, a: f64) -> Result<
 mod tests {
     use super::*;
     use crate::integrate::integrate;
+
+    /// The form about the χ² mode equals the direct form where the direct
+    /// form is accurate, and stays quick and right for very large df, where
+    /// the density tends to the normal one about the noncentrality.
+    #[test]
+    fn noncentral_t_density_about_the_mode_is_quick_for_large_df() {
+        let direct = |t: f64, df: f64, ncp: f64| {
+            let h = 0.5 * df;
+            let ln_chi_norm = -h * std::f64::consts::LN_2 - ln_gamma(h);
+            let ln_f = |w: f64| {
+                let v = w.exp();
+                let z = t * (v / df).sqrt() - ncp;
+                -0.5 * LN_2PI - 0.5 * z * z + 0.5 * (v / df).ln() + ln_chi_norm + (h - 1.0) * w - 0.5 * v + w
+            };
+            let centre = df.ln();
+            integrate_log(|w| ln_f(w + centre), 30.0)
+        };
+        for (t, df, ncp) in [(1.3, 4.0, 0.5), (-2.0, 30.0, 1.0), (2.5, 300.0, 2.0), (0.7, 5000.0, 0.2)] {
+            let (a, b) = (ln_noncentral_t_density(t, df, ncp), direct(t, df, ncp));
+            assert!((a - b).abs() < 1e-9, "{t} {df} {ncp}: {a} vs {b}");
+        }
+        let start = std::time::Instant::now();
+        for i in 0..50 {
+            let x = 2.0 + 0.01 * f64::from(i);
+            let a = ln_noncentral_t_density(x, 1e6, 2.0);
+            // N(ncp, 1) with the first correction in 1/df (Johnson & Kotz):
+            // the density differs from the normal by O(1/df) only.
+            let normal = -0.5 * LN_2PI - 0.5 * (x - 2.0) * (x - 2.0);
+            assert!((a - normal).abs() < 1e-4, "{x}: {a} vs {normal}");
+        }
+        // The direct form took about 0.6 s here (12 ms a density, its quadrature
+        // running to the panel limit); this one takes a few milliseconds.
+        assert!(start.elapsed().as_secs_f64() < 0.25, "{:?}", start.elapsed());
+    }
 
     #[test]
     fn noncentral_t_density_matches_central_and_integrates_to_one() {
@@ -577,5 +653,33 @@ mod tests {
         assert_eq!(evidence_label(5.0), "moderate evidence for H₁");
         assert_eq!(evidence_label(1.0 / 40.0), "very strong evidence for H₀");
         assert_eq!(evidence_label(1.0), "no evidence either way");
+        assert_eq!(evidence_label(f64::NAN), "not defined");
+    }
+
+    /// The margin priors are proper only for a > 1 − 1/levels: below it the
+    /// Bayes factor is refused (it was a meaningless number, or NaN at 0.5
+    /// for a 2 × 2 table); above it ln BF is finite and smooth in a.
+    #[test]
+    fn contingency_concentration_must_keep_margin_priors_proper() {
+        let t = vec![vec![10.0, 20.0], vec![25.0, 12.0]];
+        for a in [0.1, 0.2, 0.45, 0.5] {
+            assert!(ln_contingency(&t, Sampling::JointMultinomial, a).is_err(), "a = {a}");
+            assert!(ln_contingency(&t, Sampling::Poisson, a).is_err(), "a = {a}");
+        }
+        let three = vec![vec![10.0, 20.0, 7.0], vec![25.0, 12.0, 9.0]];
+        assert!((minimum_concentration(2, 3, Sampling::JointMultinomial) - 2.0 / 3.0).abs() < 1e-15);
+        assert!(ln_contingency(&three, Sampling::JointMultinomial, 0.6).is_err());
+        assert!(ln_contingency(&three, Sampling::FixedColumns, 0.6).is_err());
+        assert!(ln_contingency(&three, Sampling::FixedRows, 0.6).is_ok(), "only the column margin is random");
+        // (Just above the limit ln BF climbs steeply as a margin parameter
+        // nears 0; from 0.6 on it is smooth.)
+        assert!(ln_contingency(&t, Sampling::JointMultinomial, 0.51).unwrap().is_finite());
+        let mut last = ln_contingency(&t, Sampling::JointMultinomial, 0.6).unwrap();
+        for k in 1..60 {
+            let a = 0.6 + 0.05 * f64::from(k);
+            let v = ln_contingency(&t, Sampling::JointMultinomial, a).unwrap();
+            assert!(v.is_finite() && (v - last).abs() < 1.0, "a = {a}: {last} → {v}");
+            last = v;
+        }
     }
 }

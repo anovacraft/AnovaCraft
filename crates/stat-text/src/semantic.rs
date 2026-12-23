@@ -10,8 +10,8 @@
 //! similar mixes of terms lie close together even when they share few exact
 //! words. The share of `‖A‖²_F` carried by dimension `i` is `σᵢ² / ‖A‖²_F`.
 //!
-//! When the smaller side of `A` has at most [`EXACT_LIMIT`] rows or columns
-//! the full decomposition is computed (one-sided Jacobi,
+//! When the smaller side of `A` has at most [`EXACT_LIMIT`] rows or columns,
+//! and `A` has at most [`EXACT_CELLS`] cells, the full decomposition is computed (one-sided Jacobi,
 //! [`stat_core::svd::svd`]). Larger matrices use the randomized subspace
 //! iteration of Halko, Martinsson & Tropp (2011), "Finding structure with
 //! randomness", *SIAM Review* 53(2), Algorithm 4.4: a Gaussian test matrix
@@ -34,6 +34,11 @@ use crate::{Result, StatError};
 
 /// Largest smaller side of the matrix decomposed exactly.
 pub const EXACT_LIMIT: usize = 400;
+
+/// Most cells (documents × terms) decomposed exactly: a dense copy of a
+/// tall matrix with a small vocabulary would otherwise take hundreds of
+/// megabytes and a Jacobi decomposition of `T²·D` work per sweep.
+pub const EXACT_CELLS: usize = 4_000_000;
 
 const OVERSAMPLE: usize = 10;
 const MAX_POWER_ITERATIONS: usize = 200;
@@ -114,7 +119,8 @@ pub(crate) fn fit(
     if total <= 0.0 {
         return Err(invalid("the document-term matrix is all zero"));
     }
-    let (u, s, v, randomized) = if n_docs.min(n_terms) <= exact_limit {
+    let exact = n_docs.min(n_terms) <= exact_limit && n_docs.saturating_mul(n_terms) <= EXACT_CELLS;
+    let (u, s, v, randomized) = if exact {
         let mut dense = Matrix::zeros(n_docs, n_terms);
         for (d, row) in rows.iter().enumerate() {
             for &(j, x) in row {
@@ -244,6 +250,19 @@ mod tests {
                 row
             })
             .collect()
+    }
+
+    /// Many documents over a small vocabulary are not densified: the
+    /// randomized method takes them.
+    #[test]
+    fn tall_matrices_with_small_vocabularies_use_the_randomized_method() {
+        let rows = random_sparse(12_000, 400, 0.02, 9);
+        let start = std::time::Instant::now();
+        let space = fit(&rows, 400, 3, 1, EXACT_LIMIT).unwrap();
+        assert!(space.randomized);
+        assert!(start.elapsed().as_secs_f64() < 10.0, "{:?}", start.elapsed());
+        let small = random_sparse(300, 400, 0.05, 9);
+        assert!(!fit(&small, 400, 3, 1, EXACT_LIMIT).unwrap().randomized);
     }
 
     #[test]

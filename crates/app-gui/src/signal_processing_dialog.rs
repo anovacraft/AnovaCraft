@@ -18,7 +18,7 @@ use stat_signal::spectrum::{Detrend, Scaling, Sides};
 use stat_signal::wavelet::{ContinuousWavelet, Extension, NoiseEstimate, ThresholdKind, ThresholdRule, Wavelet};
 use stat_signal::window::Window;
 
-use crate::dialog_kit::{self as kit, ComboExt as _, Dialog, Outcome, Readiness, Remember};
+use crate::dialog_kit::{self as kit, ComboExt as _, Dialog, Outcome, Readiness, Remember, Switch, switch};
 
 /// Which Signal item the dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +197,7 @@ pub struct SignalProcessingDialog {
     sampling: Option<(SamplingKey, Result<f64, String>)>,
 }
 
-type SamplingKey = (Option<usize>, Option<usize>, Option<usize>, Option<u64>, usize);
+type SamplingKey = (Option<usize>, Option<usize>, Option<usize>, Option<u64>, u64);
 
 impl SignalProcessingDialog {
     /// A fresh dialog for `kind`.
@@ -372,7 +372,8 @@ impl SignalProcessingDialog {
     /// with every row included).
     fn sampling_rate(&mut self, table: &DataTable, column: Option<usize>) -> Result<f64, String> {
         let rate = self.set_rate.then_some(self.rate);
-        let key: SamplingKey = (column, self.x, self.group, rate.map(f64::to_bits), table.n_rows());
+        // The table's revision: edited x values change the rate.
+        let key: SamplingKey = (column, self.x, self.group, rate.map(f64::to_bits), table.revision());
         if let Some((k, r)) = &self.sampling {
             if *k == key {
                 return r.clone();
@@ -400,7 +401,7 @@ impl SignalProcessingDialog {
         kit::column_choice(ui, "signal_x", table, &mut self.x, numeric, Some("None: rows in table order"));
         if self.x.is_none() {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.set_rate, "Samples per unit of time:")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.set_rate, "Samples per unit of time:"))
                     .on_hover_text("Without it, frequencies are in cycles per sample (row)");
                 ui.add_enabled(
                     self.set_rate,
@@ -457,6 +458,12 @@ impl SignalProcessingDialog {
             }
             if edges.len() == 2 && self.low >= self.high {
                 return Err("The lower edge must be below the upper edge".into());
+            }
+            if self.design == DesignChoice::Fir
+                && self.taps % 2 == 0
+                && matches!(self.band, BandKind::Highpass | BandKind::Bandstop)
+            {
+                return Err("High-pass and band-stop FIR filters need an odd number of taps".into());
             }
         }
         if self.kind == SignalKind::Correlation && self.operation != OperationChoice::Auto {
@@ -579,19 +586,19 @@ impl SignalProcessingDialog {
                 })
                 .response
                 .on_hover_text("Pad with zeros to draw the spectrum at finer frequency steps (it does not add detail)");
-            ui.checkbox(&mut s.power_of_two, "Round up to a power of two");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.power_of_two, "Round up to a power of two"));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.decibels, "Power in decibels");
-            ui.checkbox(&mut s.phase, "Phase spectrum");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.decibels, "Power in decibels"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.phase, "Phase spectrum"));
         });
         ui.horizontal(|ui| {
             ui.label("Dominant frequencies listed:");
             ui.add(egui::DragValue::new(&mut s.peaks).range(0..=50));
         });
-        ui.checkbox(&mut s.welch, "Welch's averaged spectrum (less noisy, coarser)")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut s.welch, "Welch's averaged spectrum (less noisy, coarser)"))
             .on_hover_text("Average the spectra of overlapping windowed segments");
-        ui.checkbox(&mut s.spectrogram, "Spectrogram (spectrum over time)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut s.spectrogram, "Spectrogram (spectrum over time)"));
         ui.add_enabled_ui(s.welch || s.spectrogram, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Segment length:");
@@ -689,7 +696,7 @@ impl SignalProcessingDialog {
             window_choice(ui, "filter_window", "Window:", &mut self.fir_window);
         }
         let fft = matches!(self.design, DesignChoice::FftIdeal | DesignChoice::FftSmooth);
-        ui.add_enabled(!fft, egui::Checkbox::new(&mut self.zero_phase, "Zero phase (filter forwards and backwards)"))
+        ui.add_enabled(!fft, crate::dialog_kit::CheckBox::new(&mut self.zero_phase, "Zero phase (filter forwards and backwards)"))
             .on_hover_text("No delay, and the gain is squared; turn off for a causal filter")
             .on_disabled_hover_text("FFT filters never shift the signal");
     }
@@ -730,7 +737,7 @@ impl SignalProcessingDialog {
                 });
             }
             OperationChoice::Convolution => {
-                ui.checkbox(&mut self.normalize, "Divide the kernel by its sum (a weighted moving average)");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.normalize, "Divide the kernel by its sum (a weighted moving average)"));
             }
             OperationChoice::Deconvolution => {
                 ui.horizontal(|ui| {
@@ -779,7 +786,7 @@ impl SignalProcessingDialog {
             ui.radio_value(&mut self.auto_levels, false, "Set:");
             ui.add_enabled(!self.auto_levels, egui::DragValue::new(&mut self.levels).range(1..=20));
         });
-        ui.checkbox(&mut w.denoise, "Denoise (shrink small detail coefficients)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut w.denoise, "Denoise (shrink small detail coefficients)"));
         ui.add_enabled_ui(w.denoise, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Threshold:");
@@ -808,7 +815,7 @@ impl SignalProcessingDialog {
                 ui.radio_value(&mut w.noise, NoiseEstimate::EachLevel, "Each level (coloured noise)");
             });
         });
-        ui.checkbox(&mut w.scalogram, "Scalogram (continuous wavelet transform)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut w.scalogram, "Scalogram (continuous wavelet transform)"));
         ui.add_enabled_ui(w.scalogram, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Mother wavelet:");
@@ -864,14 +871,14 @@ impl Remember for SignalProcessingDialog {
 pub fn options_menu(ui: &mut egui::Ui, request: &mut SignalProcessingRequest) {
     match &mut request.method {
         SignalMethod::Spectrum(s) => {
-            ui.checkbox(&mut s.decibels, "Power in decibels");
-            ui.checkbox(&mut s.phase, "Phase spectrum");
-            ui.checkbox(&mut s.welch, "Welch's averaged spectrum");
-            ui.checkbox(&mut s.spectrogram, "Spectrogram");
-            ui.menu_button("Window", |ui| {
+            switch(ui, &mut s.decibels, "Power in decibels");
+            switch(ui, &mut s.phase, "Phase spectrum");
+            switch(ui, &mut s.welch, "Welch's averaged spectrum");
+            switch(ui, &mut s.spectrogram, "Spectrogram");
+            crate::menus::submenu(ui, "Window", |ui| {
                 for w in WINDOWS {
                     let same = std::mem::discriminant(&s.window) == std::mem::discriminant(&w);
-                    if ui.radio(same, window_name(w)).clicked() {
+                    if crate::dialog_kit::radio(ui, same, window_name(w)).clicked() {
                         s.window = w;
                         ui.close_menu();
                     }
@@ -880,15 +887,15 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut SignalProcessingRequest) {
         }
         SignalMethod::Filter(f) => {
             let fft = matches!(f.design, FilterDesign::Fft { .. });
-            ui.add_enabled(!fft, egui::Checkbox::new(&mut f.zero_phase, "Zero phase (forwards and backwards)"));
+            ui.add_enabled(!fft, Switch::new(&mut f.zero_phase, "Zero phase (forwards and backwards)"));
         }
         SignalMethod::Correlation(c) => {
             if let CorrelationOperation::Cross { scaling, .. } | CorrelationOperation::Auto { scaling, .. } =
                 &mut c.operation
             {
-                ui.menu_button("Normalisation", |ui| {
+                crate::menus::submenu(ui, "Normalisation", |ui| {
                     for s in SCALINGS {
-                        if ui.radio(*scaling == s, scaling_label(s)).clicked() {
+                        if crate::dialog_kit::radio(ui, *scaling == s, scaling_label(s)).clicked() {
                             *scaling = s;
                             ui.close_menu();
                         }
@@ -897,13 +904,13 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut SignalProcessingRequest) {
             }
         }
         SignalMethod::Wavelet(w) => {
-            ui.checkbox(&mut w.denoise, "Denoise");
-            ui.checkbox(&mut w.scalogram, "Scalogram");
+            switch(ui, &mut w.denoise, "Denoise");
+            switch(ui, &mut w.scalogram, "Scalogram");
             ui.add_enabled_ui(w.denoise, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Shrinkage:");
-                    ui.radio_value(&mut w.kind, ThresholdKind::Soft, "Soft");
-                    ui.radio_value(&mut w.kind, ThresholdKind::Hard, "Hard");
+                    crate::dialog_kit::radio_value(ui, &mut w.kind, ThresholdKind::Soft, "Soft");
+                    crate::dialog_kit::radio_value(ui, &mut w.kind, ThresholdKind::Hard, "Hard");
                 });
             });
         }
@@ -917,5 +924,53 @@ fn edge(ui: &mut egui::Ui, value: &mut f64, top: f64, speed: f64) {
         ui.add(egui::DragValue::new(value).range(0.0..=top).speed(speed).max_decimals(6));
     } else {
         ui.weak("— (choose a signal first)");
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+    use stat_data::{CellValue, Column};
+
+    /// Edited x values (same row count) change the sampling rate shown.
+    #[test]
+    fn sampling_rate_follows_edited_x() {
+        let x: Vec<f64> = (0..16).map(f64::from).collect();
+        let mut table = DataTable::new(
+            "t",
+            vec![Column::numeric("y", (0..16).map(|i| f64::from(i % 3)).collect()), Column::numeric("x", x.clone())],
+        )
+        .unwrap();
+        let mut d = SignalProcessingDialog::new(SignalKind::Spectrum, &table);
+        (d.x, d.group, d.set_rate) = (Some(1), None, false);
+        let before = d.sampling_rate(&table, Some(0)).unwrap();
+        for (r, v) in x.iter().enumerate() {
+            table.set_value(r, 1, CellValue::Number(v * 0.5)).unwrap();
+        }
+        let after = d.sampling_rate(&table, Some(0)).unwrap();
+        assert!((after - 2.0 * before).abs() < 1e-9, "{before} → {after}");
+    }
+
+    /// An even tap count for a high-pass FIR filter is refused in the dialog
+    /// (the engine would refuse it after Run).
+    #[test]
+    fn high_pass_fir_needs_odd_taps() {
+        fn table() -> DataTable {
+            DataTable::new("t", vec![Column::numeric("y", (0..64).map(|i| f64::from(i % 5)).collect())]).unwrap()
+        }
+        let mut d = SignalProcessingDialog::new(SignalKind::Filter, &table());
+        d.chosen = vec![true];
+        (d.x, d.set_rate, d.rate, d.low) = (None, true, 100.0, 10.0);
+        (d.design, d.band, d.taps) = (DesignChoice::Fir, BandKind::Highpass, 60);
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut SignalProcessingDialog| {
+                let r = d.contents(ui, &table()).map(|_| ());
+                assert_eq!(r.is_ok(), d.taps % 2 == 1, "{r:?}");
+            },
+            d,
+        );
+        harness.run();
+        harness.state_mut().taps = 61;
+        harness.run();
     }
 }

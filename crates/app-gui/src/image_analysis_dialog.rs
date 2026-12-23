@@ -12,7 +12,7 @@ use app_model::{ImageAnalysisRequest, ImageInput, ImageMethod, SavedReport};
 use eframe::egui;
 use stat_data::{DataTable, RowStateManager};
 
-use crate::dialog_kit::{self as kit, ComboExt as _, Dialog, Outcome, Readiness, Remember};
+use crate::dialog_kit::{self as kit, ComboExt as _, Dialog, Outcome, Readiness, Remember, switch};
 
 /// Which Images item the dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ enum DeblurChoice {
 /// Width and height of the first image and its Nyquist frequency, or why it
 /// cannot be read.
 type Geometry = Result<(usize, usize, f64), String>;
-type GeometryKey = (usize, usize, usize, Option<usize>, usize);
+type GeometryKey = (usize, usize, usize, Option<usize>, u64);
 
 #[derive(Clone)]
 pub struct ImageAnalysisDialog {
@@ -241,9 +241,15 @@ impl ImageAnalysisDialog {
     /// Size and Nyquist frequency of the first chosen image (all rows included).
     fn geometry(&mut self, table: &DataTable, column: Option<usize>) -> Geometry {
         let (Some(column), Some(x), Some(y)) = (column, self.x, self.y) else {
-            return Err("Choose the image's value, x and y columns".into());
+            // Name only what is missing.
+            let missing: Vec<&str> = [(column.is_none(), "value"), (self.x.is_none(), "x"), (self.y.is_none(), "y")]
+                .into_iter()
+                .filter_map(|(gone, name)| gone.then_some(name))
+                .collect();
+            return Err(format!("Choose the image's {} column{}", missing.join(", "), if missing.len() > 1 { "s" } else { "" }));
         };
-        let key = (column, x, y, self.group, table.n_rows());
+        // The table's revision: edited x or y spacing changes the geometry.
+        let key = (column, x, y, self.group, table.revision());
         if let Some((k, g)) = &self.geometry {
             if *k == key {
                 return g.clone();
@@ -289,9 +295,11 @@ impl ImageAnalysisDialog {
                     .small(),
                 );
             }
-            Err(e) => {
+            // With no value column chosen the warning under the options says so already.
+            Err(e) if !columns.is_empty() => {
                 ui.label(egui::RichText::new(e).weak().small());
             }
+            Err(_) => {}
         }
         ui.separator();
         let nyquist = geometry.as_ref().map(|g| g.2).ok();
@@ -401,17 +409,17 @@ impl ImageAnalysisDialog {
         .response
         .on_hover_text("Tapering the edges stops the jump between opposite borders showing as a bright cross");
         padding_choice(ui, "image_spectrum_padding", &mut s.padding);
-        ui.checkbox(&mut s.remove_mean, "Remove the mean first");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut s.remove_mean, "Remove the mean first"));
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.phase, "Phase spectrum");
-            ui.checkbox(&mut s.radial, "Radial spectrum and power law");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.phase, "Phase spectrum"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.radial, "Radial spectrum and power law"));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.angular, "Angular spectrum, sectors:");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.angular, "Angular spectrum, sectors:"));
             ui.add_enabled(s.angular, egui::DragValue::new(&mut s.sectors).range(2..=720));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.profiles, "Radial profiles at directions (°):").on_hover_text(
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.profiles, "Radial profiles at directions (°):")).on_hover_text(
                 "Cuts through the spectrum from its centre outwards: 0° runs across the image, 90° up it, \
                  45° up and to the right",
             );
@@ -430,7 +438,7 @@ impl ImageAnalysisDialog {
                 ui.add(egui::DragValue::new(&mut s.profile_half_width).range(0.0..=90.0).speed(0.5).max_decimals(2));
                 ui.label("degrees");
             });
-            ui.checkbox(&mut s.profile_peaks, "Also along each dominant frequency's direction");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut s.profile_peaks, "Also along each dominant frequency's direction"));
         });
         ui.horizontal(|ui| {
             ui.label("Dominant frequencies listed:");
@@ -467,16 +475,24 @@ impl ImageAnalysisDialog {
                 }
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.set_low, if f.band.two_edges() { "Edges:" } else { "Cut-off:" })
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.set_low, if f.band.two_edges() { "Edges:" } else { "Cut-off:" }))
                     .on_hover_text("Without it: a quarter of the Nyquist frequency (bands: a quarter to a half)");
-                ui.add_enabled_ui(self.set_low, |ui| {
+                if self.set_low {
                     let top = nyquist.unwrap_or(f64::INFINITY);
                     edge(ui, &mut self.low, top);
                     if f.band.two_edges() {
                         ui.label("to");
                         edge(ui, &mut self.high, top);
                     }
-                });
+                } else {
+                    // Unticked, the band filter still applies, at its automatic edges.
+                    let auto = if f.band.two_edges() {
+                        "automatic: a quarter to a half of the Nyquist frequency"
+                    } else {
+                        "automatic: a quarter of the Nyquist frequency"
+                    };
+                    ui.label(egui::RichText::new(auto).weak());
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Shape:");
@@ -495,7 +511,7 @@ impl ImageAnalysisDialog {
         })
         .response
         .on_hover_text("Removes regular patterns: each notch takes out one frequency and its mirror image");
-        ui.label("Notches at given frequencies (horizontal, vertical):");
+        ui.label("Notches at given frequencies (horizontal, vertical; cycles per x and y unit):");
         let mut remove = None;
         for (k, p) in f.notches.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -515,7 +531,7 @@ impl ImageAnalysisDialog {
         }
         if !f.notches.is_empty() || f.auto_notches > 0 {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.set_radius, "Notch radius:")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.set_radius, "Notch radius:"))
                     .on_hover_text("Without it: two frequency steps of the image");
                 if !self.radius.is_finite() {
                     self.radius = nyquist.map_or(0.01, |n| n / 50.0);
@@ -524,8 +540,9 @@ impl ImageAnalysisDialog {
                 ui.label("shape:");
                 shape_choice(ui, "image_notch_shape", &mut f.notch_shape);
             });
-            ui.checkbox(&mut f.notch_pass, "Keep only the notched frequencies (shows the pattern itself)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut f.notch_pass, "Keep only the notched frequencies (shows the pattern itself)"));
         }
+        ui.separator();
         padding_choice(ui, "image_filter_padding", &mut f.padding);
     }
 
@@ -570,7 +587,7 @@ impl ImageAnalysisDialog {
                 });
             }
             OperationChoice::Autocorrelation => {
-                ui.checkbox(&mut self.remove_mean, "Remove the mean first");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.remove_mean, "Remove the mean first"));
             }
         }
     }
@@ -631,13 +648,13 @@ fn edge(ui: &mut egui::Ui, value: &mut f64, top: f64) {
 pub fn options_menu(ui: &mut egui::Ui, request: &mut ImageAnalysisRequest) {
     match &mut request.method {
         ImageMethod::Spectrum(s) => {
-            ui.checkbox(&mut s.phase, "Phase spectrum");
-            ui.checkbox(&mut s.radial, "Radial spectrum and power law");
-            ui.checkbox(&mut s.angular, "Angular spectrum");
-            ui.checkbox(&mut s.profiles, "Radial profiles");
-            ui.menu_button("Window", |ui| {
+            switch(ui, &mut s.phase, "Phase spectrum");
+            switch(ui, &mut s.radial, "Radial spectrum and power law");
+            switch(ui, &mut s.angular, "Angular spectrum");
+            switch(ui, &mut s.profiles, "Radial profiles");
+            crate::menus::submenu(ui, "Window", |ui| {
                 for t in TaperChoice::ALL {
-                    if ui.radio(s.taper == t, t.label()).clicked() {
+                    if crate::dialog_kit::radio(ui, s.taper == t, t.label()).clicked() {
                         s.taper = t;
                         ui.close_menu();
                     }
@@ -645,10 +662,10 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut ImageAnalysisRequest) {
             });
         }
         ImageMethod::Filter(f) => {
-            ui.checkbox(&mut f.notch_pass, "Keep only the notched frequencies");
-            ui.menu_button("Padding", |ui| {
+            switch(ui, &mut f.notch_pass, "Keep only the notched frequencies");
+            crate::menus::submenu(ui, "Padding", |ui| {
                 for p in PaddingChoice::ALL {
-                    if ui.radio(f.padding == p, p.label()).clicked() {
+                    if crate::dialog_kit::radio(ui, f.padding == p, p.label()).clicked() {
                         f.padding = p;
                         ui.close_menu();
                     }
@@ -657,7 +674,7 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut ImageAnalysisRequest) {
         }
         ImageMethod::Restore(r) => {
             if let RestoreOperation::Autocorrelation { remove_mean } = &mut r.operation {
-                ui.checkbox(remove_mean, "Remove the mean first");
+                switch(ui, remove_mean, "Remove the mean first");
             }
         }
     }
@@ -677,5 +694,41 @@ impl Remember for ImageAnalysisDialog {
         if !columns.is_empty() {
             self.chosen = kit::mask(table.n_cols(), &columns);
         }
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    /// Spreading the pixel positions (same row count) changes the shown
+    /// Nyquist frequency: the cache follows the table's revision.
+    #[test]
+    fn geometry_follows_edited_spacing() {
+        let (mut x, mut y, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..4 {
+            for j in 0..4 {
+                x.push(f64::from(j));
+                y.push(f64::from(i));
+                v.push(f64::from(i * 4 + j));
+            }
+        }
+        let mut table = DataTable::new(
+            "img",
+            vec![
+                stat_data::Column::numeric("value", v),
+                stat_data::Column::numeric("x", x.clone()),
+                stat_data::Column::numeric("y", y),
+            ],
+        )
+        .unwrap();
+        let mut d = ImageAnalysisDialog::new(ImageKind::Spectrum, &table);
+        (d.x, d.y, d.group) = (Some(1), Some(2), None);
+        let (_, _, before) = d.geometry(&table, Some(0)).unwrap();
+        for (r, xv) in x.iter().enumerate() {
+            table.set_value(r, 1, stat_data::CellValue::Number(xv * 2.0)).unwrap();
+        }
+        let (_, _, after) = d.geometry(&table, Some(0)).unwrap();
+        assert!(after < before, "twice the spacing halves the Nyquist frequency: {before} → {after}");
     }
 }

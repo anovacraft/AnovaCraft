@@ -188,22 +188,39 @@ impl RasterSpec {
         Bitmap { width: self.cols as u32, height: self.rows as u32, rgba }
     }
 
-    /// The colour key: [`BAR_BANDS`] boxes along the scale with the values
-    /// at their boundaries.
+    /// The colour key: boxes along the scale with the values at their
+    /// boundaries. The boundaries fall on round values (steps of 1, 2, 2.5
+    /// or 5 × 10ⁿ, about [`BAR_BANDS`] boxes in all), so the labels read
+    /// like axis ticks; each box takes the colour of the middle of its
+    /// values, and zero is never written "-0".
     #[must_use]
     pub fn color_bar(&self, dark: bool) -> ColorBar {
         let (lo, hi) = self.color_limits();
-        let step = (hi - lo) / BAR_BANDS as f64;
-        // One digit finer than the step between boundaries.
-        let decimals = (1 - step.log10().floor() as i32).clamp(0, 12) as usize;
+        let step = crate::axis_settings::nice_step((hi - lo) / BAR_BANDS as f64);
+        let first = (lo / step).floor() + 1.0;
+        let bounds: Vec<f64> = (0..=4 * BAR_BANDS)
+            .map(|k| (first + k as f64) * step)
+            .take_while(|&b| b < hi - step * 1e-9)
+            .filter(|&b| b > lo + step * 1e-9)
+            .map(|b| if b.abs() < step * 1e-9 { 0.0 } else { b })
+            .collect();
+        // Decimals that write the step exactly (2.5 needs one).
+        let decimals = (0..=12_usize)
+            .find(|&d| {
+                let scaled = step * 10f64.powi(d as i32);
+                (scaled - scaled.round()).abs() < 1e-6 * scaled.abs().max(1.0)
+            })
+            .unwrap_or(12);
         let label = |v: f64| {
-            let v = if v.abs() < step * 1e-9 { 0.0 } else { v };
-            format!("{v:.decimals$}")
+            let text = format!("{v:.decimals$}");
+            if text.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { text.trim_start_matches('-').to_owned() } else { text }
         };
+        let edges: Vec<f64> = std::iter::once(lo).chain(bounds.iter().copied()).chain(std::iter::once(hi)).collect();
+        let position = |v: f64| ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
         ColorBar {
             title: self.value_title.clone(),
-            colors: (0..BAR_BANDS).map(|k| self.color_at((k as f64 + 0.5) / BAR_BANDS as f64, dark)).collect(),
-            labels: (1..BAR_BANDS).map(|k| label(lo + step * k as f64)).collect(),
+            colors: edges.windows(2).map(|w| self.color_at(position((w[0] + w[1]) / 2.0), dark)).collect(),
+            labels: bounds.iter().map(|&b| label(b)).collect(),
         }
     }
 
@@ -448,7 +465,12 @@ mod tests {
         assert_eq!(reversed.color_at(0.0, false), plain.scale.color(1.0, false));
         let (a, b) = (plain.bitmap(false), reversed.bitmap(false));
         assert_eq!(&a.rgba[..4], &b.rgba[b.rgba.len() - 4..], "the lowest cell takes the highest colour");
-        assert_eq!(plain.color_bar(false).colors[0], reversed.color_bar(false).colors[BAR_BANDS - 1]);
+        // The bar's lowest box (values 0 to 2 of 0–11) takes the colour of
+        // its middle, from the far end of a reversed scale.
+        let (lo, hi) = plain.color_limits();
+        let t = (1.0 - lo) / (hi - lo);
+        assert_eq!(plain.color_bar(false).colors[0], plain.scale.color(t, false));
+        assert_eq!(reversed.color_bar(false).colors[0], plain.scale.color(1.0 - t, false));
     }
 
     #[test]
@@ -519,10 +541,18 @@ mod tests {
         let flat = RasterSpec { values: vec![7.0; 12], ..image() };
         assert_eq!(flat.color_limits(), (6.5, 7.5));
         let bar = s.color_bar(false);
-        assert_eq!((bar.colors.len(), bar.labels.len()), (BAR_BANDS, BAR_BANDS - 1));
-        assert_eq!(bar.labels[4], "5.5");
+        // Boundaries at round values, one box more than labels.
+        assert_eq!(bar.labels, ["2", "4", "6", "8", "10"]);
+        assert_eq!(bar.colors.len(), bar.labels.len() + 1);
         let wide = RasterSpec { limits: Some((-1600.0, 1600.0)), ..image() };
-        assert_eq!(wide.color_bar(false).labels[..5], ["-1280", "-960", "-640", "-320", "0"]);
+        assert_eq!(wide.color_bar(false).labels, ["-1500", "-1000", "-500", "0", "500", "1000", "1500"]);
+        // Steps of 2.5 get a decimal; zero is never written "-0.00".
+        let small = RasterSpec { limits: Some((-0.07, 0.68)), ..image() };
+        let labels = small.color_bar(false).labels;
+        assert_eq!(labels.first().map(String::as_str), Some("0.0"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "-0.0"), "{labels:?}");
+        let quarter = RasterSpec { limits: Some((0.0, 25.0)), ..image() };
+        assert_eq!(quarter.color_bar(false).labels[..2], ["2.5", "5.0"]);
         assert_eq!(bar.title, "intensity");
     }
 

@@ -6,10 +6,9 @@
 
 use crate::dialog_kit::ComboExt as _;
 use app_model::DeclaredFactor;
-use app_model::design_augment::{AugmentMethod, AugmentRequest, augment_table};
+use app_model::design_augment::{AugmentMethod, AugmentOutcome, AugmentRequest, augment_table};
 use eframe::egui::{self, RichText};
-use stat_data::DataTable;
-use stat_doe::ModelFormula;
+use stat_data::{DataTable, RowStateManager};
 
 use crate::design_dialog::sentence_fragment;
 use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
@@ -27,8 +26,18 @@ enum Method {
     WholePlots,
 }
 
-/// A preview: rows added and notes, or why the request cannot be met.
-type Preview = Result<(usize, Vec<String>), String>;
+/// A preview: the augmented design (which Create then uses), or why the
+/// request cannot be met.
+type Preview = Result<std::sync::Arc<AugmentOutcome>, String>;
+
+/// The key a preview is computed for: request, table name and revision,
+/// and the exclusion revision.
+type PreviewKey = (AugmentRequest, String, u64, u64);
+
+/// Seconds the settings of a search (optimal runs, whole plots) must stay
+/// unchanged before the search runs, so typing or dragging a number does
+/// not run it at every step.
+const SEARCH_PAUSE: f64 = 0.4;
 
 #[derive(Clone)]
 pub struct AugmentDialog {
@@ -45,6 +54,9 @@ pub struct AugmentDialog {
     alpha: f64,
     axial_centers: usize,
     formula: String,
+    /// What a preset last wrote into `formula` (it follows the factors
+    /// until edited).
+    auto_formula: crate::simulate_dialog::AutoFormula,
     runs: usize,
     starts: usize,
     seed: u64,
@@ -60,7 +72,9 @@ pub struct AugmentDialog {
     /// Put the augmented table in the current table's project.
     keep_in_project: bool,
     /// The request and table revision the preview was computed for.
-    preview: Option<((AugmentRequest, String, u64), Preview)>,
+    preview: Option<(PreviewKey, Preview)>,
+    /// A changed request for a search and when it was last changed.
+    pending: Option<(PreviewKey, f64)>,
 }
 
 impl AugmentDialog {
@@ -77,6 +91,7 @@ impl AugmentDialog {
             alpha: 1.0,
             axial_centers: 2,
             formula: String::new(),
+            auto_formula: None,
             runs: 4,
             starts: 20,
             seed: 1,
@@ -89,6 +104,7 @@ impl AugmentDialog {
             random_seed: 1,
             keep_in_project: true,
             preview: None,
+            pending: None,
         }
     }
 
@@ -149,50 +165,88 @@ impl AugmentDialog {
         Ok(AugmentRequest { factors, responses, method, randomize: self.randomize.then_some(self.random_seed) })
     }
 
-    fn refresh_preview(&mut self, table: &DataTable, request: &AugmentRequest) {
-        let key = (request.clone(), table.name().to_owned(), table.revision());
+    /// Bring the preview up to date with `request`; false while a search
+    /// waits for the settings to stop changing.
+    fn refresh_preview(&mut self, ctx: &egui::Context, table: &DataTable, rows: &RowStateManager, request: &AugmentRequest) -> bool {
+        let key = (request.clone(), table.name().to_owned(), table.revision(), rows.exclusion_revision());
         if self.preview.as_ref().is_some_and(|(k, _)| *k == key) {
-            return;
+            return true;
         }
-        let result = augment_table(table, request).map(|o| (o.added, o.notes)).map_err(|e| e.to_string());
+        // The first preview comes at once; later ones wait for a pause.
+        if self.preview.is_some()
+            && matches!(request.method, AugmentMethod::Optimal { .. } | AugmentMethod::WholePlots { .. })
+        {
+            let now = ctx.input(|i| i.time);
+            match &self.pending {
+                Some((k, at)) if *k == key && now - at >= SEARCH_PAUSE => {}
+                Some((k, at)) if *k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_PAUSE - (now - at)));
+                    return false;
+                }
+                _ => {
+                    self.pending = Some((key, now));
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_PAUSE));
+                    return false;
+                }
+            }
+        }
+        self.pending = None;
+        let result = augment_table(table, rows, request).map(std::sync::Arc::new).map_err(|e| e.to_string());
         self.preview = Some((key, result));
+        true
     }
 
     /// Show the dialog; Create returns the augmented table, a one-line
     /// description, and whether it goes in the current table's project.
-    pub fn show(&mut self, ctx: &egui::Context, table: &DataTable) -> Outcome<(DataTable, String, bool)> {
+    /// Excluded rows take no part in the design and stay excluded in the
+    /// new table, whose row states come with it.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        table: &DataTable,
+        rows: &RowStateManager,
+    ) -> Outcome<(DataTable, RowStateManager, String, bool)> {
         let dialog = Dialog::new(TITLE).creates().default_width(600.0);
         match dialog.show(ctx, |ui| {
             let height = (ctx.screen_rect().height() * 0.8 - kit::em(ui) * 6.0).max(kit::em(ui) * 8.0);
-            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| self.contents(ui, table)).inner
+            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| self.contents(ui, table, rows)).inner
         }) {
             Outcome::Reset => {
                 *self = Self::new(table);
                 Outcome::Open
             }
-            Outcome::Run(request, place) => match augment_table(table, &request) {
-                Ok(out) => {
-                    let description = format!(
-                        "“{}” with {} added run{} (column {} marks them)",
-                        out.table.name(),
-                        out.added,
-                        if out.added == 1 { "" } else { "s" },
-                        out.block_column
-                    );
-                    Outcome::Run((out.table, description, self.keep_in_project), place)
+            Outcome::Run(request, place) => {
+                // The previewed design when it is for this request, else made now.
+                let key = (request.clone(), table.name().to_owned(), table.revision(), rows.exclusion_revision());
+                let previewed = match &self.preview {
+                    Some((k, Ok(out))) if *k == key => Some(AugmentOutcome::clone(out)),
+                    _ => None,
+                };
+                match previewed.map_or_else(|| augment_table(table, rows, &request), Ok) {
+                    Ok(out) => {
+                        let description = format!(
+                            "“{}” with {} added run{} (column {} marks them)",
+                            out.table.name(),
+                            out.added,
+                            if out.added == 1 { "" } else { "s" },
+                            out.block_column
+                        );
+                        let mut states = RowStateManager::new(out.table.n_rows());
+                        states.set_excluded(out.excluded.iter().copied(), true);
+                        Outcome::Run((out.table, states, description, self.keep_in_project), place)
+                    }
+                    Err(e) => {
+                        self.preview = Some((key, Err(e.to_string())));
+                        Outcome::Open
+                    }
                 }
-                Err(e) => {
-                    let key = (request, table.name().to_owned(), table.revision());
-                    self.preview = Some((key, Err(e.to_string())));
-                    Outcome::Open
-                }
-            },
+            }
             Outcome::Open => Outcome::Open,
             Outcome::Cancel => Outcome::Cancel,
         }
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, table: &DataTable) -> Readiness<AugmentRequest> {
+    fn contents(&mut self, ui: &mut egui::Ui, table: &DataTable, rows: &RowStateManager) -> Readiness<AugmentRequest> {
         kit::note(
             ui,
             "Add runs to the design in this table, keeping the runs already made. The result is a new table: \
@@ -205,7 +259,8 @@ impl AugmentDialog {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(width);
-                ui.strong("Responses");
+                ui.strong("Responses (optional)")
+                    .on_hover_text("Carried over on the original rows; the new runs leave them empty to fill in");
                 let allow = |i: usize| {
                     kit::is_numeric(table, i) && !factors.get(i).copied().unwrap_or(false) && plot != Some(i)
                 };
@@ -286,24 +341,10 @@ impl AugmentDialog {
                     );
                 }
                 ui.label("Model (terms joined by +; use * for interactions and ^2 for squares):");
-                if self.formula.trim().is_empty() && !names.is_empty() {
-                    self.formula = ModelFormula::interactions(names.len()).describe(&names);
-                }
+                crate::simulate_dialog::follow_factors(&mut self.formula, &mut self.auto_formula, &names);
                 ui.add(egui::TextEdit::singleline(&mut self.formula).desired_width(f32::INFINITY))
                     .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Model"));
-                ui.horizontal(|ui| {
-                    ui.label("Presets:");
-                    let k = names.len();
-                    if ui.small_button("Main effects").clicked() {
-                        self.formula = ModelFormula::main_effects(k).describe(&names);
-                    }
-                    if ui.small_button("+ Interactions").clicked() {
-                        self.formula = ModelFormula::interactions(k).describe(&names);
-                    }
-                    if ui.small_button("Quadratic").clicked() {
-                        self.formula = ModelFormula::quadratic(k).describe(&names);
-                    }
-                });
+                crate::simulate_dialog::preset_buttons(ui, &mut self.formula, &mut self.auto_formula, &names);
                 if self.method == Method::Optimal {
                     ui.horizontal(|ui| {
                         ui.label("Runs to add:");
@@ -323,7 +364,7 @@ impl AugmentDialog {
                 });
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.randomize, "Randomize the order of the new runs, seed");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.randomize, "Randomize the order of the new runs, seed"));
                 ui.add_enabled(self.randomize, crate::dialog_kit::seed_value(&mut self.random_seed));
             });
             self.range_settings(ui, table, &factor_columns);
@@ -331,9 +372,12 @@ impl AugmentDialog {
         kit::keep_in_project(ui, &mut self.keep_in_project);
 
         let request = self.request(table)?;
-        self.refresh_preview(table, &request);
+        if !self.refresh_preview(ui.ctx(), table, rows, &request) {
+            return Err("Working out the new runs…".into());
+        }
         match &self.preview {
-            Some((_, Ok((added, notes)))) => {
+            Some((_, Ok(out))) => {
+                let (added, notes) = (&out.added, &out.notes);
                 ui.separator();
                 egui::ScrollArea::vertical().id_salt("augment_notes").max_height(kit::em(ui) * 9.0).show(ui, |ui| {
                     for note in notes {
@@ -415,7 +459,7 @@ impl AugmentDialog {
                 for (label, value, default) in [("Low", low, lo), ("High", high, hi)] {
                     ui.horizontal(|ui| {
                         let mut used = value.is_some();
-                        ui.checkbox(&mut used, label);
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut used, label));
                         let mut v = value.unwrap_or(if default.is_finite() { default } else { 0.0 });
                         ui.add_enabled(used, egui::DragValue::new(&mut v).speed(0.01));
                         *value = used.then_some(v);

@@ -182,6 +182,9 @@ pub struct StepwiseResult {
     /// Effects left out of a backward search's starting model because, with the
     /// effects before them, the model was not estimable. Empty otherwise.
     pub set_aside: Vec<usize>,
+    /// The search stopped after [`StepwiseOptions::max_steps`] steps with a
+    /// move still to make, so `selected` is not where it would have ended.
+    pub reached_step_limit: bool,
 }
 
 /// Select effects for `y` from the columns of `x`, where effect `i` occupies
@@ -247,7 +250,7 @@ pub fn stepwise_selection_with_parents(
     if n < 2 {
         return Err(invalid("at least two observations are needed"));
     }
-    let model = Model { x, y, effects, n };
+    let model = Model { x, y, effects, n, reduced: crate::best_subsets::Reduced::new(x, y, x.ncols())? };
     let k = match options.criterion {
         StepCriterion::Bic => (n as f64).ln(),
         _ => 2.0,
@@ -293,7 +296,8 @@ pub fn stepwise_selection_with_parents(
     };
     let forward = options.direction != StepDirection::Backward;
     let backward = options.direction != StepDirection::Forward;
-    while steps.len() < options.max_steps {
+    let mut reached_step_limit = false;
+    loop {
         // Candidate moves: (action, effect, rss after, p-value).
         let mut adds = Vec::new();
         if forward {
@@ -347,6 +351,10 @@ pub fn stepwise_selection_with_parents(
             }
         };
         let Some((action, (effect, rss, p_value))) = chosen else { break };
+        if steps.len() >= options.max_steps {
+            reached_step_limit = true;
+            break;
+        }
         current = match action {
             StepAction::Enter => with(&current, effect),
             StepAction::Remove => without(&current, effect),
@@ -360,7 +368,7 @@ pub fn stepwise_selection_with_parents(
             r_squared: if tss > 0.0 { 1.0 - rss / tss } else { f64::NAN },
         });
     }
-    Ok(StepwiseResult { selected: current, steps, start_criterion, set_aside })
+    Ok(StepwiseResult { selected: current, steps, start_criterion, set_aside, reached_step_limit })
 }
 
 struct Model<'a> {
@@ -368,6 +376,9 @@ struct Model<'a> {
     y: &'a [f64],
     effects: &'a [Range<usize>],
     n: usize,
+    /// The data reduced once by QR, so that each candidate's RSS costs a
+    /// factorization of `P + 1` rows instead of a full refit of `n` rows.
+    reduced: Option<crate::best_subsets::Reduced>,
 }
 
 impl Model<'_> {
@@ -386,6 +397,10 @@ impl Model<'_> {
         }
         if self.columns(set) + 1 >= self.n {
             return Ok(None);
+        }
+        if let Some(reduced) = &self.reduced {
+            let cols: Vec<usize> = set.iter().flat_map(|&e| self.effects[e].clone()).collect();
+            return reduced.rss(&cols);
         }
         let cols: Vec<&[f64]> = set.iter().flat_map(|&e| self.effects[e].clone()).map(|j| self.x.col(j)).collect();
         match fit_linear_model(&Matrix::from_columns(&cols)?, self.y, &OlsOptions::default()) {
@@ -442,6 +457,20 @@ mod tests {
             };
             stepwise_selection_with_parents(&x, &y, &effects, &parents, &o).unwrap().selected
         };
+        // A search cut short by the step limit says so.
+        let limited = |max_steps| {
+            let o = StepwiseOptions {
+                direction: StepDirection::Forward,
+                criterion: StepCriterion::PValue { enter: 0.05, remove: 0.05 },
+                max_steps,
+                heredity: Heredity::None,
+            };
+            stepwise_selection_with_parents(&x, &y, &effects, &parents, &o).unwrap()
+        };
+        let cut = limited(0);
+        assert!(cut.reached_step_limit && cut.selected.is_empty());
+        let done = limited(1);
+        assert!(!done.reached_step_limit && done.selected == [2]);
         // Unrestricted: the interaction enters alone.
         assert_eq!(run(StepDirection::Forward, Heredity::None), [2]);
         // Strong heredity: it cannot enter without both main effects, which

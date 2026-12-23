@@ -261,10 +261,26 @@ impl PageOutput {
     }
 }
 
-/// Size in pixels of a `width` × `height` point page at `dpi`.
+/// Most pixels a PNG figure or page holds (150 million, 600 MB while it is
+/// drawn): an A4 page fits at 1200 pixels per inch.
+pub const MAX_PNG_PIXELS: f64 = 150e6;
+
+/// The resolution a `width` × `height` point PNG is drawn at when `dpi` is
+/// asked: `dpi` kept within 36–1200, and lowered so the picture holds at
+/// most [`MAX_PNG_PIXELS`].
+#[must_use]
+pub fn fitting_dpi(width: f64, height: f64, dpi: f64) -> f64 {
+    let dpi = if dpi.is_finite() { dpi.clamp(36.0, 1200.0) } else { crate::raster::PNG_DPI };
+    let area = (width.max(1.0) / 72.0) * (height.max(1.0) / 72.0);
+    let most = (MAX_PNG_PIXELS / area).sqrt().floor();
+    if area.is_finite() && dpi > most { most.max(1.0) } else { dpi }
+}
+
+/// Size in pixels of a `width` × `height` point page at `dpi` (as
+/// [`fitting_dpi`] lowers it for very large pictures).
 #[must_use]
 pub fn pixel_size(width: f64, height: f64, dpi: f64) -> (u32, u32) {
-    let dpi = dpi.clamp(36.0, 1200.0);
+    let dpi = fitting_dpi(width, height, dpi);
     let px = |v: f64| ((v * dpi / 72.0).ceil() as u32).max(1);
     (px(width), px(height))
 }
@@ -340,6 +356,20 @@ impl Drawing {
             .collect()
     }
 
+    /// The rectangles `[x0, y0, x1, y1]` clipped to, in drawing order. A
+    /// graph clips each panel's data area once, so these are where its
+    /// panels' data are drawn (front ends hit-test pictures with them).
+    #[must_use]
+    pub fn clip_rects(&self) -> Vec<[f64; 4]> {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::ClipBegin(r) => Some(*r),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The scale that fits the drawing into a `width` × `height` box: at most
     /// 1, so drawings are shrunk to fit but never enlarged.
     #[must_use]
@@ -360,6 +390,10 @@ impl Drawing {
                     let dash: Vec<f64> = dash.iter().map(|d| d * k).collect();
                     c.polyline(&pts(p), *color, width * k, &dash, *closed);
                 }
+                // Break covers and label backings stay off a clear page.
+                Op::Fill { color, .. }
+                    if c.clear_page()
+                        && (*color == crate::export::COVER_WHITE || *color == crate::export::BACKING_WHITE) => {}
                 Op::Fill { pts: p, color } => c.fill(&pts(p), *color),
                 Op::FillRings { rings, color } => {
                     let rings: Vec<Vec<[f64; 2]>> = rings.iter().map(|r| pts(r)).collect();
@@ -1004,6 +1038,17 @@ mod tests {
         assert_ne!(a.2, b.2, "serif and sans text differ");
     }
 
+    /// The largest page at the highest resolution is drawn at a resolution
+    /// it can hold; an A4 page keeps 1200 ppi.
+    #[test]
+    fn huge_png_pages_are_capped() {
+        let (w, h) = pixel_size(3400.0, 3400.0, 1200.0);
+        assert!(f64::from(w) * f64::from(h) <= MAX_PNG_PIXELS * 1.001, "{w} × {h}");
+        assert!(fitting_dpi(3400.0, 3400.0, 1200.0) < 1200.0);
+        assert_eq!(fitting_dpi(595.0, 842.0, 1200.0), 1200.0);
+        assert_eq!(fitting_dpi(200.0, 100.0, 5000.0), 1200.0);
+    }
+
     #[test]
     fn transparent_figures_leave_the_background_clear() {
         let natural = chart("", 200.0, 150.0);
@@ -1017,5 +1062,13 @@ mod tests {
         assert!(!svg.contains("fill=\"#ffffff\"/>\n<"), "no white page under the drawing");
         let white = String::from_utf8(look_figure(&ExportLook::default(), VectorFormat::Svg, &natural, None)).unwrap();
         assert!(white.contains("<rect width=\"200\" height=\"150\" fill=\"#ffffff\"/>"));
+        // Break covers and corner-label backings are not painted on a clear page.
+        let mut recorder = crate::figure_page::Recorder::default();
+        crate::export::break_marks(&mut recorder, [50.0, 50.0], true, crate::BreakMark::default());
+        let covered = Drawing::from_bytes(&(Box::new(recorder) as Box<dyn Canvas>).finish(200.0, 150.0)).unwrap();
+        let svg = String::from_utf8(look_figure(&clear, VectorFormat::Svg, &covered, None)).unwrap();
+        assert!(!svg.contains("fill=\"#ffffff\""), "{svg}");
+        let svg = String::from_utf8(look_figure(&ExportLook::default(), VectorFormat::Svg, &covered, None)).unwrap();
+        assert!(svg.matches("fill=\"#ffffff\"").count() >= 2, "{svg}");
     }
 }

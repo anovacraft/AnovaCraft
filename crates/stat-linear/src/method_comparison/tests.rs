@@ -170,3 +170,16 @@ fn passing_bablok_negative_relation_has_no_finite_upper_limit() {
     let g = passing_bablok(&X, &Y, 0.95).unwrap();
     assert!(g.note.is_none() && g.slope.upper.is_finite());
 }
+
+/// Passing–Bablok stores every pairwise slope, so a large table is refused
+/// with a message instead of asking for gigabytes (50,000 pairs: 10 GB).
+#[test]
+fn passing_bablok_refuses_more_pairs_than_it_can_hold() {
+    let n = PASSING_BABLOK_MAX_PAIRS + 1;
+    let x: Vec<f64> = (0..n).map(|i| i as f64).collect();
+    let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+    let e = passing_bablok(&x, &y, 0.95).unwrap_err().to_string();
+    assert!(e.contains("at most 5000 pairs"), "{e}");
+    let fit = passing_bablok(&x[..1000], &y[..1000], 0.95).unwrap();
+    assert!((fit.slope.estimate - 2.0).abs() < 1e-12);
+}

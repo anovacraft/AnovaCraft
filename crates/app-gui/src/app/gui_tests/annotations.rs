@@ -65,14 +65,12 @@ fn text_rect(gui: &Gui, label: &str) -> egui::Rect {
 #[test]
 fn swarm_points_and_significance_brackets() {
     let mut gui = canvas("Reading trial", scores());
-    // The first settings button of the layer bar is the points'.
-    gui.harness.get_all_by_label("…").next().expect("points settings").simulate_click();
-    gui.run();
+    gui.layer_settings("Points");
     gui.click("Swarm (no overlap)");
     assert_eq!(spec(&gui).points.unwrap().jitter, stat_viz::JitterKind::Swarm);
     gui.harness.press_key(egui::Key::Escape);
     gui.run();
-    gui.click("Brackets");
+    gui.more_layer("Brackets");
     let brackets = spec(&gui).brackets.expect("the layer is on");
     assert_eq!(brackets.test, stat_viz::BracketTest::TukeyKramer, "Tukey–Kramer by default");
     let text = gui.painted_text();
@@ -124,7 +122,7 @@ fn hulls_outline_each_group() {
             ..stat_viz::GraphSpec::default()
         },
     );
-    gui.click("Hulls");
+    gui.more_layer("Hulls");
     assert!(spec(&gui).hull.is_some_and(|h| h.fill));
     gui.shot("graph-hulls");
 }
@@ -147,6 +145,9 @@ fn heat_map_cell_click_selects_its_row() {
         },
     );
     assert!(gui.shows("standardize columns"), "the heat map's settings are shown");
+    // It has no x–y axes, so the view bar offers no axis scales.
+    let says = |gui: &Gui, t: &str| gui.painted_text().iter().any(|p| p == t);
+    assert!(!says(&gui, "X scale:") && !says(&gui, "Y scale:"), "no axis scales for a heat map");
     let (column, town) = (text_rect(&gui, "Rainfall (mm)"), text_rect(&gui, "Dalefield"));
     click_at(&mut gui, egui::pos2(column.center().x, town.center().y));
     let app = gui.app();

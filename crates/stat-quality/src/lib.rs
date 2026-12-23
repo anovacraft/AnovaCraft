@@ -80,8 +80,7 @@ pub use between_within::{
 };
 pub use capability::{Capability, CapabilityIndices, CapabilityOptions, SpecLimits, WithinSigma, process_capability};
 pub use charts::{
-    ChartKind, ChartPair, ChartStatistic, ControlChart, ControlLimits, SubgroupUse, consecutive_subgroups,
-    individuals_chart, mean_and_range_chart, mean_and_sd_chart,
+    ChartKind, ChartPair, ChartStatistic, ControlChart, ControlLimits, SubgroupUse, individuals_chart,
 };
 pub use constants::ChartConstants;
 pub use extended::{PartSummary, ZONE_SIGNAL, ZONE_WEIGHTS, ZoneScore, zone_scores};

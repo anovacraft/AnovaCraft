@@ -175,7 +175,8 @@ impl MultiVariAnalysis {
             let mut names = labels.clone();
             names.sort_by(|a, b| natural_order(a, b));
             names.dedup();
-            codes.push(labels.iter().map(|l| names.iter().position(|n| n == l).expect("a level")).collect());
+            let index = crate::level_index::positions(&names);
+            codes.push(labels.iter().map(|l| index[l.as_str()]).collect());
             levels.push(names);
         }
         let values: Vec<f64> = rows.iter().map(|&r| y[r]).collect();

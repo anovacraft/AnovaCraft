@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Life–stress models…: censored failure times
+//! Dialog for Reliability ▸ Life data with predictors ▸ Life–stress models…: censored failure times
 //! (time and censor columns, or failure intervals) with one or two stress
 //! columns, each with its relationship and use condition.
 
@@ -221,12 +221,12 @@ impl LifeStressDialog {
             ui.end_row();
             Self::stress_ui(ui, 0, &mut self.stresses[0], table);
         });
-        ui.checkbox(&mut self.two_stresses, "Add a second stress");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.two_stresses, "Add a second stress"));
         if self.two_stresses {
             egui::Grid::new("ls_second").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 Self::stress_ui(ui, 1, &mut self.stresses[1], table);
             });
-            ui.checkbox(&mut self.interaction, "Include the interaction of the two stresses (generalized Eyring)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.interaction, "Include the interaction of the two stresses (generalized Eyring)"));
         }
         egui::Grid::new("ls_family").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("Life distribution:");
@@ -243,7 +243,7 @@ impl LifeStressDialog {
         kit::more_options(ui, |ui| {
             ui.add_enabled(
                 !self.family.fixed_scale(),
-                egui::Checkbox::new(
+                crate::dialog_kit::CheckBox::new(
                     &mut self.stress_dependent_scale,
                     "Scale depends on the stresses (tests constant shape)",
                 ),

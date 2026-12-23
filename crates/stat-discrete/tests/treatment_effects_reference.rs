@@ -41,6 +41,7 @@ fn data() -> Data {
 }
 
 fn close(a: f64, b: f64, tol: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, tol * b.abs().max(1.0));
     assert!((a - b).abs() <= tol * b.abs().max(1.0), "{what}: {a} vs {b}");
 }
 
@@ -176,5 +177,39 @@ fn balance_matches_numpy() {
             }
             None => assert!(b.binary && b.variance_ratio.is_none(), "{name}"),
         }
+    }
+}
+
+/// A control exactly halfway (on the logit of the score) between two treated
+/// rows is tied between them whatever the fitted coefficients, so both are
+/// its matches and the estimate does not depend on the order of the rows.
+#[test]
+fn ate_matching_keeps_exact_ties_whatever_the_row_order() {
+    // One covariate: the control at x = 0 is equidistant from the treated
+    // rows at x = -1 and x = 1 for any linear propensity model.
+    let x = [-1.0, 1.0, 3.0, 4.0, 0.5, 0.0, -2.0, 2.0, 5.0, -0.5];
+    let t = [1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let y = [5.7, 4.7, 6.1, 7.0, 5.2, 3.0, 2.2, 3.9, 4.4, 2.8];
+    let options = TreatmentEffectOptions {
+        method: EffectMethod::Matching(MatchingOptions { ratio: 1, replace: true, caliper: None }),
+        estimand: Estimand::Ate,
+        ..TreatmentEffectOptions::new(OutcomeKind::Continuous)
+    };
+    let names = vec!["x".to_owned()];
+    let estimate = |order: &[usize]| {
+        let rows: Vec<Vec<f64>> = order.iter().map(|&i| vec![x[i]]).collect();
+        let tt: Vec<f64> = order.iter().map(|&i| t[i]).collect();
+        let yy: Vec<f64> = order.iter().map(|&i| y[i]).collect();
+        estimate_treatment_effect(&Matrix::from_rows(&rows).unwrap(), &names, &tt, &yy, &options).unwrap().effects[0]
+            .estimate
+    };
+    let forward: Vec<usize> = (0..10).collect();
+    let mut swapped = forward.clone();
+    swapped.swap(0, 1);
+    let reversed: Vec<usize> = (0..10).rev().collect();
+    let a = estimate(&forward);
+    for (what, order) in [("swapped", &swapped), ("reversed", &reversed)] {
+        let b = estimate(order);
+        assert!((a - b).abs() <= 1e-12, "{what}: {a} vs {b}");
     }
 }

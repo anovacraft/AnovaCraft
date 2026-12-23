@@ -8,7 +8,7 @@
 //! are display options of the report, saved with the project.
 
 use app_model::{Camera, DataSurfaceAnalysis, DataSurfaceOptions};
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use stat_data::RowStateManager;
 
 use crate::surface_profiler::{SurfaceKind, SurfaceProfilerState, plot};
@@ -40,11 +40,11 @@ pub fn show(
         ui.radio_value(&mut options.filled, false, "Wireframe");
         ui.separator();
         ui.label("Contour levels:");
-        ui.add(egui::Slider::new(&mut options.levels, 0..=30))
+        crate::dialog_kit::slider(ui, egui::Slider::new(&mut options.levels, 0..=30))
             .on_hover_text("About this many, at round values (also used by the contour plot)");
-        ui.checkbox(&mut options.surface_contours, "Contours on surface");
-        ui.checkbox(&mut options.floor_map, "Contour map on floor");
-        ui.checkbox(&mut options.points, "Show data points");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut options.surface_contours, "Contours on surface"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut options.floor_map, "Contour map on floor"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut options.points, "Show data points"));
     });
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("Reset view").clicked() {
@@ -56,14 +56,7 @@ pub fn show(
         if ui.small_button("Side view").on_hover_text("Looks along the depth axis").clicked() {
             options.camera = Camera { azimuth: 0.0, elevation: 0.0 };
         }
-        ui.label(
-            RichText::new(format!(
-                "Turned {:.0}°, tilted {:.0}° · drag the plot to rotate · double-click to reset",
-                options.camera.azimuth, options.camera.elevation
-            ))
-            .weak()
-            .small(),
-        );
+        crate::surface_profiler::camera_hint(ui, options.camera);
     });
     state.camera = options.camera;
     state.levels = options.levels;

@@ -1008,7 +1008,11 @@ impl MultipleResponsesAnalysis {
         let mut candidates: Vec<Solution> = Vec::new();
         let mut rng = Rng::new(20_240_917);
         let n_starts = (4 * continuous.len()).clamp(8, 24);
-        for base in self.level_combinations() {
+        let combinations = self.level_combinations();
+        // One step per level combination, checked at every start, so a
+        // background search can show progress and be cancelled.
+        stat_core::interrupt::begin(combinations.len());
+        for base in combinations {
             let at = |u: &[f64]| {
                 let mut s = base.clone();
                 for (k, &j) in continuous.iter().enumerate() {
@@ -1042,6 +1046,7 @@ impl MultipleResponsesAnalysis {
                 }
             }
             for x0 in starts {
+                stat_core::interrupt::check()?;
                 let mut objective = |u: &[f64]| {
                     let (d, overall) = self.desirability(&self.predict(&at(u)));
                     let value = if overall > 0.0 {
@@ -1063,6 +1068,7 @@ impl MultipleResponsesAnalysis {
                 let (desirability, overall) = self.desirability(&predicted);
                 candidates.push(Solution { settings, predicted, desirability, overall });
             }
+            stat_core::interrupt::step();
         }
         if candidates.is_empty() {
             return Err(invalid("no settings within the factor ranges satisfy the constraints"));
@@ -1137,6 +1143,18 @@ impl MultipleResponsesAnalysis {
             (_, (TermValue::Level(x), TermValue::Level(y))) => x == y,
             _ => false,
         })
+    }
+
+    /// Number of combinations of the categorical factors' levels (1 when
+    /// there are none).
+    fn categorical_combinations(&self) -> usize {
+        self.factors
+            .iter()
+            .filter_map(|f| match &f.kind {
+                ProfileFactorKind::Categorical { levels } => Some(levels.len()),
+                ProfileFactorKind::Continuous { .. } => None,
+            })
+            .fold(1usize, usize::saturating_mul)
     }
 
     /// The settings to search from for each combination of categorical
@@ -1372,12 +1390,32 @@ impl MultipleResponsesAnalysis {
                 .into_iter()
                 .map(|u| u.iter().zip(lower.iter().zip(&upper)).map(|(t, (lo, hi))| lo + t * (hi - lo)).collect()),
         );
-        let best = starts
-            .iter()
-            .map(|x0| minimize_in_box(&mut objective, x0, &lower, &upper, 150 * (continuous.len() + 1)))
+        if let Some(region) = &self.region {
+            // Starts inside the constrained region too, as the best-settings
+            // search uses: an exclusion's penalty has no slope towards it.
+            let mut r = Rng::new(20_240_918);
+            for _ in 0..4 {
+                if let Ok(z) = region.random_point(&mut r) {
+                    starts.push(z.iter().zip(lower.iter().zip(&upper)).map(|(c, (lo, hi))| uncode(*c, *lo, *hi)).collect());
+                }
+            }
+        }
+        // Only settings that keep to the constraints are returned.
+        // One step per start, so a background search can show progress and
+        // be cancelled between starts.
+        stat_core::interrupt::begin(starts.len());
+        let mut found = Vec::with_capacity(starts.len());
+        for x0 in &starts {
+            stat_core::interrupt::check()?;
+            found.push(minimize_in_box(&mut objective, x0, &lower, &upper, 150 * (continuous.len() + 1)));
+            stat_core::interrupt::step();
+        }
+        let best = found
+            .into_iter()
+            .filter(|m| self.violation(&m.x, &lower, &upper) == 0.0)
             .min_by(|a, b| a.value.total_cmp(&b.value))
             .map(|m| m.x)
-            .unwrap_or_default();
+            .ok_or_else(|| invalid("no settings within the factor ranges satisfy the constraints"))?;
         Ok(at(&best))
     }
 
@@ -1638,9 +1676,18 @@ impl MultipleResponsesAnalysis {
             1 => "the factor ranges and 1 constraint".to_owned(),
             c => format!("the factor ranges and {c} constraints"),
         };
+        // Above MAX_COMBINATIONS the categorical factors keep their current
+        // levels: say so.
+        let held = if self.level_combinations().len() == 1 && self.categorical_combinations() > MAX_COMBINATIONS {
+            format!(
+                "; categorical factors held at their current levels (more than {MAX_COMBINATIONS} level combinations)"
+            )
+        } else {
+            String::new()
+        };
         ReportSection {
             kind: SectionKind::BestSettings,
-            title: format!("Best Settings (highest overall desirability within {within})"),
+            title: format!("Best Settings (highest overall desirability within {within}{held})"),
             content: SectionContent::Table(t),
         }
     }
@@ -2209,8 +2256,13 @@ pub fn request_from_json(
             if let Some(noise) = numbers("noise") {
                 setup.noise = noise.into_iter().map(|s| s.unwrap_or(0.0)).collect();
             }
-            if let (Some(lo), Some(hi)) = (numbers("lower_spec"), numbers("upper_spec")) {
-                setup.limits = lo.into_iter().zip(hi).collect();
+            // Either list may be left out (a one-sided specification): it
+            // then counts as all empty.
+            let (lo, hi) = (numbers("lower_spec"), numbers("upper_spec"));
+            if lo.is_some() || hi.is_some() {
+                let n = lo.as_ref().map_or(0, Vec::len).max(hi.as_ref().map_or(0, Vec::len));
+                let at = |v: &Option<Vec<Option<f64>>>, i: usize| v.as_ref().and_then(|v| v.get(i).copied().flatten());
+                setup.limits = (0..n).map(|i| (at(&lo, i), at(&hi, i))).collect();
             }
             if let Some(list) = sim.get("region").and_then(JsonValue::as_array) {
                 setup.region = Some(
@@ -2373,6 +2425,16 @@ mod tests {
         let robust = a.robust_settings().unwrap();
         let TermValue::Number(xr) = robust[0] else { panic!() };
         assert!(xr < m, "{xr}");
+        // Constraints keep the robust search inside them, and constraints
+        // nothing meets are an error, as for the best settings (fix-plan
+        // D29, 250).
+        let held = MultipleResponsesRequest { constraints: format!("x >= {m}"), ..request.clone() };
+        let c = MultipleResponsesAnalysis::run(&t, &RowStateManager::new(20), &held).unwrap();
+        let rs = c.robust_settings().unwrap();
+        assert!(c.satisfies_constraints(&rs), "{rs:?}");
+        let impossible = MultipleResponsesRequest { constraints: "x <= -1000".to_owned(), ..request.clone() };
+        let d = MultipleResponsesAnalysis::run(&t, &RowStateManager::new(20), &impossible).unwrap();
+        assert!(d.robust_settings().is_err());
         let table = a.simulation_table(&sim).unwrap();
         assert_eq!((table.n_rows(), table.n_cols()), (200_000, 2));
     }
@@ -2720,6 +2782,18 @@ mod tests {
         let SectionContent::Table(sel) = &sections[1].content else { panic!() };
         assert_eq!(sel.rows[2][1], "none (mean only)");
         assert!(a.title().contains("terms selected stepwise"), "{}", a.title());
+    }
+
+    /// A specification with only upper limits is kept, not dropped
+    /// (fix-plan D29, 589).
+    #[test]
+    fn one_sided_specification_from_json() {
+        let v = stat_data::parse_json(
+            r#"{"model": "main-effects", "simulation": {"runs": 100, "noise": [1, 1], "upper_spec": [5, null]}}"#,
+        )
+        .unwrap();
+        let r = request_from_json(&v, vec![0, 1], vec![2]).unwrap();
+        assert_eq!(r.simulation.unwrap().limits, [(None, Some(5.0)), (None, None)]);
     }
 
     #[test]

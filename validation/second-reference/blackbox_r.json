@@ -1,0 +1,1790 @@
+{
+  "tools": {
+    "R": "4.3.3",
+    "survival": "3.5.8",
+    "MASS": "7.3.60.0.1",
+    "nnet": "7.3.19",
+    "lme4": "1.1.35.1",
+    "psych": "2.4.1",
+    "jsonlite": "1.8.8"
+  },
+  "values": {
+    "reference_oracle": {
+      "distributions": {
+        "normal_0_1_pdf_0": {
+          "value": 0.398942280401433,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_pdf_1.96": {
+          "value": 0.0584409443334515,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_cdf_1.96": {
+          "value": 0.97500210485178,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_cdf_-6": {
+          "value": 9.86587645037698e-10,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_q_0.975": {
+          "value": 1.95996398454005,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_q_1e-12": {
+          "value": -7.03448382530113,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_100_15_cdf_130": {
+          "value": 0.977249868051821,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_100_15_q_0.975": {
+          "value": 129.399459768101,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_pdf_2": {
+          "value": 0.0636619772367581,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_cdf_1": {
+          "value": 0.75,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_q_1e-12": {
+          "value": -318309886183.791,
+          "via": "R 4.3.3 stats"
+        },
+        "t_2_cdf_2": {
+          "value": 0.908248290463863,
+          "via": "R 4.3.3 stats"
+        },
+        "t_2_q_0.975": {
+          "value": 4.30265272974946,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_pdf_1.5": {
+          "value": 0.127444794287092,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_cdf_2.228138851986274": {
+          "value": 0.975,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_q_0.975": {
+          "value": 2.22813885198627,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_1_q_0.95": {
+          "value": 3.84145882069412,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_2_cdf_4": {
+          "value": 0.864664716763387,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_2_q_0.95": {
+          "value": 5.99146454710798,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_10_q_0.95": {
+          "value": 18.3070380532751,
+          "via": "R 4.3.3 stats"
+        },
+        "f_2_2_cdf_3": {
+          "value": 0.75,
+          "via": "R 4.3.3 stats"
+        },
+        "f_2_2_q_0.95": {
+          "value": 19,
+          "via": "R 4.3.3 stats"
+        },
+        "f_4_12_cdf_3.2591667269012454": {
+          "value": 0.95,
+          "via": "R 4.3.3 stats"
+        },
+        "f_4_12_q_0.95": {
+          "value": 3.25916672690125,
+          "via": "R 4.3.3 stats"
+        },
+        "weibull_2_10_cdf_5": {
+          "value": 0.221199216928595,
+          "via": "R 4.3.3 stats"
+        },
+        "weibull_2_10_q_0.5": {
+          "value": 8.32554611157698,
+          "via": "R 4.3.3 stats"
+        },
+        "beta_2_3_pdf_0.4": {
+          "value": 1.728,
+          "via": "R 4.3.3 stats"
+        },
+        "beta_2_3_cdf_0.4": {
+          "value": 0.5248,
+          "via": "R 4.3.3 stats"
+        },
+        "lognormal_1_0.5_cdf_3": {
+          "value": 0.578174100802873,
+          "via": "R 4.3.3 stats"
+        },
+        "lognormal_1_0.5_q_0.5": {
+          "value": 2.71828182845905,
+          "via": "R 4.3.3 stats"
+        },
+        "logistic_2_3_cdf_5": {
+          "value": 0.731058578630005,
+          "via": "R 4.3.3 stats"
+        },
+        "binom_10_0.3_pmf_3": {
+          "value": 0.266827932,
+          "via": "R 4.3.3 stats"
+        },
+        "binom_10_0.3_cdf_3": {
+          "value": 0.6496107184,
+          "via": "R 4.3.3 stats"
+        },
+        "pois_4.5_pmf_4": {
+          "value": 0.189807620540124,
+          "via": "R 4.3.3 stats"
+        },
+        "pois_4.5_cdf_4": {
+          "value": 0.532103576374716,
+          "via": "R 4.3.3 stats"
+        },
+        "hyper_20_7_5_pmf_2": {
+          "value": 0.387383900928793,
+          "via": "R 4.3.3 stats"
+        },
+        "hyper_20_7_5_cdf_2": {
+          "value": 0.793214654282766,
+          "via": "R 4.3.3 stats"
+        }
+      },
+      "phase2_distributions": {
+        "nct_10_1.5_cdf_0": {
+          "value": 0.0668072012688581,
+          "via": "R 4.3.3 stats"
+        },
+        "nct_10_1.5_cdf_2": {
+          "value": 0.659154072442026,
+          "via": "R 4.3.3 stats"
+        },
+        "nct_10_0_cdf_2": {
+          "value": 0.96330598261463,
+          "via": "R 4.3.3 stats"
+        },
+        "ncchi2_4_5_cdf_10": {
+          "value": 0.638228859582311,
+          "via": "R 4.3.3 stats"
+        },
+        "ncf_3_12_6_cdf_3": {
+          "value": 0.53211167789909,
+          "via": "R 4.3.3 stats"
+        },
+        "q_2_10_cdf_3": {
+          "value": 0.940109675612278,
+          "via": "R 4.3.3 stats"
+        },
+        "q_2_10_q_0.95": {
+          "value": 3.15106417688034,
+          "via": "R 4.3.3 stats qtukey (secant search)"
+        },
+        "q_4_12_cdf_4.19866": {
+          "value": 0.949999985882423,
+          "via": "R 4.3.3 stats"
+        },
+        "gamma_2_3_cdf_6": {
+          "value": 0.593994150290162,
+          "via": "R 4.3.3 stats"
+        },
+        "uniform_2_10_cdf_5": {
+          "value": 0.375,
+          "via": "R 4.3.3 stats"
+        }
+      },
+      "quantiles": {
+        "type_1.q25": {
+          "value": 2,
+          "via": "R 4.3.3 quantile type 1"
+        },
+        "type_1.q50": {
+          "value": 7,
+          "via": "R 4.3.3 quantile type 1"
+        },
+        "type_1.q75": {
+          "value": 16,
+          "via": "R 4.3.3 quantile type 1"
+        },
+        "type_2.q25": {
+          "value": 3,
+          "via": "R 4.3.3 quantile type 2"
+        },
+        "type_2.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 2"
+        },
+        "type_2.q75": {
+          "value": 19,
+          "via": "R 4.3.3 quantile type 2"
+        },
+        "type_3.q25": {
+          "value": 2,
+          "via": "R 4.3.3 quantile type 3"
+        },
+        "type_3.q50": {
+          "value": 7,
+          "via": "R 4.3.3 quantile type 3"
+        },
+        "type_3.q75": {
+          "value": 16,
+          "via": "R 4.3.3 quantile type 3"
+        },
+        "type_4.q25": {
+          "value": 2,
+          "via": "R 4.3.3 quantile type 4"
+        },
+        "type_4.q50": {
+          "value": 7,
+          "via": "R 4.3.3 quantile type 4"
+        },
+        "type_4.q75": {
+          "value": 16,
+          "via": "R 4.3.3 quantile type 4"
+        },
+        "type_5.q25": {
+          "value": 3,
+          "via": "R 4.3.3 quantile type 5"
+        },
+        "type_5.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 5"
+        },
+        "type_5.q75": {
+          "value": 19,
+          "via": "R 4.3.3 quantile type 5"
+        },
+        "type_6.q25": {
+          "value": 2.5,
+          "via": "R 4.3.3 quantile type 6"
+        },
+        "type_6.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 6"
+        },
+        "type_6.q75": {
+          "value": 20.5,
+          "via": "R 4.3.3 quantile type 6"
+        },
+        "type_7.q25": {
+          "value": 3.5,
+          "via": "R 4.3.3 quantile type 7"
+        },
+        "type_7.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 7"
+        },
+        "type_7.q75": {
+          "value": 17.5,
+          "via": "R 4.3.3 quantile type 7"
+        },
+        "type_8.q25": {
+          "value": 2.83333333333333,
+          "via": "R 4.3.3 quantile type 8"
+        },
+        "type_8.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 8"
+        },
+        "type_8.q75": {
+          "value": 19.5,
+          "via": "R 4.3.3 quantile type 8"
+        },
+        "type_9.q25": {
+          "value": 2.875,
+          "via": "R 4.3.3 quantile type 9"
+        },
+        "type_9.q50": {
+          "value": 9,
+          "via": "R 4.3.3 quantile type 9"
+        },
+        "type_9.q75": {
+          "value": 19.375,
+          "via": "R 4.3.3 quantile type 9"
+        }
+      },
+      "one_sample": {
+        "n": {
+          "value": 10,
+          "via": "R 4.3.3 t.test"
+        },
+        "mean": {
+          "value": 10.4,
+          "via": "R 4.3.3 t.test"
+        },
+        "sd": {
+          "value": 0.429469957557504,
+          "via": "R 4.3.3 t.test"
+        },
+        "se": {
+          "value": 0.135810325249756,
+          "via": "R 4.3.3 t.test"
+        },
+        "t": {
+          "value": 2.9452841620429,
+          "via": "R 4.3.3 t.test"
+        },
+        "df": {
+          "value": 9,
+          "via": "R 4.3.3 t.test"
+        },
+        "p_two_sided": {
+          "value": 0.0163457280892855,
+          "via": "R 4.3.3 t.test"
+        },
+        "ci_low": {
+          "value": 10.0927756999543,
+          "via": "R 4.3.3 t.test"
+        },
+        "ci_high": {
+          "value": 10.7072243000457,
+          "via": "R 4.3.3 t.test"
+        }
+      },
+      "two_sample": {
+        "mean_a": {
+          "value": 10.625,
+          "via": "R 4.3.3 t.test"
+        },
+        "mean_b": {
+          "value": 14.5,
+          "via": "R 4.3.3 t.test"
+        },
+        "diff_a_minus_b": {
+          "value": -3.875,
+          "via": "R 4.3.3 t.test"
+        },
+        "sd_a": {
+          "value": 0.373210013646089,
+          "via": "R 4.3.3 t.test"
+        },
+        "sd_b": {
+          "value": 2.7551604473985,
+          "via": "R 4.3.3 t.test"
+        },
+        "student_t": {
+          "value": -3.91890267359852,
+          "via": "R 4.3.3 t.test"
+        },
+        "student_df": {
+          "value": 18,
+          "via": "R 4.3.3 t.test"
+        },
+        "student_p": {
+          "value": 0.00100613120503467,
+          "via": "R 4.3.3 t.test"
+        },
+        "welch_t": {
+          "value": -4.80639598220028,
+          "via": "R 4.3.3 t.test"
+        },
+        "welch_df": {
+          "value": 11.6000415231612,
+          "via": "R 4.3.3 t.test"
+        },
+        "welch_p": {
+          "value": 0.00047165582381236,
+          "via": "R 4.3.3 t.test"
+        }
+      },
+      "paired": {
+        "n": {
+          "value": 10,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "mean_diff": {
+          "value": 1.58,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "sd_diff": {
+          "value": 1.22999548327987,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "se_diff": {
+          "value": 0.388958723888395,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "t": {
+          "value": 4.06212768338204,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "df": {
+          "value": 9,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "p_two_sided": {
+          "value": 0.00283289019738427,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "ci_low": {
+          "value": 0.700114236723018,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        },
+        "ci_high": {
+          "value": 2.45988576327698,
+          "via": "R 4.3.3 t.test(paired = TRUE)"
+        }
+      },
+      "oneway_anova": {
+        "ss_between": {
+          "value": 75.9333333333333,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "ss_within": {
+          "value": 25,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "df_between": {
+          "value": 2,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "df_within": {
+          "value": 12,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "ms_between": {
+          "value": 37.9666666666666,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "ms_within": {
+          "value": 2.08333333333333,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "F": {
+          "value": 18.224,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "p": {
+          "value": 0.000230904477989163,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "eta_sq": {
+          "value": 0.752311756935271,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "omega_sq": {
+          "value": 0.696651027341854,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "kw_H": {
+          "value": 10.2113924050633,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        },
+        "kw_p": {
+          "value": 0.00606211698448259,
+          "via": "R 4.3.3 anova(lm), kruskal.test"
+        }
+      },
+      "nist_norris": {
+        "beta[0]": {
+          "value": -0.262323073774117,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[0]": {
+          "value": 0.232818234301154,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[1]": {
+          "value": 1.00211681802045,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[1]": {
+          "value": 0.00042979684819994,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "rss": {
+          "value": 26.6173985294228,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "tss": {
+          "value": 4255980.74972222,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "rmse": {
+          "value": 0.884796396144379,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "r2": {
+          "value": 0.999993745883712,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "adj_r2": {
+          "value": 0.999993561939115,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "df_res": {
+          "value": 34,
+          "via": "R 4.3.3 lm (QR)"
+        }
+      },
+      "nist_longley": {
+        "beta[0]": {
+          "value": -3482258.63459582,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[0]": {
+          "value": 890420.383607368,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[1]": {
+          "value": 15.0618722713749,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[1]": {
+          "value": 84.9149257747667,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[2]": {
+          "value": -0.0358191792925914,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[2]": {
+          "value": 0.033491007772243,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[3]": {
+          "value": -2.02022980381683,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[3]": {
+          "value": 0.488399681651696,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[4]": {
+          "value": -1.03322686717359,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[4]": {
+          "value": 0.214274163161674,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[5]": {
+          "value": -0.0511041056535786,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[5]": {
+          "value": 0.226073200069368,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[6]": {
+          "value": 1829.15146461355,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "se[6]": {
+          "value": 455.478499142209,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "rss": {
+          "value": 836424.055505907,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "tss": {
+          "value": 185008826,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "rmse": {
+          "value": 304.854073561963,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "r2": {
+          "value": 0.995479004577296,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "adj_r2": {
+          "value": 0.992465007628826,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "df_res": {
+          "value": 9,
+          "via": "R 4.3.3 lm (QR)"
+        }
+      },
+      "hald_best_subsets": {
+        "full_rss": {
+          "value": 47.863639350499,
+          "via": "R 4.3.3 lm"
+        },
+        "full_r2": {
+          "value": 0.98237562040768,
+          "via": "R 4.3.3 lm"
+        },
+        "x1_x2_rss": {
+          "value": 57.9044831761137,
+          "via": "R 4.3.3 lm"
+        },
+        "x1_x2_r2": {
+          "value": 0.978678374535632,
+          "via": "R 4.3.3 lm"
+        },
+        "x1_x2_adj_r2": {
+          "value": 0.974414049442758,
+          "via": "R 4.3.3 lm"
+        },
+        "x1_x2_cp": {
+          "value": 2.67824159831842,
+          "via": "R 4.3.3 lm"
+        }
+      },
+      "nist_wampler1": {
+        "beta[0]": {
+          "value": 1.00000000010544,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[1]": {
+          "value": 1.00000000014721,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[2]": {
+          "value": 0.999999999929671,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[3]": {
+          "value": 1.00000000000822,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[4]": {
+          "value": 0.999999999999614,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "beta[5]": {
+          "value": 1.00000000000001,
+          "via": "R 4.3.3 lm (QR)"
+        },
+        "rss": {
+          "value": 1.59913913410764e-19,
+          "via": "R 4.3.3 lm (QR)"
+        }
+      },
+      "glm_logistic": {
+        "beta0": {
+          "value": 0.306461904572646,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "beta1": {
+          "value": 1.67865769658591,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "se0": {
+          "value": 0.624162183232101,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "se1": {
+          "value": 0.741167427822655,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "loglik": {
+          "value": -8.06807370721062,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "deviance": {
+          "value": 16.1361474144212,
+          "via": "R 4.3.3 glm binomial logit"
+        },
+        "aic": {
+          "value": 20.1361474144212,
+          "via": "R 4.3.3 glm binomial logit"
+        }
+      },
+      "glm_poisson": {
+        "beta0": {
+          "value": 0.230767556046542,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "beta1": {
+          "value": 0.475079617831513,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "se0": {
+          "value": 0.267680343898181,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "se1": {
+          "value": 0.0477799311408758,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "loglik": {
+          "value": -29.1063408204863,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "deviance": {
+          "value": 2.06798286717442,
+          "via": "R 4.3.3 glm poisson log"
+        },
+        "aic": {
+          "value": 62.2126816409727,
+          "via": "R 4.3.3 glm poisson log"
+        }
+      },
+      "contingency_2x2": {
+        "pearson_chi2": {
+          "value": 8.24131406948744,
+          "via": "R 4.3.3 chisq.test"
+        },
+        "pearson_p": {
+          "value": 0.00409474765117682,
+          "via": "R 4.3.3 chisq.test"
+        },
+        "lr_g2": {
+          "value": 8.59630583952732,
+          "via": "R 4.3.3 G2 from chisq.test expected counts"
+        },
+        "lr_p": {
+          "value": 0.00336845590333703,
+          "via": "R 4.3.3 pchisq"
+        },
+        "fisher_p": {
+          "value": 0.00670954845158066,
+          "via": "R 4.3.3 fisher.test"
+        }
+      },
+      "goodness_of_fit": {
+        "chi2": {
+          "value": 0.470023980815348,
+          "via": "R 4.3.3 chisq.test"
+        },
+        "p": {
+          "value": 0.925425895103616,
+          "via": "R 4.3.3 chisq.test"
+        }
+      },
+      "stratified_cmh": {
+        "mh_odds_ratio": {
+          "value": 4.78640776699029,
+          "via": "R 4.3.3 mantelhaen.test"
+        },
+        "cmh_chi2_nocorr": {
+          "value": 9.41246860688432,
+          "via": "R 4.3.3 mantelhaen.test"
+        },
+        "cmh_chi2_corr": {
+          "value": 8.02009159403161,
+          "via": "R 4.3.3 mantelhaen.test"
+        }
+      },
+      "multivariate": {
+        "r_xy": {
+          "value": 0.998938069721962,
+          "via": "R 4.3.3 cor"
+        },
+        "r_xz": {
+          "value": 0.958746167548281,
+          "via": "R 4.3.3 cor"
+        },
+        "r_yz": {
+          "value": 0.968797165717252,
+          "via": "R 4.3.3 cor"
+        },
+        "partial_xy_given_z": {
+          "value": 0.995051916010333,
+          "via": "R 4.3.3 solve(cor)"
+        },
+        "pca_cor_eig[0]": {
+          "value": 2.95108787967007,
+          "via": "R 4.3.3 prcomp (SVD)"
+        },
+        "pca_cov_eig[0]": {
+          "value": 72.5790853948379,
+          "via": "R 4.3.3 prcomp (SVD)"
+        },
+        "pca_cor_eig[1]": {
+          "value": 0.0485702382255042,
+          "via": "R 4.3.3 prcomp (SVD)"
+        },
+        "pca_cov_eig[1]": {
+          "value": 0.501794014997388,
+          "via": "R 4.3.3 prcomp (SVD)"
+        },
+        "pca_cor_eig[2]": {
+          "value": 0.000341882104421443,
+          "via": "R 4.3.3 prcomp (SVD)"
+        },
+        "pca_cov_eig[2]": {
+          "value": 0.00760543864950509,
+          "via": "R 4.3.3 prcomp (SVD)"
+        }
+      },
+      "item_analysis": {
+        "cronbach_alpha": {
+          "value": 0.959946371711078,
+          "via": "psych 2.4.1"
+        }
+      },
+      "manova": {
+        "pillai": {
+          "value": 1.85431562819203,
+          "via": "R 4.3.3 summary.manova"
+        },
+        "wilks": {
+          "value": 0.00421348314606741,
+          "via": "R 4.3.3 summary.manova"
+        },
+        "hotelling_lawley": {
+          "value": 32.5757575757576,
+          "via": "R 4.3.3 summary.manova"
+        },
+        "roy": {
+          "value": 24.1324577855724,
+          "via": "R 4.3.3 summary.manova"
+        }
+      },
+      "survival": {
+        "logrank_chi2": {
+          "value": 16.7929409892165,
+          "via": "survival 3.5.8 survdiff"
+        },
+        "logrank_p": {
+          "value": 4.16880910933456e-05,
+          "via": "survival 3.5.8 survdiff"
+        },
+        "km_placebo_median": {
+          "value": 8,
+          "via": "survival 3.5.8 survfit"
+        },
+        "cox_efron_beta": {
+          "value": -1.57212514882907,
+          "via": "survival 3.5.8 coxph efron"
+        },
+        "cox_efron_hr": {
+          "value": 0.207603524841537,
+          "via": "survival 3.5.8 coxph efron"
+        },
+        "cox_efron_se": {
+          "value": 0.412396717709455,
+          "via": "survival 3.5.8 coxph efron"
+        },
+        "cox_breslow_beta": {
+          "value": -1.50919141258588,
+          "via": "survival 3.5.8 coxph breslow"
+        },
+        "cox_breslow_hr": {
+          "value": 0.221088675223653,
+          "via": "survival 3.5.8 coxph breslow"
+        },
+        "cox_breslow_se": {
+          "value": 0.409564406366741,
+          "via": "survival 3.5.8 coxph breslow"
+        },
+        "weibull_placebo_shape": {
+          "value": 1.37049985928294,
+          "via": "survival 3.5.8 survreg weibull"
+        },
+        "weibull_placebo_scale": {
+          "value": 9.48214125553667,
+          "via": "survival 3.5.8 survreg weibull"
+        }
+      },
+      "quality": {
+        "xbar_center": {
+          "value": 10.004,
+          "via": "R 4.3.3"
+        },
+        "xbar_ucl": {
+          "value": 10.0426468953837,
+          "via": "R 4.3.3 d2 by integrate"
+        },
+        "pp": {
+          "value": 1.29629629629631,
+          "via": "R 4.3.3"
+        },
+        "ppk": {
+          "value": 1.24444444444446,
+          "via": "R 4.3.3"
+        },
+        "cpk_rbar": {
+          "value": 1.11089143750738,
+          "via": "R 4.3.3 d2 by integrate"
+        }
+      },
+      "power": {
+        "one_sample_z_power_n32": {
+          "value": 0.807430419432557,
+          "via": "R 4.3.3 pnorm"
+        }
+      },
+      "phase2_bayesian": {
+        "prop_flat_ci_lo": {
+          "value": 0.478248881752886,
+          "via": "R 4.3.3 qbeta"
+        },
+        "prop_flat_ci_hi": {
+          "value": 0.854123057656903,
+          "via": "R 4.3.3 qbeta"
+        },
+        "mean_jeffreys_ci_lo": {
+          "value": 10.0927756999543,
+          "via": "R 4.3.3 qt"
+        },
+        "mean_jeffreys_ci_hi": {
+          "value": 10.7072243000457,
+          "via": "R 4.3.3 qt"
+        },
+        "bf10_onesample": {
+          "value": 4.19240160724457,
+          "via": "R 4.3.3 integrate over g"
+        },
+        "log_bf10_onesample": {
+          "value": 1.43327374568481,
+          "via": "R 4.3.3 integrate over g"
+        }
+      },
+      "phase2_adversarial": {
+        "n2_t": {
+          "value": 1,
+          "via": "R 4.3.3 t.test"
+        },
+        "n2_p": {
+          "value": 0.5,
+          "via": "R 4.3.3 t.test"
+        }
+      },
+      "phase2_mixed": {
+        "oneway_intercept": {
+          "value": 12.9999999999999,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_se_intercept": {
+          "value": 0.966091802125951,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_var_group": {
+          "value": 5.43333355596861,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_sd_group": {
+          "value": 2.33095121269593,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_var_resid": {
+          "value": 0.666666659364756,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_sd_resid": {
+          "value": 0.816496576456237,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "oneway_icc": {
+          "value": 0.890710387568679,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_beta_trt": {
+          "value": 3.05,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_se_trt": {
+          "value": 0.108562029661423,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_t_trt": {
+          "value": 28.0945373765777,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_F_trt": {
+          "value": 789.303030403922,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_var_subj": {
+          "value": 5.85714285789756,
+          "via": "lme4 1.1.35.1 lmer REML"
+        },
+        "paired_var_resid": {
+          "value": 0.0471428571368312,
+          "via": "lme4 1.1.35.1 lmer REML"
+        }
+      },
+      "phase2_nonlinear": {
+        "mm_vmax": {
+          "value": 128.909827446001,
+          "via": "R 4.3.3 nls (Gauss-Newton)"
+        },
+        "mm_km": {
+          "value": 3.12763327922917,
+          "via": "R 4.3.3 nls (Gauss-Newton)"
+        },
+        "mm_se_vmax": {
+          "value": 0.441354058700962,
+          "via": "R 4.3.3 nls (Gauss-Newton)"
+        },
+        "mm_se_km": {
+          "value": 0.0399146243148124,
+          "via": "R 4.3.3 nls (Gauss-Newton)"
+        },
+        "mm_rss": {
+          "value": 2.0900588015889,
+          "via": "R 4.3.3 nls (Gauss-Newton)"
+        },
+        "exp_a": {
+          "value": 1.98440386205913,
+          "via": "R 4.3.3 nls"
+        },
+        "exp_b": {
+          "value": 0.406697505172257,
+          "via": "R 4.3.3 nls"
+        },
+        "exp_rss": {
+          "value": 0.0295214696933037,
+          "via": "R 4.3.3 nls"
+        }
+      },
+      "phase2_ordinal_nominal": {
+        "ord_alpha0": {
+          "value": -1.23790530688911,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "ord_alpha1": {
+          "value": 2.59286441016033,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "ord_beta": {
+          "value": 2.03711904008187,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "ord_se_beta": {
+          "value": 0.621179588092102,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "ord_loglik": {
+          "value": -13.40987226466,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "ord_aic": {
+          "value": 32.81974452932,
+          "via": "MASS 7.3.60.0.1 polr"
+        },
+        "nom_b0_B": {
+          "value": 0.931070362592878,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_b1_B": {
+          "value": 1.60420132555662,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_b0_C": {
+          "value": -2.02045835884833,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_b1_C": {
+          "value": 4.02769428650421,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_se_b1_B": {
+          "value": 0.745086459314788,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_se_b1_C": {
+          "value": 1.41177583183831,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_loglik": {
+          "value": -13.173648603765,
+          "via": "nnet 7.3.19 multinom"
+        },
+        "nom_aic": {
+          "value": 34.3472972075299,
+          "via": "nnet 7.3.19 multinom"
+        }
+      },
+      "phase2_timeseries": {
+        "acf1": {
+          "value": 0.703692812692334,
+          "via": "R 4.3.3 acf"
+        },
+        "acf2": {
+          "value": 0.0770156602612322,
+          "via": "R 4.3.3 acf"
+        },
+        "acf3": {
+          "value": -0.535710866443275,
+          "via": "R 4.3.3 acf"
+        },
+        "ljung_box_q4": {
+          "value": 53.9553325699852,
+          "via": "R 4.3.3 Box.test"
+        },
+        "ar1_phi": {
+          "value": 0.688032096421878,
+          "via": "R 4.3.3 arima ML (Kalman)"
+        },
+        "ar1_mu": {
+          "value": 10.5005177855741,
+          "via": "R 4.3.3 arima ML (Kalman)"
+        },
+        "ar1_sigma2": {
+          "value": 0.244101793371588,
+          "via": "R 4.3.3 arima ML (Kalman)"
+        },
+        "ar1_loglik": {
+          "value": -21.7362524546505,
+          "via": "R 4.3.3 arima ML (Kalman)"
+        },
+        "ar1_forecast_1": {
+          "value": 10.4313583228379,
+          "via": "R 4.3.3 arima ML (Kalman)"
+        },
+        "decomp_seasonal": {
+          "value": [
+            -2,
+            1,
+            3,
+            -2
+          ],
+          "via": "R 4.3.3 decompose"
+        }
+      }
+    },
+    "direct": {
+      "01": {
+        "normal_0_1_pdf_0": {
+          "value": 0.398942280401433,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_pdf_1.96": {
+          "value": 0.0584409443334515,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_cdf_1.96": {
+          "value": 0.97500210485178,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_cdf_-6": {
+          "value": 9.86587645037698e-10,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_q_0.975": {
+          "value": 1.95996398454005,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_0_1_q_1e-12": {
+          "value": -7.03448382530113,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_100_15_cdf_130": {
+          "value": 0.977249868051821,
+          "via": "R 4.3.3 stats"
+        },
+        "normal_100_15_q_0.975": {
+          "value": 129.399459768101,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_pdf_2": {
+          "value": 0.0636619772367581,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_cdf_1": {
+          "value": 0.75,
+          "via": "R 4.3.3 stats"
+        },
+        "t_1_q_1e-12": {
+          "value": -318309886183.791,
+          "via": "R 4.3.3 stats"
+        },
+        "t_2_cdf_2": {
+          "value": 0.908248290463863,
+          "via": "R 4.3.3 stats"
+        },
+        "t_2_q_0.975": {
+          "value": 4.30265272974946,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_pdf_1.5": {
+          "value": 0.127444794287092,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_cdf_2.228": {
+          "value": 0.975,
+          "via": "R 4.3.3 stats"
+        },
+        "t_10_q_0.975": {
+          "value": 2.22813885198627,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_1_q_0.95": {
+          "value": 3.84145882069412,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_2_cdf_4": {
+          "value": 0.864664716763387,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_2_q_0.95": {
+          "value": 5.99146454710798,
+          "via": "R 4.3.3 stats"
+        },
+        "chi2_10_q_0.95": {
+          "value": 18.3070380532751,
+          "via": "R 4.3.3 stats"
+        },
+        "f_2_2_cdf_3": {
+          "value": 0.75,
+          "via": "R 4.3.3 stats"
+        },
+        "f_2_2_q_0.95": {
+          "value": 19,
+          "via": "R 4.3.3 stats"
+        },
+        "f_4_12_cdf_3.259": {
+          "value": 0.95,
+          "via": "R 4.3.3 stats"
+        },
+        "f_4_12_q_0.95": {
+          "value": 3.25916672690125,
+          "via": "R 4.3.3 stats"
+        },
+        "weibull_2_10_cdf_5": {
+          "value": 0.221199216928595,
+          "via": "R 4.3.3 stats"
+        },
+        "weibull_2_10_q_0.5": {
+          "value": 8.32554611157698,
+          "via": "R 4.3.3 stats"
+        },
+        "beta_2_3_pdf_0.4": {
+          "value": 1.728,
+          "via": "R 4.3.3 stats"
+        },
+        "beta_2_3_cdf_0.4": {
+          "value": 0.5248,
+          "via": "R 4.3.3 stats"
+        },
+        "lognormal_1_0.5_cdf_3": {
+          "value": 0.578174100802873,
+          "via": "R 4.3.3 stats"
+        },
+        "lognormal_1_0.5_q_0.5": {
+          "value": 2.71828182845905,
+          "via": "R 4.3.3 stats"
+        },
+        "logistic_2_3_cdf_5": {
+          "value": 0.731058578630005,
+          "via": "R 4.3.3 stats"
+        },
+        "binom_10_0.3_pmf_3": {
+          "value": 0.266827932,
+          "via": "R 4.3.3 stats"
+        },
+        "binom_10_0.3_cdf_3": {
+          "value": 0.6496107184,
+          "via": "R 4.3.3 stats"
+        },
+        "pois_4.5_pmf_4": {
+          "value": 0.189807620540124,
+          "via": "R 4.3.3 stats"
+        },
+        "pois_4.5_cdf_4": {
+          "value": 0.532103576374716,
+          "via": "R 4.3.3 stats"
+        },
+        "hyper_20_7_5_pmf_2": {
+          "value": 0.387383900928793,
+          "via": "R 4.3.3 stats"
+        },
+        "hyper_20_7_5_cdf_2": {
+          "value": 0.793214654282766,
+          "via": "R 4.3.3 stats"
+        }
+      },
+      "12": {
+        "nct_10_1.5_cdf_0": {
+          "value": 0.0668072012688581,
+          "via": "R 4.3.3 stats"
+        },
+        "nct_10_1.5_cdf_2": {
+          "value": 0.659154072442026,
+          "via": "R 4.3.3 stats"
+        },
+        "nct_10_0_cdf_2": {
+          "value": 0.96330598261463,
+          "via": "R 4.3.3 stats"
+        },
+        "ncchi2_4_5_cdf_10": {
+          "value": 0.638228859582311,
+          "via": "R 4.3.3 stats"
+        },
+        "ncf_3_12_6_cdf_3": {
+          "value": 0.53211167789909,
+          "via": "R 4.3.3 stats"
+        },
+        "q_2_10_cdf_3": {
+          "value": 0.940109675612278,
+          "via": "R 4.3.3 stats"
+        },
+        "q_2_10_q_0.95": {
+          "value": 3.15106417688034,
+          "via": "R 4.3.3 stats qtukey (secant search)"
+        },
+        "q_4_12_cdf_4.19866": {
+          "value": 0.949999985882423,
+          "via": "R 4.3.3 stats"
+        },
+        "gamma_2_3_cdf_6": {
+          "value": 0.593994150290162,
+          "via": "R 4.3.3 stats"
+        },
+        "uniform_2_10_cdf_5": {
+          "value": 0.375,
+          "via": "R 4.3.3 stats"
+        }
+      },
+      "07": {
+        "padj_bonf_0": {
+          "value": 0.006,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "padj_bonf_4": {
+          "value": 1,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "padj_holm_1": {
+          "value": 0.05,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "padj_hoch_2": {
+          "value": 0.15,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "padj_bh_2": {
+          "value": 0.075,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "padj_by_0": {
+          "value": 0.0147,
+          "via": "R 4.3.3 p.adjust"
+        },
+        "combine_fisher_stat": {
+          "value": 39.1202300542815,
+          "via": "R 4.3.3"
+        },
+        "combine_fisher_p": {
+          "value": 0.000100539681880521,
+          "via": "R 4.3.3 pchisq"
+        },
+        "combine_stouffer_z": {
+          "value": 3.45835380049891,
+          "via": "R 4.3.3 qnorm"
+        },
+        "combine_stouffer_p": {
+          "value": 0.000271743577737743,
+          "via": "R 4.3.3 pnorm"
+        },
+        "grubbs_G": {
+          "value": 2.83584347829688,
+          "via": "R 4.3.3"
+        },
+        "grubbs_p": {
+          "value": 7.20494854454144e-09,
+          "via": "R 4.3.3 pt (Bonferroni form)"
+        },
+        "tol_df_conf": {
+          "value": 0.816304980807396,
+          "via": "R 4.3.3 pbeta (Wilks)"
+        },
+        "median_test_chi2": {
+          "value": 9.64285714285714,
+          "via": "R 4.3.3 chisq.test on above/at-or-below median"
+        }
+      },
+      "11": {
+        "fft_cos_k2_re": {
+          "value": 4,
+          "via": "R 4.3.3 fft"
+        }
+      }
+    },
+    "reference_oracle_complete": {
+      "glm_gamma_log": {
+        "beta0": {
+          "value": 0.995623758194034,
+          "via": "R 4.3.3 glm Gamma log"
+        },
+        "beta1": {
+          "value": 0.503765773026736,
+          "via": "R 4.3.3 glm Gamma log"
+        }
+      },
+      "glm_probit": {
+        "beta0": {
+          "value": 0.167491392473069,
+          "via": "R 4.3.3 glm binomial probit"
+        },
+        "beta1": {
+          "value": 0.988260018248164,
+          "via": "R 4.3.3 glm binomial probit"
+        }
+      },
+      "surv_reg_exp": {
+        "beta0": {
+          "value": 2.96360324244849,
+          "via": "survival 3.5.8 survreg exponential"
+        },
+        "beta1": {
+          "value": -0.533330344430754,
+          "via": "survival 3.5.8 survreg exponential"
+        },
+        "time_ratio": {
+          "value": 0.586647972941051,
+          "via": "survival 3.5.8 survreg exponential"
+        }
+      },
+      "power_t1": {
+        "power_n20": {
+          "value": 0.564504418439084,
+          "via": "R 4.3.3 power.t.test(strict = TRUE)"
+        }
+      },
+      "ewma_cusum": {
+        "mean": {
+          "value": 10,
+          "via": "R 4.3.3"
+        },
+        "sigma_mr": {
+          "value": 0.237881964200477,
+          "via": "R 4.3.3 d2 by integrate"
+        },
+        "cusum_K": {
+          "value": 0.118940982100238,
+          "via": "R 4.3.3"
+        },
+        "cusum_H": {
+          "value": 1.18940982100238,
+          "via": "R 4.3.3"
+        }
+      },
+      "attribute_capability": {
+        "cp_lo_pct": {
+          "value": 2.87276252858908,
+          "via": "R 4.3.3 binom.test"
+        },
+        "cp_hi_pct": {
+          "value": 5.40726968193684,
+          "via": "R 4.3.3 binom.test"
+        }
+      },
+      "anom": {
+        "overall_mean": {
+          "value": 11.54,
+          "via": "R 4.3.3"
+        },
+        "rmse": {
+          "value": 0.712039324756716,
+          "via": "R 4.3.3 lm"
+        },
+        "df": {
+          "value": 16,
+          "via": "R 4.3.3 lm"
+        }
+      },
+      "clustering": {
+        "cluster1_wss": {
+          "value": 0.84,
+          "via": "R 4.3.3 kmeans"
+        }
+      },
+      "fieller": {
+        "ratio_a_over_b": {
+          "value": 0.732758620689655,
+          "via": "R 4.3.3"
+        },
+        "ratio_b_over_a": {
+          "value": 1.36470588235294,
+          "via": "R 4.3.3"
+        }
+      }
+    },
+    "reference_oracle_p3": {
+      "survival_regression": {
+        "b0": {
+          "value": 3.0811952477437,
+          "via": "survival 3.5.8 survreg weibull"
+        },
+        "b1": {
+          "value": -0.530337773180827,
+          "via": "survival 3.5.8 survreg weibull"
+        },
+        "sigma": {
+          "value": 0.357394571277607,
+          "via": "survival 3.5.8 survreg weibull"
+        },
+        "time_ratio": {
+          "value": 0.588406188278899,
+          "via": "survival 3.5.8 survreg weibull"
+        }
+      },
+      "competing_risks": {
+        "cif1_at_14": {
+          "value": 0.472222222222222,
+          "via": "survival 3.5.8 survfit multi-state (Aalen-Johansen)"
+        }
+      },
+      "proportions": {
+        "binom_p_2s": {
+          "value": 0.115318298339844,
+          "via": "R 4.3.3 binom.test"
+        },
+        "cp_lo": {
+          "value": 0.457210817723711,
+          "via": "R 4.3.3 binom.test"
+        },
+        "cp_hi": {
+          "value": 0.881068409594272,
+          "via": "R 4.3.3 binom.test"
+        },
+        "wilson_lo": {
+          "value": 0.481027181646477,
+          "via": "R 4.3.3 prop.test (Wilson score)"
+        },
+        "wilson_hi": {
+          "value": 0.854522755132396,
+          "via": "R 4.3.3 prop.test (Wilson score)"
+        }
+      },
+      "rates": {
+        "garwood_lo": {
+          "value": 1.61786818478293,
+          "via": "R 4.3.3 poisson.test"
+        },
+        "garwood_hi": {
+          "value": 3.69049316975304,
+          "via": "R 4.3.3 poisson.test"
+        }
+      },
+      "crossover": {
+        "gmr": {
+          "value": 1.00896826580899,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        },
+        "diff_log": {
+          "value": 0.0089282897460403,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        },
+        "se_diff": {
+          "value": 0.00805250576485611,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        },
+        "df": {
+          "value": 10,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        },
+        "ci90_lo": {
+          "value": 0.994349460796605,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        },
+        "ci90_hi": {
+          "value": 1.02380199471726,
+          "via": "R 4.3.3 lm log y ~ subject + period + treatment"
+        }
+      },
+      "repeated_measures": {
+        "F": {
+          "value": 159.526315789474,
+          "via": "R 4.3.3 aov with Error()"
+        },
+        "p": {
+          "value": 2.31902891116834e-10,
+          "via": "R 4.3.3 aov with Error()"
+        },
+        "gg_eps": {
+          "value": 0.768085106382979,
+          "via": "R 4.3.3 contr.poly contrasts of cov()"
+        }
+      },
+      "nested": {
+        "F_group": {
+          "value": 54.0000000000002,
+          "via": "R 4.3.3 aov with Error(subject)"
+        },
+        "p_group": {
+          "value": 0.00182626066825997,
+          "via": "R 4.3.3 aov with Error(subject)"
+        },
+        "F_subj": {
+          "value": 2.99999999999999,
+          "via": "R 4.3.3 anova(lm(y ~ g/s))"
+        }
+      },
+      "dose_response": {
+        "probit_intercept": {
+          "value": -1.65851021851005,
+          "via": "R 4.3.3 glm binomial probit"
+        },
+        "probit_slope": {
+          "value": 2.75472584526316,
+          "via": "R 4.3.3 glm binomial probit"
+        },
+        "ed50": {
+          "value": 4,
+          "via": "R 4.3.3 glm binomial probit"
+        }
+      },
+      "pk": {
+        "auc_last_lin": {
+          "value": 73.7,
+          "via": "R 4.3.3"
+        },
+        "lambda_z": {
+          "value": 0.136153910467132,
+          "via": "R 4.3.3 lm of log concentration"
+        },
+        "t_half": {
+          "value": 5.09090909090909,
+          "via": "R 4.3.3 lm"
+        },
+        "auc_inf_lin": {
+          "value": 76.6378517196284,
+          "via": "R 4.3.3 lm"
+        },
+        "cl_lin": {
+          "value": 1.30483824580365,
+          "via": "R 4.3.3 lm"
+        }
+      },
+      "acceptance_sampling": {
+        "pa_at_0.02": {
+          "value": 0.921572251649031,
+          "via": "R 4.3.3 pbinom"
+        }
+      },
+      "gauge_rr": {
+        "var_repeat_unpooled": {
+          "value": 0.0200000000000002,
+          "via": "R 4.3.3 anova, expected mean squares"
+        },
+        "var_op_unpooled": {
+          "value": 0.0960000000000009,
+          "via": "R 4.3.3 anova, expected mean squares"
+        },
+        "var_part_unpooled": {
+          "value": 62.251,
+          "via": "R 4.3.3 anova, expected mean squares"
+        },
+        "var_repeat_pooled": {
+          "value": 0.0165714285714287,
+          "via": "R 4.3.3 anova, additive model"
+        },
+        "var_op_pooled": {
+          "value": 0.0951428571428581,
+          "via": "R 4.3.3 anova, additive model"
+        },
+        "var_part_pooled": {
+          "value": 62.2488571428571,
+          "via": "R 4.3.3 anova, additive model"
+        }
+      },
+      "gauge_linearity": {
+        "slope": {
+          "value": 0.05,
+          "via": "R 4.3.3 lm"
+        },
+        "intercept": {
+          "value": -0.1,
+          "via": "R 4.3.3 lm"
+        }
+      },
+      "attribute_agreement": {
+        "kappa": {
+          "value": 0.7,
+          "via": "psych 2.4.1 cohen.kappa"
+        }
+      },
+      "icc": {
+        "icc_21": {
+          "value": 0.992988476354668,
+          "via": "psych 2.4.1 ICC"
+        },
+        "icc_31": {
+          "value": 0.999286099697007,
+          "via": "psych 2.4.1 ICC"
+        }
+      },
+      "fatigue": {
+        "basquin_intercept": {
+          "value": 67.3264550391921,
+          "via": "R 4.3.3 lm on logs"
+        },
+        "basquin_slope": {
+          "value": -9.65861156764267,
+          "via": "R 4.3.3 lm on logs"
+        }
+      },
+      "correspondence": {
+        "chi2": {
+          "value": 65.3493265993266,
+          "via": "R 4.3.3 chisq.test"
+        },
+        "total_inertia": {
+          "value": 0.435662177328844,
+          "via": "R 4.3.3 chisq.test"
+        }
+      },
+      "outlier_distances": {
+        "mahal_row10": {
+          "value": 2.84596169791926,
+          "via": "R 4.3.3 mahalanobis"
+        }
+      },
+      "doe": {
+        "rsm_opt_x1": {
+          "value": 0.999999999999998,
+          "via": "R 4.3.3 lm quadratic, stationary point"
+        },
+        "rsm_opt_x2": {
+          "value": -0.499999999999999,
+          "via": "R 4.3.3 lm quadratic, stationary point"
+        },
+        "rsm_opt_y": {
+          "value": 10,
+          "via": "R 4.3.3 lm quadratic"
+        },
+        "mix_b1": {
+          "value": 10,
+          "via": "R 4.3.3 lm Scheffe quadratic"
+        },
+        "mix_b2": {
+          "value": 20,
+          "via": "R 4.3.3 lm Scheffe quadratic"
+        },
+        "mix_b3": {
+          "value": 30,
+          "via": "R 4.3.3 lm Scheffe quadratic"
+        },
+        "mix_b12": {
+          "value": 12,
+          "via": "R 4.3.3 lm Scheffe quadratic"
+        },
+        "fact_eff_A": {
+          "value": 4,
+          "via": "R 4.3.3 lm, effect = 2 x coefficient"
+        },
+        "fact_eff_B": {
+          "value": -6,
+          "via": "R 4.3.3 lm, effect = 2 x coefficient"
+        },
+        "fact_eff_C": {
+          "value": 2,
+          "via": "R 4.3.3 lm, effect = 2 x coefficient"
+        },
+        "fact_eff_AB": {
+          "value": 3,
+          "via": "R 4.3.3 lm, effect = 2 x coefficient"
+        }
+      },
+      "direct_p3": {
+        "q_val_0": {
+          "value": 0.008,
+          "via": "R 4.3.3 p.adjust(BH) times pi0"
+        },
+        "noise_level_mad3": {
+          "value": 3.14507424752259,
+          "via": "R 4.3.3 mad"
+        }
+      }
+    }
+  }
+}

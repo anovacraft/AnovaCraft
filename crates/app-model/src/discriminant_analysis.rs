@@ -481,8 +481,8 @@ impl DiscriminantAnalysis {
             t.push([
                 format!("Canonical {}", k + 1),
                 format_number(c.eigenvalues[k], DIGITS),
-                format!("{:.2}", 100.0 * prop),
-                format!("{:.2}", 100.0 * cum),
+                crate::format::format_fixed(100.0 * prop, 2),
+                crate::format::format_fixed(100.0 * cum, 2),
                 format_number(c.correlations[k], DIGITS),
                 format_number(w.lambda, DIGITS),
                 format_number(w.chi_square, DIGITS),

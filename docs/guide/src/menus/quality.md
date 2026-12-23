@@ -1,9 +1,16 @@
 # Quality
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Keeping a process stable, checking it meets its specifications, and making
 sure your measurements can be trusted.
 
 ![The Quality menu](../images/guide-menu-quality.png)
+
+Each heading below except *Acceptance sampling* is a submenu of the
+Quality menu: rest the pointer on its name to see its items. **Acceptance
+sampling plan…**, the only item under *Acceptance sampling*, sits at the
+end of the menu itself.
 
 ## Control charts
 

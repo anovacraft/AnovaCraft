@@ -152,19 +152,23 @@ impl SpectrumSettings {
         }
     }
 
-    fn segments(&self, fs: f64) -> Result<SegmentOptions> {
+    /// Segment options for a signal of `n` samples: a signal shorter than
+    /// the segment length is one segment of its own length, and the
+    /// overlap is the percentage of the segment actually used.
+    fn segments(&self, fs: f64, n: usize) -> Result<SegmentOptions> {
         if !(0.0..95.0).contains(&self.overlap_percent) {
             return Err(invalid("the segment overlap must be at least 0% and below 95%"));
         }
         if self.segment_length < 8 {
             return Err(invalid("segments need at least 8 samples"));
         }
-        let overlap = (self.segment_length as f64 * self.overlap_percent / 100.0).round() as usize;
+        let length = self.segment_length.min(n).max(1);
+        let overlap = (length as f64 * self.overlap_percent / 100.0).round() as usize;
         Ok(SegmentOptions {
             sampling_rate: fs,
             window: self.window,
-            segment_length: self.segment_length,
-            overlap: Some(overlap.min(self.segment_length - 1)),
+            segment_length: length,
+            overlap: Some(overlap.min(length - 1)),
             fft_length: None,
             detrend: self.detrend,
             sides: self.sides,
@@ -189,7 +193,7 @@ fn ordered(freq: &[f64], values: &[f64], two_sided: bool) -> Polyline {
 fn dominant(s: &Spectrum, k: usize) -> Vec<usize> {
     let n = s.amplitude.len();
     let mut peaks: Vec<usize> = (1..n)
-        .filter(|&i| s.frequency[i] > 0.0)
+        .filter(|&i| s.frequency[i] > 0.0 && s.amplitude[i] > 0.0)
         .filter(|&i| s.amplitude[i] >= s.amplitude[i - 1] && (i + 1 >= n || s.amplitude[i] > s.amplitude[i + 1]))
         .collect();
     peaks.sort_by(|&a, &b| s.power[b].total_cmp(&s.power[a]));
@@ -316,10 +320,10 @@ pub(super) fn run(
         sections.push(section(SectionKind::DominantFrequencies, "Dominant Frequencies", SectionContent::Table(t)));
     }
     if settings.welch {
-        let opts = settings.segments(fs)?;
         let mut welch_curves = Vec::new();
         let mut info = None;
         for t in &sig.traces {
+            let opts = settings.segments(fs, t.values.len())?;
             let w = welch(&t.values, &opts)?;
             info.get_or_insert((w.segments, w.segment_length, w.overlap, w.resolution));
             welch_curves.push(ordered(&w.frequency, &shown_power(&w.power), two));
@@ -344,8 +348,8 @@ pub(super) fn run(
         }
     }
     if settings.spectrogram {
-        let opts = settings.segments(fs)?;
         for t in sig.traces.iter().take(MAX_SPECTROGRAMS) {
+            let opts = settings.segments(fs, t.values.len())?;
             let sg = spectrogram(&t.values, &opts)?;
             let t0 = t.time[0];
             let values: Vec<Vec<f64>> = sg

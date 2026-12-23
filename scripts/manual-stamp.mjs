@@ -9,6 +9,7 @@
 //   node scripts/manual-stamp.mjs      (run from the repository root)
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 // The sources, relative to the repository root.
 export const SOURCES = [
@@ -16,6 +17,12 @@ export const SOURCES = [
   'docs/guide/book.toml',
   'docs/guide/pictures.css',
   'docs/guide/src',
+  'docs/iphone-guide/book.toml',
+  'docs/iphone-guide/pictures.css',
+  'docs/iphone-guide/src',
+  'docs/iphone-manual/book.toml',
+  'docs/iphone-manual/pictures.css',
+  'docs/iphone-manual/src',
   'docs/manual/book.toml',
   'docs/manual/pictures.css',
   'docs/manual/src',
@@ -61,6 +68,7 @@ export function stamp(root) {
   return h.toString(16).padStart(16, '0');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run as a program (compared as URLs, so a path with spaces still matches).
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(stamp(process.cwd()));
 }

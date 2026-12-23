@@ -25,11 +25,17 @@ fn number(gui: &mut Gui, window: &str, label: &str, value: f64) {
 }
 
 fn tick(gui: &mut Gui, window: &str, label: &str) {
-    gui.window(window)
-        .get_all_by(|n| n.role() == Role::CheckBox && n.label().as_deref() == Some(label))
-        .last()
-        .unwrap_or_else(|| panic!("no check box {label}"))
-        .simulate_click();
+    let find = |gui: &Gui| {
+        gui.window(window)
+            .get_all_by(|n| n.role() == Role::CheckBox && n.label().as_deref() == Some(label))
+            .last()
+            .unwrap_or_else(|| panic!("no check box {label}"))
+            .id()
+    };
+    // Rest the pointer on the box for a frame first, as Gui::click does.
+    gui.harness.get_by(|n| n.id() == find(gui)).hover();
+    gui.harness.step();
+    gui.harness.get_by(|n| n.id() == find(gui)).simulate_click();
     gui.run();
 }
 
@@ -136,7 +142,7 @@ fn simulate_responses_adds_columns() {
     number(&mut gui, SIMULATE, "Responses to simulate", 3.0);
     assert!(shows_part(&gui, "Adds 3 simulated responses"), "{:?}", gui.painted_text());
     gui.shot("design-simulate-responses");
-    gui.click("Add");
+    gui.click("Add columns");
     let table = &gui.app().documents[gui.app().active].table;
     assert_eq!(gui.app().active, active, "the design stays in view");
     assert_eq!(table.n_cols(), cols + 3);
@@ -162,8 +168,26 @@ fn several_responses_constraints_and_region() {
     assert!(shows_part(&gui, "Corner 1"));
     // The first report's button (the sample's second report selects terms stepwise).
     let find = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("Find best settings");
+    // The search runs in the background (fix-plan E12, 251): Cancel stops
+    // it, and a second search runs to its end.
     gui.harness.get_all_by(find).next().expect("a search button").simulate_click();
     gui.run();
+    // Under load the search can end before its Cancel button is in the
+    // accessibility tree, so look for the button itself.
+    let cancel = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("Cancel");
+    let clicked = gui.harness.query_all_by(cancel).next().map(|button| button.simulate_click()).is_some();
+    if clicked {
+        gui.run();
+        assert!(!shows_part(&gui, "Searching"), "{:?}", gui.painted_text());
+        gui.harness.get_all_by(find).next().expect("a search button").simulate_click();
+    }
+    for _ in 0..1500 {
+        gui.run();
+        if shows_part(&gui, "within the factor ranges and 1 constraint") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     assert!(shows_part(&gui, "within the factor ranges and 1 constraint"), "{:?}", gui.painted_text());
     gui.shot("report-several-region");
     let doc = gui.app().active;
@@ -184,4 +208,22 @@ fn several_responses_constraints_and_region() {
     gui.run();
     assert!(shows_part(&gui, "unknown factor \"Pressure\""), "{:?}", gui.painted_text());
     assert_eq!(request(&gui).constraints, "Temperature (°C) + 2*Time (min) <= 230", "not applied");
+}
+
+/// The model box follows the ticked factors until the user edits it.
+#[test]
+fn simulate_model_follows_the_factors() {
+    let mut gui = Gui::start();
+    gui.menu(&["Design", "Full factorial (2 levels)…"]);
+    gui.click("Create");
+    gui.menu(&["Design", "Simulate responses…"]);
+    for factor in ["A", "B", "C"] {
+        tick(&mut gui, SIMULATE, factor);
+    }
+    let model = |gui: &Gui| gui.widget("Model").value().unwrap_or_default();
+    assert!(model(&gui).contains('C') && model(&gui).contains('B'), "{}", model(&gui));
+    tick(&mut gui, SIMULATE, "A");
+    assert!(!model(&gui).contains('A'), "{}", model(&gui));
+    gui.click("Main effects");
+    assert_eq!(model(&gui), "B + C");
 }

@@ -68,7 +68,7 @@ impl ParetoDialog {
                 ui.add(egui::DragValue::new(&mut self.options.other_percent).range(0.0..=50.0).speed(0.5).suffix(" %"));
                 ui.label("into \"Other\" (0 = off)");
             });
-            ui.checkbox(&mut self.options.percent_scale, "Bar heights as percentages of the total");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.options.percent_scale, "Bar heights as percentages of the total"));
         });
         let Some(category) = self.category else { return Err("Choose the category column".into()) };
         if self.frequency == Some(category) {

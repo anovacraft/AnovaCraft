@@ -29,7 +29,9 @@ Data type menu.
 A date column converts to and from text, and to and from numbers (seconds
 since 1 January 1970, UTC). Text converted to a column shown as **Date**
 keeps only the day of each value, as typing does: a time of day in the text
-is dropped. In formulas, the date functions extract parts,
+is dropped. In a **Time of day** column a typed time is read in the
+column's own time zone offset, and `.xlsx` export writes the clock time
+shown. In formulas, the date functions extract parts,
 take differences, add intervals and format dates (see
 [Formula columns](../reference/formulas.md)).
 

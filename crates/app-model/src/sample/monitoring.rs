@@ -2,6 +2,7 @@
 //! environmental monitoring limits. Each is drawn from a stated model with a
 //! fixed seed.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, round_to, table, text};
 use crate::attribute_chart::SubgroupSize;
 use crate::monitoring_limits::{LevelMethod, LimitsBy, MonitoringRequest};
@@ -75,7 +76,7 @@ pub(super) fn sensor_batches_sample() -> Sample {
 
 /// A Poisson draw by inversion (small means only).
 fn poisson(rng: &mut Rng, mean: f64) -> f64 {
-    let (mut k, mut p) = (0.0, (-mean).exp());
+    let (mut k, mut p) = (0.0, (-mean).p_exp());
     let mut total = p;
     let u = rng.next_f64();
     while u > total && k < 1000.0 {
@@ -110,7 +111,7 @@ const LOCATIONS: [(&str, &str, f64, f64); 10] = [
 
 /// **Simulated** environmental monitoring of a clean-room suite: ten
 /// locations in rooms of grades A–D (the store's grade was never entered, so
-/// it is missing), sampled every working day for 40 days. Air colony counts
+/// it is missing), sampled on 40 days (five days on, two off). Air colony counts
 /// are negative binomial with size 1.5 and the location's mean (zero-inflated
 /// in grade A: 85% of plates are clean); contact plates: 5 per visit in grades
 /// A and B, 10 in C and D, each positive with probability 0.04 (A, B) or 0.15
@@ -149,7 +150,7 @@ pub fn clean_room() -> DataTable {
             taken.push(n);
             positive.push((0..n as usize).filter(|_| rng.next_f64() < p).count() as f64);
             let jump = if name.starts_with("D-01") && day >= 36 { 3.0 } else { 1.0 };
-            particles.push((part * jump * (0.35 * rng.normal()).exp()).round());
+            particles.push((part * jump * (0.35 * rng.normal()).p_exp()).round());
         }
     }
     let mut grade = text("Room grade", grade);

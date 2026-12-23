@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Life distributions…: censored failure times in
+//! Dialog for Reliability ▸ Life data ▸ Life distributions…: censored failure times in
 //! one of two layouts, the families to fit and the estimates to report.
 
 use crate::dialog_kit::ComboExt as _;
@@ -6,6 +6,7 @@ use app_model::{LifeDataLayout, LifeDistributionRequest, SavedReport, StatusCodi
 use eframe::egui;
 use stat_core::distribution_fit::FitFamily;
 use stat_data::DataTable;
+use crate::life_stress_dialog::{numbers_text, parse_numbers};
 
 use crate::dialog_kit::{self as kit, Readiness};
 
@@ -56,19 +57,6 @@ impl Default for LifeDistributionDialog {
             confidence: LifeDistributionRequest::DEFAULT_CONFIDENCE,
         }
     }
-}
-
-/// Numbers separated by commas, semicolons or spaces; `None` if any is not a number.
-fn parse_numbers(text: &str) -> Option<Vec<f64>> {
-    text.split([',', ';', ' '])
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
-        .collect()
-}
-
-/// Numbers as text, separated by commas ("1, 10, 50").
-fn numbers_text(values: impl IntoIterator<Item = f64>) -> String {
-    values.into_iter().map(|v| app_model::format::format_number(v, 10)).collect::<Vec<_>>().join(", ")
 }
 
 impl LifeDistributionDialog {
@@ -140,9 +128,15 @@ impl LifeDistributionDialog {
                     );
                     ui.end_row();
                     ui.label("");
-                    ui.vertical(|ui| {
-                        ui.radio_value(&mut self.coding, StatusCoding::NonzeroIsCensored, "Non-zero = still running");
-                        ui.radio_value(&mut self.coding, StatusCoding::NonzeroIsEvent, "Non-zero = failed");
+                    // The coding applies only to a censor column.
+                    let coded = self.censor.is_some();
+                    ui.add_enabled_ui(coded, |ui| {
+                        ui.vertical(|ui| {
+                            ui.radio_value(&mut self.coding, StatusCoding::NonzeroIsCensored, "Non-zero = still running");
+                            ui.radio_value(&mut self.coding, StatusCoding::NonzeroIsEvent, "Non-zero = failed");
+                        })
+                        .response
+                        .on_disabled_hover_text("Choose a censor column to say what its values mean");
                     });
                     ui.end_row();
                 }
@@ -176,11 +170,40 @@ impl LifeDistributionDialog {
             ui.end_row();
         });
         ui.add_space(4.0);
-        ui.label("Distributions to fit:");
-        egui::Grid::new("life_families").num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
-            for (i, family) in FitFamily::ALL.iter().enumerate() {
-                ui.checkbox(&mut self.families[i], family.label());
-                if i % 3 == 2 {
+        ui.horizontal(|ui| {
+            ui.label("Distributions to fit:");
+            if ui.small_button("All").clicked() {
+                self.families.iter_mut().for_each(|on| *on = true);
+            }
+            if ui.small_button("None").clicked() {
+                self.families.iter_mut().for_each(|on| *on = false);
+            }
+        });
+        // Each distribution beside its form with a threshold.
+        let labels: Vec<&str> = FitFamily::ALL.iter().map(|f| f.label()).collect();
+        let threshold_of = |base: &str| labels.iter().position(|l| *l == format!("{base} with threshold"));
+        egui::Grid::new("life_families").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+            for (i, label) in labels.iter().enumerate() {
+                if label.ends_with(" with threshold") {
+                    continue;
+                }
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.families[i], *label));
+                match threshold_of(label) {
+                    Some(j) => {
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut self.families[j], labels[j]));
+                    }
+                    None => {
+                        ui.label("");
+                    }
+                }
+                ui.end_row();
+            }
+            // Any threshold form without its base (none today) still shows.
+            for (j, label) in labels.iter().enumerate() {
+                let base = label.strip_suffix(" with threshold");
+                if base.is_some_and(|b| !labels.contains(&b)) {
+                    ui.label("");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.families[j], *label));
                     ui.end_row();
                 }
             }
@@ -216,7 +239,7 @@ impl LifeDistributionDialog {
                 ui.end_row();
                 ui.label("Few or no failures:");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.known_shape, "Weibull with known shape β =");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.known_shape, "Weibull with known shape β ="));
                     ui.add_enabled(
                         self.known_shape,
                         egui::DragValue::new(&mut self.shape).range(0.05..=50.0).speed(0.05),

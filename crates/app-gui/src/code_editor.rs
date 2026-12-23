@@ -71,13 +71,27 @@ pub struct CodeEditor {
     goto: Option<usize>,
     /// Select these characters of the full text on the next frame.
     select: Option<Range<usize>>,
+    /// The last highlighted text, by a hash of what it depends on: the
+    /// editor lays the text out every frame.
+    highlighted: Option<(u64, LayoutJob)>,
+    /// The foldable lines of the last unfolded text, by its hash.
+    foldable: Option<(u64, Vec<(usize, bool)>)>,
 }
 
 impl CodeEditor {
     /// An editor whose widget has id `id`.
     #[must_use]
     pub fn new(id: egui::Id) -> Self {
-        Self { id, folding: None, cursor: None, completion: None, goto: None, select: None }
+        Self {
+            id,
+            folding: None,
+            cursor: None,
+            completion: None,
+            goto: None,
+            select: None,
+            highlighted: None,
+            foldable: None,
+        }
     }
 
     /// The editor widget's id.
@@ -165,11 +179,23 @@ impl CodeEditor {
             }
             let error_line = if self.folding.is_none() { settings.error_line } else { None };
             let text_color = ui.visuals().text_color();
+            let dark = ui.visuals().dark_mode;
+            let highlighted = &mut self.highlighted;
             let mut layouter = |ui: &egui::Ui, t: &str, _wrap: f32| {
-                let job = highlight(t, &font, text_color, &pal, error_line, &marks);
+                let key = hash_of(&(t, &font, text_color, dark, error_line, &marks));
+                let job = match highlighted {
+                    Some((k, job)) if *k == key => job.clone(),
+                    _ => {
+                        let job = highlight(t, &font, text_color, &pal, error_line, &marks);
+                        *highlighted = Some((key, job.clone()));
+                        job
+                    }
+                };
                 ui.fonts(|f| f.layout_job(job))
             };
-            let before = shown.clone();
+            // The shown text before the edit, needed only to map an edit of
+            // folded text back to the full text.
+            let before = if self.folding.is_some() { shown.clone() } else { String::new() };
             let target: &mut String = match &mut self.folding {
                 Some(f) => f.shown_mut(),
                 None => text,
@@ -193,7 +219,11 @@ impl CodeEditor {
                 }
                 out.changed = true;
             }
-            let shown_now: String = self.folding.as_ref().map_or_else(|| text.clone(), |f| f.shown().to_owned());
+            let shown_now: String = if out.changed {
+                self.folding.as_ref().map_or_else(|| text.clone(), |f| f.shown().to_owned())
+            } else {
+                shown
+            };
             let range = output.cursor_range.map(|c| c.as_sorted_char_range());
             let over_list = self.completion.as_ref().and_then(|c| c.rect).is_some_and(|r| {
                 ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|p| r.contains(p))
@@ -279,7 +309,7 @@ impl CodeEditor {
     /// a glyph, and ▾ / ▸ on lines whose block can fold / is folded. Returns
     /// the shown line whose marker was clicked.
     fn gutter(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         shown: &str,
         font: &FontId,
@@ -292,8 +322,21 @@ impl CodeEditor {
         };
         let points = match &self.folding {
             Some(f) => f.fold_points(),
-            None => script_edit::foldable_blocks(shown).into_iter().map(|b| (b.line, false)).collect(),
+            None => {
+                let key = hash_of(&shown);
+                match &self.foldable {
+                    Some((k, points)) if *k == key => points.clone(),
+                    _ => {
+                        let points: Vec<(usize, bool)> =
+                            script_edit::foldable_blocks(shown).into_iter().map(|b| (b.line, false)).collect();
+                        self.foldable = Some((key, points.clone()));
+                        points
+                    }
+                }
+            }
         };
+        // Each line's fold mark, found once rather than searched per line.
+        let marks: std::collections::HashMap<usize, bool> = points.iter().copied().collect();
         let last = lines.last().copied().unwrap_or(0) + 1;
         let width = last.to_string().len();
         let mut gutter = LayoutJob::default();
@@ -301,9 +344,9 @@ impl CodeEditor {
             let number = full + 1;
             let error = self.folding.is_none() && Some(number) == error_line;
             let mark = if error { "▸" } else { " " };
-            let fold = match points.iter().find(|p| p.0 == i) {
-                Some((_, true)) => "⊞",
-                Some((_, false)) => "⊟",
+            let fold = match marks.get(&i) {
+                Some(true) => "⊞",
+                Some(false) => "⊟",
                 None => " ",
             };
             let sep = if i + 1 < lines.len() { "\n" } else { "" };
@@ -503,6 +546,13 @@ pub fn line_start(text: &str, line: usize) -> usize {
         }
     }
     text.chars().count()
+}
+
+/// A hash of `value`, to tell whether cached work still applies.
+fn hash_of(value: &impl std::hash::Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    std::hash::Hasher::finish(&hasher)
 }
 
 #[cfg(test)]

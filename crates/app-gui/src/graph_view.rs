@@ -30,7 +30,7 @@ use app_model::plot_view::{AxisHandle, ViewBounds, drag_range, handle_at};
 use eframe::egui::{self, PointerButton, RichText};
 use egui_plot::{GridInput, GridMark, Line, Plot, PlotPoint, PlotPoints};
 use stat_data::{DataTable, RowStateManager};
-use stat_viz::render::{draw_layer_with, text_align};
+use stat_viz::render::{draw_layer_keyed, draw_layer_with, text_align};
 use stat_viz::view::view_fraction;
 use stat_viz::{
     AxisScale, AxisSpec, Frame, GraphForm, GraphSpec, Layer, LegendPlacement, Mark, Role, SharedRanges, place_labels,
@@ -41,9 +41,12 @@ use super::{
     CLICK_RADIUS, Gesture, PlotKey, PlotState, apply_bounds, axis_controls, draw_rubber_band, plot_gesture,
     plot_toolbar, size_grip,
 };
+use crate::menus::ContextMenuExt as _;
 use crate::plot_axes::{self, AxisInfo, PlotChrome, with_axes};
 use crate::theme;
 
+#[path = "graph_view/blank.rs"]
+mod blank;
 #[path = "graph_view/controls.rs"]
 mod controls;
 #[path = "graph_view/drop_zones.rs"]
@@ -71,6 +74,17 @@ pub struct ColumnDrag {
     pub name: String,
     /// The shelf it is being moved from (`None`: from the variables list).
     pub from: Option<Role>,
+    /// The graph whose shelf it comes from (0 from the variables list): a
+    /// chip dropped on another graph is a copy there, not a move.
+    pub graph: u64,
+}
+
+impl ColumnDrag {
+    /// The shelf of graph `id` the column is being moved from.
+    #[must_use]
+    pub fn shelf_in(&self, id: u64) -> Option<Role> {
+        self.from.filter(|_| self.graph == id)
+    }
 }
 
 /// A statistics label being dragged to a new place.
@@ -91,11 +105,21 @@ struct LabelDrag {
 struct Drawn {
     key: (u64, u64, usize),
     spec: GraphSpec,
+    /// A hash of `spec.axes`, for the left-margin measuring key.
+    axes_hash: u64,
     frame: Result<Frame, String>,
     layers: Vec<Vec<Layer>>,
     ranges: SharedRanges,
     /// What the right-axis shelf draws.
     right: Option<stat_viz::RightAxis>,
+}
+
+/// A hash of `value`'s debug text (for settings that do not derive `Hash`).
+fn debug_hash(value: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{value:?}").hash(&mut h);
+    h.finish()
 }
 
 /// A drag of a panel's right-hand axis ruler in progress.
@@ -122,6 +146,11 @@ pub(super) struct GraphView {
     drawn: Option<Drawn>,
     /// Shelves folded away (more room for the panels).
     hide_shelves: bool,
+    /// The second row of shelves is shown (`None`: shown while the graph
+    /// is blank or one of its shelves is in use).
+    more_encodings: Option<bool>,
+    /// The row filter's form shows under the view bar.
+    filter_open: bool,
     /// Select with a freehand outline instead of a box.
     lasso: bool,
     /// The outline being drawn: panel and vertices (plot coordinates).
@@ -155,6 +184,17 @@ pub(super) struct GraphView {
     notes: notes::Notes,
     /// The key editor is open.
     key_editor: bool,
+    /// Where a column dragged from a shelf can land this frame (the
+    /// shelves and the drop zones over the panels); let go anywhere else,
+    /// it leaves the graph.
+    targets: Vec<egui::Rect>,
+    /// Width of the vertical axis (tick labels and title) every panel of a
+    /// grid column takes, so stacked plot areas start at the same left edge:
+    /// the widest any panel of the column needed.
+    left_axes: BTreeMap<usize, f32>,
+    /// What the widths were measured for (graph, panel size, vertical
+    /// ranges); a change measures again.
+    left_axes_key: u64,
 }
 
 /// Title of a graph report: "Y by X", with any panel split.
@@ -207,6 +247,7 @@ impl GraphView {
         // else: keep the layers.
         if let Some(d) = self.drawn.as_mut().filter(|d| d.key == key && same_but_decorations(&d.spec, spec)) {
             d.spec = spec.clone();
+            d.axes_hash = debug_hash(&spec.axes);
             return;
         }
         let frame = if rows.len() == table.n_rows() {
@@ -217,8 +258,94 @@ impl GraphView {
         let layers = frame.as_ref().map(|f| spec.layers(f, rows)).unwrap_or_default();
         let ranges = frame.as_ref().map(|f| SharedRanges::of(f, &layers)).unwrap_or_default();
         let right = if frame.is_ok() { spec.right_axis(table, rows).ok().flatten() } else { None };
-        self.drawn = Some(Drawn { key, spec: spec.clone(), frame, layers, ranges, right });
+        let axes_hash = debug_hash(&spec.axes);
+        self.drawn = Some(Drawn { key, spec: spec.clone(), axes_hash, frame, layers, ranges, right });
     }
+}
+
+/// Height of the horizontal axis title (and width of the vertical one)
+/// that can be grabbed to drag the column away.
+const TITLE_GRIP: f32 = 16.0;
+
+/// Make panel `index`'s axis titles drag sources for their columns (only
+/// where the title is drawn and the column sits on that axis's shelf):
+/// `frame` is the plot area, `whole` the panel with its axes.
+#[allow(clippy::too_many_arguments)]
+fn title_drag_sources(
+    ui: &egui::Ui,
+    spec: &GraphSpec,
+    panel: &stat_viz::Panel,
+    frame: egui::Rect,
+    whole: egui::Rect,
+    (x_title, y_title): (bool, bool),
+    id: u64,
+    index: usize,
+) {
+    if spec.form != GraphForm::Panels {
+        return;
+    }
+    let x = egui::Rect::from_min_max(
+        egui::pos2(frame.left(), (whole.bottom() - TITLE_GRIP).max(frame.bottom() + 8.0)),
+        egui::pos2(frame.right(), whole.bottom()),
+    );
+    let y = egui::Rect::from_min_max(
+        egui::pos2(whole.left(), frame.top()),
+        egui::pos2((whole.left() + TITLE_GRIP).min(frame.left() - 8.0), frame.bottom()),
+    );
+    for (role, rect, shown, name, label) in [
+        (Role::X, x, x_title, &panel.x.name, "Horizontal axis title"),
+        (Role::Y, y, y_title, &panel.y.name, "Vertical axis title"),
+    ] {
+        if !shown || name.is_empty() || !spec.encoding.get(role).contains(&name.as_str()) || rect.width() < 4.0 {
+            continue;
+        }
+        let resp = ui.interact(rect, egui::Id::new(("graph_title_drag", id, index, role.key())), egui::Sense::drag());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, label));
+        if resp.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), ColumnDrag { name: name.clone(), from: Some(role), graph: id });
+        }
+        if resp.hovered() && !resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            resp.on_hover_text(format!("Drag {name} to another place on the graph, or off it to remove it"));
+        } else if resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+}
+
+/// A column dragged from one of graph `id`'s shelves and let go away from
+/// every shelf and drop zone (`targets`) leaves the graph: it is taken off
+/// that shelf, as its × does (Undo brings it back). While it is over such a
+/// place, a tag beside the pointer says that letting go removes it.
+fn drag_off_to_remove(ui: &egui::Ui, spec: &mut GraphSpec, targets: &[egui::Rect], id: u64) {
+    let Some(drag) = egui::DragAndDrop::payload::<ColumnDrag>(ui.ctx()) else { return };
+    let Some(role) = drag.shelf_in(id) else { return };
+    let Some(pos) = ui.ctx().pointer_latest_pos() else { return };
+    if targets.iter().any(|r| r.contains(pos)) {
+        return;
+    }
+    if ui.input(|i| i.pointer.any_released()) {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        shelves::remove_from_shelf(spec, role, &drag.name);
+        return;
+    }
+    let (label, _) = shelves::shelf(role);
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(("graph_drag_off", id))));
+    let text = format!("Let go to remove {} from {label}", drag.name);
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
+    let at = pos + egui::vec2(14.0, 10.0);
+    let back = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
+    painter.rect(
+        back,
+        4.0,
+        ui.visuals().panel_fill,
+        egui::Stroke::new(1.5_f32, theme::ERROR),
+        egui::StrokeKind::Outside,
+    );
+    painter.galley(at, galley, ui.visuals().strong_text_color());
+    ui.ctx().request_repaint();
 }
 
 /// `true` when `a` and `b` differ at most in moved labels, annotations and
@@ -295,16 +422,43 @@ pub(super) fn show(
     id: u64,
     reset: bool,
 ) {
+    view.targets.clear();
     if !view.hide_shelves {
-        shelves::shelves(ui, spec, table, id);
+        let in_use = shelves::MORE.iter().any(|r| !spec.encoding.get(*r).is_empty());
+        let mut more = view.more_encodings.unwrap_or(spec.encoding.is_empty() || in_use);
+        let before = more;
+        let shelves = shelves::shelves(ui, spec, table, id, &mut more, &mut view.hide_shelves);
+        if more != before {
+            view.more_encodings = Some(more);
+        }
+        view.targets.push(shelves);
+        ui.add_space(4.0);
+        ui.separator();
     }
     let drawn_frame = view.drawn.as_ref().and_then(|d| d.frame.as_ref().ok());
     let levels: Vec<String> =
         drawn_frame.and_then(|f| f.panels.first()).map(|p| p.x.levels().to_vec()).unwrap_or_default();
-    layers::layer_bar(ui, spec, drawn_frame.map(|f| &f.legend), &levels);
-    controls::view_bar(ui, spec, &mut view.lasso, &mut view.hide_shelves, &mut view.key_editor, id);
+    layers::layer_bar(ui, spec, drawn_frame.map(|f| &f.legend), &levels, &mut view.key_editor);
+    controls::view_bar(
+        ui,
+        spec,
+        &mut view.lasso,
+        &mut view.hide_shelves,
+        &mut view.filter_open,
+        view.filter_beside,
+        id,
+    );
     form_settings::settings_bar(ui, spec, table);
-    controls::filter_panel(ui, spec, table, rows, &mut view.filter_panel, &mut view.filter_beside, id);
+    controls::filter_panel(
+        ui,
+        spec,
+        table,
+        rows,
+        &mut view.filter_panel,
+        &mut view.filter_beside,
+        view.filter_open,
+        id,
+    );
     controls::switcher_bar(ui, spec, table, id);
     // Columns renamed away or deleted are dropped from the plan.
     for role in Role::ALL {
@@ -321,13 +475,9 @@ pub(super) fn show(
     let encoding = spec.encoding.clone();
     spec.switchers.retain(|w| !w.choices.is_empty() && w.current(&encoding).is_some());
     if spec.encoding.is_empty() {
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Drag a column from the Variables list onto the Horizontal axis or Vertical axis shelf (or use +).",
-            )
-            .weak(),
-        );
+        // A new graph: a blank plot area to drop the first column on.
+        blank::blank_plot(ui, spec, view, table, id);
+        drag_off_to_remove(ui, spec, &view.targets, id);
         return;
     }
     view.id = id;
@@ -368,7 +518,12 @@ pub(super) fn show(
             drop(text);
             axes_to_spec(&view.canvas, spec);
             if let Some((role, drag)) = view.dropped.take() {
-                drop_zones::apply_drop(&mut spec.encoding, role, &drag);
+                // A column moved off a shelf takes its column picker along.
+                let in_place = spec.encoding.get(role).first() == Some(&drag.name.as_str());
+                if let Some(from) = drag.shelf_in(id).filter(|&f| f != role && !in_place) {
+                    shelves::remove_from_shelf(spec, from, &drag.name);
+                }
+                drop_zones::apply_drop(&mut spec.encoding, role, &drag, id);
             }
             if let Some(style) = view.style_edit.take() {
                 spec.options.style = style;
@@ -386,6 +541,7 @@ pub(super) fn show(
             }
         }
     }
+    drag_off_to_remove(ui, spec, &view.targets, id);
     if let Some((ok, message)) = &view.status {
         let color = if *ok { ui.visuals().weak_text_color() } else { theme::ERROR };
         ui.colored_label(color, message.as_str());
@@ -403,6 +559,8 @@ const LEGEND_WIDTH: f32 = 190.0;
 const ROW_HEADER_WIDTH: f32 = 90.0;
 /// Pixels each panel needs beyond its plot area for its own tick labels.
 const PANEL_GAP: f32 = 6.0;
+/// What egui_plot adds to a vertical axis's minimum width for its title.
+const LEFT_TITLE_LINE: f32 = 12.0;
 
 #[allow(clippy::too_many_arguments)]
 fn canvas(
@@ -469,6 +627,15 @@ fn canvas(
     let axes = view.canvas.axes.clone();
     let (n_rows, n_cols) = (frame.n_rows.max(1), frame.n_cols.max(1));
     let default_height = if n_rows == 1 { 340.0 } else { (230.0 * n_rows as f32).min(920.0) };
+    // A clustered heat map with row labels opens tall enough for one line
+    // of text per row (plus the column tree and names), so the labels
+    // never sit on each other.
+    let default_height = match frame.panels.first().map(|p| &p.extra) {
+        Some(stat_viz::frame::PanelExtra::ClusterMap(g)) if !g.labels.is_empty() => {
+            default_height.max(CLUSTER_ROW_HEIGHT * g.labels.len() as f32 + 190.0)
+        }
+        _ => default_height,
+    };
     let size = view.canvas.size.full(ui, default_height);
     super::plot_title(ui, &axes, &heading, size.x);
     // Headers that only repeat an axis title are left out.
@@ -505,9 +672,42 @@ fn canvas(
     let header_h = if has_col_headers || has_titles { 18.0 } else { 0.0 };
     let legend_w = if spec.legend == LegendPlacement::Right && axes.show_key { LEGEND_WIDTH + PANEL_GAP } else { 0.0 };
     let usable_w = size.x - legend_w - if has_row_headers { ROW_HEADER_WIDTH } else { 0.0 };
-    let panel_w = (usable_w / n_cols as f32 - PANEL_GAP).max(120.0);
-    let panel_h = (size.y / n_rows as f32 - header_h).max(110.0);
+    // Each grid column's width and row's height (equal unless the form sets
+    // shares, like the narrow margins of margin histograms).
+    let (row_shares, col_shares) = frame.grid_shares();
+    let panel_ws: Vec<f32> = col_shares
+        .iter()
+        .map(|c| (usable_w * *c as f32 - PANEL_GAP).max(if n_cols > 1 && *c < 0.3 { 60.0 } else { 120.0 }))
+        .collect();
+    let panel_hs: Vec<f32> = row_shares
+        .iter()
+        .map(|r| (size.y * *r as f32 - header_h).max(if n_rows > 1 && *r < 0.3 { 60.0 } else { 110.0 }))
+        .collect();
+    let panel_w = panel_ws.iter().copied().fold(0.0_f32, f32::max);
+    let panel_h = panel_hs.iter().copied().fold(0.0_f32, f32::max);
     view.panels.resize_with(frame.panels.len(), PlotState::default);
+    // Stacked panels share one left margin per grid column (see
+    // `GraphView::left_axes`). Widths only grow while they are measured, so
+    // after anything that could narrow the tick labels (new data or settings,
+    // new vertical ranges, a new size) they are measured afresh, though not
+    // in the middle of a drag, which would make the panels jitter.
+    let measure_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (drawn.key, drawn.axes_hash).hash(&mut h);
+        for (k, (lo, hi)) in &view.y_views {
+            (k, lo.to_bits(), hi.to_bits()).hash(&mut h);
+        }
+        (panel_w.to_bits(), panel_h.to_bits(), frame.panels.len(), ui.ctx().pixels_per_point().to_bits()).hash(&mut h);
+        h.finish()
+    };
+    if measure_key != view.left_axes_key && !ui.input(|i| i.pointer.any_down()) {
+        view.left_axes.clear();
+        view.left_axes_key = measure_key;
+        ui.ctx().request_repaint();
+    }
+    let left_targets = view.left_axes.clone();
+    let mut left_measured: BTreeMap<usize, f32> = BTreeMap::new();
 
     let placement = spec.legend;
     let show_key = axes.show_key && placement != LegendPlacement::Hidden;
@@ -526,10 +726,10 @@ fn canvas(
                         .vertical(|ui| {
                             if header_h > 0.0 {
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(panel_w, header_h),
+                                    egui::vec2(panel_ws[panel.grid_col.min(panel_ws.len() - 1)], header_h),
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
-                                        ui.set_width(panel_w);
+                                        ui.set_width(panel_ws[panel.grid_col.min(panel_ws.len() - 1)]);
                                         ui.add(egui::Label::new(RichText::new(header).strong().small()).truncate());
                                     },
                                 );
@@ -570,7 +770,11 @@ fn canvas(
                                 info: &info,
                                 id,
                                 reset,
-                                size: egui::vec2(panel_w, panel_h),
+                                size: egui::vec2(
+                                    panel_ws[panel.grid_col.min(panel_ws.len() - 1)],
+                                    panel_hs[panel.grid_row.min(panel_hs.len() - 1)],
+                                ),
+                                left_axis: left_targets.get(&panel.grid_col).copied(),
                                 bottom: r + 1 == n_rows
                                     || !frame
                                         .panels
@@ -582,7 +786,8 @@ fn canvas(
                                     .iter()
                                     .any(|q| q.grid_row == panel.grid_row && q.grid_col > panel.grid_col),
                             };
-                            panel_plot(
+                            let origin = ui.cursor().min.x;
+                            let rect = panel_plot(
                                 ui,
                                 ctx,
                                 i,
@@ -590,7 +795,10 @@ fn canvas(
                                 drawn.layers.get(i).map_or(&[][..], Vec::as_slice),
                                 &mut view.panels[i],
                                 rows,
-                            )
+                            );
+                            let w = left_measured.entry(panel.grid_col).or_insert(0.0);
+                            *w = w.max(rect.left() - origin);
+                            rect
                         })
                         .inner;
                     grid_rect = Some(grid_rect.map_or(rect, |g| g.union(rect)));
@@ -598,7 +806,7 @@ fn canvas(
                 if has_row_headers {
                     let text = row_headers.get(r).cloned().unwrap_or_default();
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ROW_HEADER_WIDTH, panel_h + header_h),
+                        egui::vec2(ROW_HEADER_WIDTH, panel_hs[r.min(panel_hs.len() - 1)] + header_h),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.add(egui::Label::new(RichText::new(text).strong().small()).wrap());
@@ -607,10 +815,18 @@ fn canvas(
                 }
             });
         }
+        for (col, w) in &left_measured {
+            let target = view.left_axes.entry(*col).or_insert(0.0);
+            if *w > *target + 0.5 {
+                *target = *w;
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(rect) = grid_rect {
             // Columns dragged over the panels can be dropped on them.
             // The rulers along the outer axes count as the panels' edges.
             let zones = egui::Rect::from_min_max(rect.min, rect.max + egui::vec2(0.0, AXIS_RULER_DEPTH));
+            view.targets.push(zones);
             view.dropped = drop_zones::drop_zones(ui, zones, id).or(view.dropped.take());
             // The grip spans the panels; a key on the right keeps its own width.
             let before = view.canvas.size.width;
@@ -691,6 +907,9 @@ struct PanelCtx<'a> {
     left: bool,
     /// Rightmost panel of its row (draws the right axis's title).
     right_end: bool,
+    /// Width the vertical axis takes, shared by the panels of a grid
+    /// column (`None`: its own width, while widths are measured).
+    left_axis: Option<f32>,
 }
 
 /// Grid marks at `ticks`, each strong enough to carry a label.
@@ -701,6 +920,20 @@ fn marks(ticks: Vec<f64>) -> Vec<GridMark> {
 /// Ticks of an axis that the shared spacer cannot place: level positions on a
 /// categorical axis, nice data values on a transformed one, or each side of
 /// an axis break (`brk`, drawn units) on its own.
+/// Height of one labelled row of a clustered heat map, in points (a line of
+/// small text and a little air).
+const CLUSTER_ROW_HEIGHT: f32 = 15.0;
+
+/// The data value at drawn position `u` of `axis` (broken by `brk`), as
+/// the pointer readout shows it: a category's name on a categorical axis.
+pub(super) fn readout(axis: &AxisSpec, brk: Option<&stat_viz::BrokenAxis>, u: f64) -> String {
+    if axis.is_categorical() {
+        return tick_label(axis, u.round());
+    }
+    let v = brk.map_or_else(|| axis.scale.inverse(u), |b| b.value_at(u));
+    app_model::format::format_number(v, 6)
+}
+
 fn special_ticks(
     axis: &AxisSpec,
     brk: Option<&stat_viz::BrokenAxis>,
@@ -843,6 +1076,15 @@ fn panel_plot(
             plot_axes::pad_tick_label(text, &settings, true)
         });
     }
+    // The pointer readout gives data values: through the piece of a broken
+    // axis, or back from a log (or other) scale, never the drawn position.
+    if timed.hover_coordinates && timed.x.time.is_none() && timed.y.time.is_none() {
+        let (xa, ya, xb, yb) = (panel.x.clone(), panel.y.clone(), x_break.clone(), y_break.clone());
+        plot = plot.label_formatter(move |name: &str, p: &egui_plot::PlotPoint| {
+            let head = if name.is_empty() { String::new() } else { format!("{name}\n") };
+            format!("{head}x = {}\ny = {}", readout(&xa, xb.as_ref(), p.x), readout(&ya, yb.as_ref(), p.y))
+        });
+    }
     // Whole-panel forms draw their own axes (or none).
     plot = match ctx.spec.form {
         GraphForm::Treemap(_) => plot.show_axes([false, false]),
@@ -874,9 +1116,14 @@ fn panel_plot(
         ctx.lasso_path.as_ref().filter(|(i, _)| *i == index).map(|(_, path)| path.clone());
     // Statistics labels where the user put them (or where one is being dragged).
     let view_box = ([x_range.0, x_range.1], [y_range.0, y_range.1]);
-    let mut placed = place_labels(layers, &ctx.spec.label_positions, index, view_box);
+    // The layers are copied only when a label of this panel moved.
+    let mut placed: std::borrow::Cow<'_, [Layer]> = if ctx.spec.label_positions.iter().any(|p| p.panel == index) {
+        std::borrow::Cow::Owned(place_labels(layers, &ctx.spec.label_positions, index, view_box))
+    } else {
+        std::borrow::Cow::Borrowed(layers)
+    };
     if let Some(drag) = ctx.label_drag.as_ref().filter(|d| d.panel == index) {
-        for mark in placed.iter_mut().flat_map(|l| l.marks.iter_mut()) {
+        for mark in placed.to_mut().iter_mut().flat_map(|l| l.marks.iter_mut()) {
             if let Mark::Text { at, movable: Some(id), .. } = mark {
                 if *id == drag.id {
                     *at = drag.at;
@@ -893,14 +1140,24 @@ fn panel_plot(
         (Some(r), Some(r_range)) => r.panel_layers(index, y_range, r_range),
         _ => Vec::new(),
     };
+    // The shared left margin: egui_plot adds a line for the title to the
+    // minimum width it is given.
+    if let Some(w) = ctx.left_axis {
+        let title_line = if y_label.is_empty() { 0.0 } else { LEFT_TITLE_LINE };
+        plot = plot.y_axis_min_width((w - title_line).max(0.0));
+    }
+    let has_titles = (!x_label.is_empty(), !y_label.is_empty());
+    let origin = ui.cursor().min;
     let response =
         plot.width(ctx.size.x).height(ctx.size.y).x_axis_label(x_label).y_axis_label(y_label).show(ui, |plot| {
             apply_bounds(plot, Some(shown));
-            for layer in &placed {
-                draw_layer_with(plot, layer, pal.dark, markup);
+            // Large point clouds are cached pictures: an edit draws them again.
+            let revision = ctx.table.revision();
+            for layer in placed.iter() {
+                draw_layer_keyed(plot, layer, pal.dark, markup, revision);
             }
             for layer in &right_layers {
-                draw_layer_with(plot, layer, pal.dark, markup);
+                draw_layer_keyed(plot, layer, pal.dark, markup, revision);
             }
             draw_layer_with(plot, &note_layer, pal.dark, true);
             draw_rubber_band(plot, start);
@@ -914,7 +1171,13 @@ fn panel_plot(
     let chrome = if whole { chrome.without_vertical_axis() } else { chrome };
     let chrome = if right.is_some() { chrome.with_right_axis() } else { chrome };
     chrome.finish(ui, &response.transform, &grid_axes, categorical_x, y_spacer.as_ref());
+    state.round = whole;
     axis_controls(ui, &response, state, egui::Id::new(("graph_panel_axes", ctx.id, index)), ctx.info);
+    // The axis titles can be dragged: to another drop zone to move the
+    // column there, or off the graph to remove it (registered after the
+    // rulers, so the titles win where they meet).
+    let whole_rect = egui::Rect::from_min_size(origin, ctx.size);
+    title_drag_sources(ui, ctx.spec, panel, *response.transform.frame(), whole_rect, has_titles, ctx.id, index);
     plot_axes::paint_tick_marks(ui, &response.transform, &marks_axes, categorical_x);
     plot_axes::paint_broken_tick_marks(
         ui,
@@ -924,10 +1187,10 @@ fn panel_plot(
         y_break.as_ref().map(|b| (&panel.y, b)),
     );
     plot_axes::paint_break_marks(ui, &response.transform, &timed, x_break.as_ref(), y_break.as_ref(), right.is_some());
-    if let (Some(r), Some(r_range)) = (right, y2_range) {
+    if let (Some(_), Some(r_range)) = (right, y2_range) {
         let to_left = stat_viz::RightAxis::to_left(y_range, r_range);
         paint_right_ticks(ui, &response.transform, &ctx.axes.y2, &right_ticks, &to_left, &tick_font, &pal);
-        let ruler = RightRuler { panel: index, range: r_range, home: r.range };
+        let ruler = RightRuler { panel: index, range: r_range };
         right_ruler(ui, &response, ruler, ctx.right_drag, ctx.y2_view, ctx.canvas_axes, ctx.id);
     }
     // Axis drags move this column's range in every panel showing it; only
@@ -959,7 +1222,7 @@ fn panel_plot(
         });
         *ctx.marker_target = Some(markers::MarkerTarget { panel: index, row });
     }
-    response.response.context_menu(|ui| {
+    response.response.styled_context_menu(|ui| {
         ctx.notes.menu(ui, ctx.spec, index, &place);
         let target =
             ctx.marker_target.filter(|t| t.panel == index).unwrap_or(markers::MarkerTarget { panel: index, row: None });
@@ -997,14 +1260,22 @@ fn panel_plot(
         state.brush_start = None;
         return response.response.rect;
     }
-    // Rows drawn on either vertical axis, in the left axis's coordinates.
-    let mut positions = ctx.spec.row_positions(panel);
-    if let (Some(r), Some(r_range)) = (right, y2_range) {
-        positions.extend(r.row_positions(ctx.spec, index, y_range, r_range));
+    // Rows drawn on either vertical axis, in the left axis's coordinates,
+    // and every layer: worked out only when the pointer is over the plot, a
+    // lasso is drawn or a gesture ends, not every frame.
+    let positions = || {
+        let mut positions = ctx.spec.row_positions(panel);
+        if let (Some(r), Some(r_range)) = (right, y2_range) {
+            positions.extend(r.row_positions(ctx.spec, index, y_range, r_range));
+        }
+        positions
+    };
+    let all_layers = || -> Vec<Layer> { layers.iter().cloned().chain(right_layers.iter().cloned()).collect() };
+    if response.response.hover_pos().is_some() {
+        point_tooltip(ui, &response, &positions(), ctx.table, [xn, yn], rows);
     }
-    let all_layers: Vec<Layer> = layers.iter().cloned().chain(right_layers).collect();
-    point_tooltip(ui, &response, &positions, ctx.table, [xn, yn], rows);
     if ctx.lasso {
+        let (positions, all_layers) = (positions(), all_layers());
         lasso_gesture(
             ui,
             &response,
@@ -1019,15 +1290,15 @@ fn panel_plot(
     }
     match plot_gesture(ui, &response, state) {
         Some((Gesture::Region(region), mode)) => {
-            let inside = rows_in_box(&positions, [region.x_min, region.y_min], [region.x_max, region.y_max]);
+            let inside = rows_in_box(&positions(), [region.x_min, region.y_min], [region.x_max, region.y_max]);
             rows.select(inside, mode);
         }
         Some((Gesture::Click(pos), mode)) => {
             click_select(
                 pos,
                 &response.transform,
-                &positions,
-                &all_layers,
+                &positions(),
+                &all_layers(),
                 ctx.spec.form.selects_by_region(),
                 mode,
                 rows,
@@ -1097,8 +1368,6 @@ struct RightRuler {
     panel: usize,
     /// The range shown now.
     range: (f64, f64),
-    /// The default range (what a reset returns to).
-    home: (f64, f64),
 }
 
 /// The right axis as a draggable ruler, like the left one: near either end
@@ -1119,7 +1388,7 @@ fn right_ruler(
         egui::Rect::from_min_max(frame.right_top(), egui::pos2(frame.right() + super::Y_AXIS_STRIP, frame.bottom()));
     let resp = ui.interact(strip, egui::Id::new(("graph_right_axis", id, ruler.panel)), egui::Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Right axis ruler"));
-    resp.context_menu(|ui| plot_axes::right_axis_menu(ui, axes));
+    resp.styled_context_menu(|ui| plot_axes::right_axis_menu(ui, axes));
     let length = f64::from(frame.height());
     let along = |p: egui::Pos2| f64::from(frame.bottom() - p.y);
     if resp.drag_started() {
@@ -1147,7 +1416,6 @@ fn right_ruler(
     if resp.double_clicked() {
         *y2_view = None;
     }
-    let _ = ruler.home;
     let hovered = resp.hover_pos().map(|p| handle_at(along(p), length));
     let shown = active.map(|d| d.handle).or(hovered);
     if let Some(handle) = shown {
@@ -1157,7 +1425,9 @@ fn right_ruler(
             _ => egui::CursorIcon::ResizeVertical,
         });
     }
-    super::paint_axis_handles(ui, strip, app_model::plot_view::Axis::Y, shown, true);
+    if shown.is_some() {
+        super::paint_axis_handles(ui, strip, app_model::plot_view::Axis::Y, shown, true);
+    }
 }
 
 /// How far (screen points) from a marker's centre a right-click still picks it.
@@ -1376,6 +1646,7 @@ mod tests {
     fn drawn_with(spec: GraphSpec) -> Drawn {
         Drawn {
             key: (0, 0, 0),
+            axes_hash: debug_hash(&spec.axes),
             spec,
             frame: Err(String::new()),
             layers: Vec::new(),

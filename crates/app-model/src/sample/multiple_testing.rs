@@ -1,6 +1,7 @@
 //! Samples for many two-group tests, for adjusting p-values and for the
 //! area under a curve.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table};
 use crate::project::SavedReport;
 use crate::{AreaRequest, ManyTestsRequest, PValueRequest};
@@ -109,8 +110,8 @@ pub fn plasma_concentration() -> DataTable {
     for (f, c, k) in [("A", 12.0_f64, 1.2_f64), ("B", 10.0, 0.7)] {
         for &t in &times {
             for _ in 0..3 {
-                let mean: f64 = c * ((-0.2 * t).exp() - (-k * t).exp());
-                let y = (mean * (0.12 * rng.normal()).exp() * 100.0).round() / 100.0;
+                let mean: f64 = c * ((-0.2 * t).p_exp() - (-k * t).p_exp());
+                let y = (mean * (0.12 * rng.normal()).p_exp() * 100.0).round() / 100.0;
                 animal.push(format!("{f}{:02}", animal.len() % 27 + 1));
                 form.push(f.to_owned());
                 time.push(t);

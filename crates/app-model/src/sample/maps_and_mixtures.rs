@@ -1,15 +1,10 @@
 //! Samples for Gaussian mixture clustering and dimension reduction.
 
-use super::{Sample, col, table};
+use super::{Sample, col, round_to, table};
 use crate::project::SavedReport;
 use crate::{EmbeddingMethod, EmbeddingRequest, GaussianMixtureRequest};
 use stat_core::rng::Rng;
 use stat_data::{Column, DataTable, MeasurementLevel};
-
-fn round_to(x: f64, decimals: i32) -> f64 {
-    let f = 10f64.powi(decimals);
-    (x * f).round() / f
-}
 
 /// Population name, size, CD4 and CD8 means, the lower Cholesky factor of
 /// their covariance (`l11`, `l21`, `l22`), and the size mean.

@@ -136,16 +136,7 @@ pub fn adjust_p_values(p: &[f64], method: AdjustMethod) -> Result<Vec<f64>> {
         // (`f64::min` would turn NaN into 1.)
         AdjustMethod::Bonferroni => p.iter().map(|&v| if v.is_nan() { v } else { (m * v).min(1.0) }).collect(),
         AdjustMethod::Sidak => p.iter().map(|&v| -(m * (-v).ln_1p()).exp_m1()).collect(),
-        AdjustMethod::Holm => {
-            let idx = order(p);
-            let mut out = vec![f64::NAN; p.len()];
-            let mut running: f64 = 0.0;
-            for (rank0, &i) in idx.iter().enumerate() {
-                running = running.max(((m - rank0 as f64) * p[i]).min(1.0));
-                out[i] = running;
-            }
-            out
-        }
+        AdjustMethod::Holm => stat_core::multiplicity::holm(p),
         AdjustMethod::Hochberg => step_up(p, |j| m - j as f64 + 1.0),
         AdjustMethod::BenjaminiHochberg => step_up(p, |j| m / j as f64),
         AdjustMethod::BenjaminiYekutieli => {
@@ -251,15 +242,30 @@ pub fn stouffer_combined(p: &[f64], weights: Option<&[f64]>) -> Result<CombinedT
     let mut den = 0.0;
     for &i in &idx {
         let w = weight(i);
-        // Φ⁻¹(1 − p) = −Φ⁻¹(p), which keeps precision for small p.
-        num += w * -normal.quantile(p[i])?;
+        if w == 0.0 {
+            continue;
+        }
+        // Φ⁻¹(1 − p) = −Φ⁻¹(p), which keeps precision for small p; p = 0
+        // gives z = +∞ and p = 1 gives −∞ (both together: no result).
+        let z = match p[i] {
+            0.0 => f64::INFINITY,
+            1.0 => f64::NEG_INFINITY,
+            q => -normal.quantile(q)?,
+        };
+        num += w * z;
         den += w * w;
     }
     if den == 0.0 {
         return Err(invalid("every weight is zero"));
     }
     let z = num / den.sqrt();
-    let p_value = if z.is_nan() { f64::NAN } else { normal.sf(z)? };
+    let p_value = if z.is_nan() {
+        f64::NAN
+    } else if z.is_infinite() {
+        if z > 0.0 { 0.0 } else { 1.0 }
+    } else {
+        normal.sf(z)?
+    };
     Ok(CombinedTest { statistic: z, df: f64::NAN, p_value, k: idx.len() })
 }
 
@@ -378,5 +384,18 @@ mod tests {
         let w = stouffer_combined(&p, Some(&[10.0, 20.0, 30.0, 40.0])).unwrap();
         close(w.statistic, 2.297_794_018_498_272_4, 1e-10);
         close(w.p_value, 0.010_786_757_687_321_402, 1e-9);
+    }
+
+    /// p-values of exactly 0 or 1 are allowed (they were refused by Φ⁻¹):
+    /// 0 makes the combined p 0, 1 makes it 1 against finite others, both
+    /// together give no result, and a zero weight leaves its p-value out.
+    #[test]
+    fn stouffer_takes_zero_and_one() {
+        assert_eq!(stouffer_combined(&[0.0, 0.3, 0.5], None).unwrap().p_value, 0.0);
+        assert_eq!(stouffer_combined(&[1.0, 0.3, 0.5], None).unwrap().p_value, 1.0);
+        assert!(stouffer_combined(&[0.0, 1.0], None).unwrap().p_value.is_nan());
+        let skip = stouffer_combined(&[1.0, 0.01, 0.2], Some(&[0.0, 1.0, 1.0])).unwrap();
+        let without = stouffer_combined(&[0.01, 0.2], None).unwrap();
+        close(skip.p_value, without.p_value, 1e-14);
     }
 }

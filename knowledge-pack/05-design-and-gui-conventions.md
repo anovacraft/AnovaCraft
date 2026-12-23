@@ -37,7 +37,7 @@ You must operate strictly under clean-room engineering principles:
 - **Iconography:** Use only open-source icon sets (e.g., Lucide or Feather icons, rendered as SVG) under their original licenses. Do not copy, trace, or approximate any proprietary product's icons, logos, or brand assets.
 - **Visual identity:** Define the project's own color palette and theme tokens (light and dark). Color must never be the sole carrier of meaning; pair it with a shape, icon, or text label.
   - Plot colors come only from `app_gui::theme::PlotPalette` (light/dark tokens; faint colors premultiplied in gamma space, as CSS composites them); stat-viz's fixed colors map to dark counterparts via `stat_viz::palette::for_dark`. Do not reintroduce per-plot color constants.
-  - Plots are drawn through `plot_axes::PlotChrome` (canvas, grid behind the data, axis spines). Default grid: horizontal major rules only, no minor grid, no vertical rules (both available per axis in Plot settings). Points are solid and borderless, with a soft halo in dark mode.
+  - Plots are drawn through `plot_axes::PlotChrome` (a softly tinted canvas with rounded corners, `theme::PLOT_RADIUS`; grid behind the data; axis lines only for axes offset from the data and beside a second vertical axis, the canvas edge standing in for them otherwise; saved figures keep a white background with a frame). Default grid: horizontal major rules only, no minor grid, no vertical rules (both available per axis in Plot settings). Points are solid and borderless, with a soft halo in dark mode.
   - Default axis ranges use `stat_viz::auto_range`: 6% padding per side, never below zero when all data are non-negative (except that scatter points at or just above zero get padding below, so the frame does not cut them in half), a single value framed from zero; categorical axes extend half a category beyond the first and last; nice tick steps 1, 2, 2.5, 5 × 10ⁿ.
 - **Scrolling lists:** any list taller than its box shows a ▾ (▴) cue where entries are cut off. Drop-down lists are built with `dialog_kit::ComboExt::show_list`, which adds the cues, never with bare `ComboBox::show_ui`.
 - **Typography:** bundled open-licensed fonts (`crates/app-gui/assets/fonts`, licences alongside): Inter for text, JetBrains Mono for numbers (tick labels and numeric table cells, so digits align), DejaVu Sans as a glyph fallback, and the generated `AnovaCraftMarks` font (`build_marks.py`) that positions combining marks such as the bar in X̄, which egui does not place itself.
@@ -64,6 +64,7 @@ Implement a three-pane desktop workspace:
   - **Quality** (control charts with run rules, measurement systems analysis)
   - **Reliability** (survival curves with censoring, life-distribution fits)
   - **Visualize** (graph canvas: drag columns onto shelves, combine layers, linked small multiples; graphs saved as JSON pipeline files reopen on any dataset with the same column names)
+  - Menus are written once against `menu_ui::MenuUi` (drawn by egui, or read into a tree of items): on every system they are drawn in a row under the title bar, the analysis menus folded under Analyze (`MenuUi::grouped`), as on the iPad; macOS draws the window's title in a transparent title bar and Windows draws its own title bar with the window buttons (`app::window_frame`), Linux keeps the system's; the macOS setting that moves them to the system menu bar (`app::menu_bar`, `system_menu`, via `muda`) keeps each analysis menu separate, and the window's content then runs under the transparent title bar. Add menu items with `menu_ui::Item`, give an item whose text changes a fixed `.id(…)`, and keep egui-only widgets (number fields) inside `MenuUi::egui_only`.
 
 #### 3. Core Behavioral Mechanics
 
@@ -100,61 +101,133 @@ view.
 
 (Picture: A linear model report with its ⋯ Options menu open)
 
+### The report's heading
+
+Each report reads like a document page: a row with the kind of analysis in
+small blue capitals (LINEAR MODEL) at its left and the report's commands at
+its right, over the title in large type (the model formula, or the columns
+analysed), which has the pane's whole width to itself. Click the title, or the chevron before it, to fold the
+report down to its heading. A folded report is one line: the kind of
+analysis in semibold, then its title in grey (*Principal Components
+(correlations)* Sepal length, Sepal width, …), so reports of the same
+columns stay told apart. Charts and capability studies are split the same
+way ("Xbar Chart" over "Diameter"). **⋯ Options**, **Export…** and × sit at
+the right end of the row above the title (and of a folded report's line); a report on a dashboard tile or in a window of its
+own has no × there (the tile's × or the window's close button does that
+job, and **Remove report** stays in ⋯ Options). Reports are parted by a
+thin line.
+
 ### Sections
 
-Click a section's heading to collapse or expand it. Numeric table cells use a
+Click a section's heading (or its chevron) to collapse or expand it. Open
+sections are parted by a little space. Tables have a heading row in grey
+semibold over a firmer rule, and a thin rule under each row instead of
+stripes. Numeric table cells use a
 monospaced font, so digits line up.
 
-**Collapse all** and **Expand all**, above the reports, close every report
-down to its title or open every report and all its sections. **Export
+The results scroll up and down only: reports keep to the width of their
+window or pane. Section titles too long for one line wrap onto the next,
+rows of controls (a plot's settings, the graph canvas's shelves and
+choices) wrap where they run out of room, and a Response Explorer with
+more factors than fit across lays its panels out in rows. The few
+contents that cannot shrink, such as a table with many columns or a
+diagram laid out to fit its text, scroll sideways inside their own
+section, with a scroll bar under them, while the rest of the report stays
+put. Where they are cut off, the edge fades with a ▸ (◂ at the left once
+scrolled), so the hidden columns are not mistaken for none. A table's rules
+run under all of its columns.
+
+**Collapse all** and **Expand all**, buttons on a bar above the reports
+(set off from them by a thin rule), close every report down to its title
+or open every report and all its sections. **Export
 all…**, beside them, saves all of the table's reports (or the ones you
 pick) as a document; see
 Saving plots and results. The × beside a
-report's ⋯ Options button removes that report; for 30 seconds the status bar
-offers **Undo remove**, which puts it back where it was. When rows are
+report's ⋯ Options button removes that report; for 30 seconds a small
+floating note just above the status bar offers **Undo remove**, which puts
+it back where it was. When rows are
 excluded, a faint "N of M rows excluded" note sits beside the buttons;
 click it to select the excluded rows.
 
 With two to four reports, a **Go to** line lists their titles (newest
 first); click one to open that report and scroll to it. With more, a **Go to
 ▾** list beside the buttons holds the titles instead, so the line never wraps.
+Titles too long for their room are shortened so that reports of one kind
+stay told apart: where two titles share their start, the shortened title
+keeps its kind and the words where it differs ("Linear Model: …Time +
+Pressure"); otherwise it is cut at its end. Numbers are never cut in two.
+The sidebar shortens table and report names the same way, and the full
+name shows when you point at it.
 
-P-values below 0.05 in report tables are marked with a ★ in strong text, so
-they stand out without relying on colour. Turn this off in File ▸ Settings…
-(Mark p-values below 0.05 with ★). Settings can also separate thousands
-with commas (184,150,146) and line up the decimal points in each column.
+P-values below 0.05 in report tables are shown in strong text with
+conventional significance stars after them, the same stars the Effect
+Pareto uses: \*\*\* p < 0.001, \*\* p < 0.01, \* p < 0.05. They stand
+out without relying on colour, the values stay lined up whether or not they
+carry stars, and a small key under the table (\*\*\* p < 0.001, \*\* p <
+0.01, \* p < 0.05) says so. In a table that also has adjusted p-values (a
+multiple-comparison or false-discovery-rate adjustment) the stars mark the
+adjusted p-value instead, and the key reads Adjusted p: \*\*\* < 0.001,
+\*\* < 0.01, \* < 0.05: a raw p-value below 0.05 that the adjustment does
+not reject is left unmarked. A table that sets several adjustments side by
+side (Adjust p-values) marks none, since each column answers a different
+question. The stars follow the p-value as the table shows it (0.04996 shows
+as 0.0500 and is not starred, while the Effect Pareto, which reads the
+unrounded value, stars it), and they are a screen aid: exported reports
+give the p-values without them. Turn this off in File ▸ Settings… (Mark
+p-values below 0.05 with stars). Decimal points line up in each column
+(on by default), and Settings can also separate thousands with commas
+(184,150,146).
 Copied tables carry the plain numbers. While the getting-started tips are on,
-the line beside the buttons is a reminder of how to work the plots; the **?**
-beside each plot shows the same reminder.
+the line beside the buttons is a reminder of how to work the plots; the round
+**?** button beside each plot (**Plot tips**) shows the same reminder when you
+point at it, and keeps it open when you click it.
 
 ### The options menu
 
 Each report has a **⋯ Options** menu, also opened by right-clicking the
-report's heading or any section heading. It:
+report's heading or any section heading. From top to bottom:
 
-- **Edit analysis…** (at the top of the menu, and when right-clicking the
-  report's heading) reopens the report's dialog with its settings filled in;
-  **Update** changes the report in place (see
-  Using analysis dialogs);
-- **Open in new window** (just below it, also on the report heading's
-  right-click menu) shows the report in a window of its own; in that window
-  the item reads **Back to main window** (see
-  Views in windows of their own);
-
-- adds or removes optional sections in place (diagnostics, extra tests,
-  plots). The chapters on each analysis list its options;
-- saves columns the report offers back into the table, such as predicted
-  values, residuals, component scores or cluster numbers;
-- **Filter rows…** narrows this report alone to chosen rows, and **Column
-  picker** steps it through other columns (see
-  Filtering a report and switching its column);
-- **Copy as script** copies the script call that recreates this report (see
-  Scripting and recording);
+- **Show in report**: the report's on/off options, each a switch with its
+  label at the left and the switch at the right edge of the menu. A switch
+  that is on is filled in blue with its knob at the right end, so the
+  knob's place shows the state as well as the colour; click anywhere on the
+  row to flip it. Under the pointer the row turns blue and its switch
+  white, the knob of a switch that is on taking the blue. The options add or remove sections in place
+  (diagnostics, extra tests, plots) without running the analysis again;
+  choices with several settings (pairwise comparisons, chart type, run
+  rules) open a submenu, marked ›. Options that fit only some models appear
+  only for them: the one-way options (tests of equal variances, pairwise
+  comparisons, a linear trend, comparisons with a control or with the best)
+  are listed only when the model has a single categorical factor. The
+  chapters on each analysis list its options.
+- **Save to the table ›** lists the columns the report can add to the
+  table, such as predicted values, residuals, component scores or cluster
+  numbers.
+- **Edit analysis…** reopens the report's dialog with its settings filled
+  in; **Update** changes the report in place (see
+  Using analysis dialogs).
+  **Open in window** shows the report in a window of its own (in that
+  window the item reads **Back to main window**; see
+  Views in windows of their own),
+  **Add to dashboard ›** puts a copy on a dashboard, and **Duplicate on
+  another table…** makes the same report on another open table.
+- **Filter rows…** narrows this report alone to chosen rows, and the
+  **Column picker** switch steps it through other columns (see
+  Filtering a report and switching its column).
+- **Export report…** saves the report as a document, **Copy as script**
+  copies the script call that recreates it (see
+  Scripting and recording), and **Bootstrap a
+  table ›** re-runs it on resampled rows.
 - **Collapse all sections** and **Expand all sections** close or open every
-  section of this report at once;
-- **Reset all plot views** re-fits every plot in the report;
-- **Remove report** closes it.
+  section of this report at once, and **Reset all plot views** re-fits
+  every plot in it.
+- **Remove report**, in red at the foot of the menu (its row turns red
+  under the pointer), closes the report; the status bar offers **Undo
+  remove** for 30 seconds.
 
+Right-clicking the report's heading gives the same options, followed by
+Edit analysis…, Open in window, Add to dashboard and Export report….
+Right-clicking a section heading puts that section's own items first.
 Right-clicking the heading of a plot section also offers to save the plot
 (see Saving plots and results).
 
@@ -171,7 +244,7 @@ the interval, or to remove the condition. A row must pass every condition.
 
 **Filter panel** on the same line opens the conditions as a form under it:
 each condition in a box with its column's name, a list of its levels with
-**all** and **none** (a categorical column) or a **from** and a **to**
+**Select all** and **Clear** (a categorical column) or a **from** and a **to**
 slider (a continuous one), and **×** to remove it; **+ Add condition** sits
 at the bottom. **Step through** on a condition shows one slice at a time:
 a categorical column one level at a time, a continuous column a window of
@@ -240,7 +313,8 @@ previous result dimmed beneath until the new one arrives. Analyses with many
 repeated steps (random forests, boosted trees, Bayesian sampling, bootstrap
 intervals, the model search) count them: **Updating… 120 of 500**.
 
-**Cancel** in the title bar stops the computation. The report keeps its
+**Cancel** in the title bar stops the computation, including predictive
+model fits and their tuning. The report keeps its
 previous result and says **Computation cancelled**; **Compute again** starts
 it once more. A further edit to the data also starts it again. When rows were
 added, removed or reordered, the previous result no longer lines up with the
@@ -256,7 +330,9 @@ updating, so exported files always hold current results.
 ### Model reports
 
 Every model report includes an **Effect Pareto**, a bar chart of −log₁₀ p for
-each effect, so the strongest effects stand out. Models keep the hierarchy
+each effect, so the strongest effects stand out. It sits on a tinted card,
+with dashed lines at p = 0.05 and p = 0.01 and each effect's p-value and
+significance stars beside its bar. Models keep the hierarchy
 principle: an interaction or a power implies its lower-order effects. Model
 dialogs enforce it, stepwise selection respects it, and a report notes when
 a model breaks it.
@@ -271,6 +347,14 @@ data and are computed for new rows.
 
 All plots in reports and on the graph canvas behave the same way.
 
+On screen, each plot is drawn on a softly tinted canvas with rounded corners,
+a shade off the page in both the light and dark appearance, with faint
+horizontal rules at the major ticks of the vertical axis. The canvas edge
+stands in for the axis lines, so a line is drawn only for an axis moved away
+from the data (see Spine below) and on the left of a plot with a
+second vertical axis. Saved and copied figures keep a white (or transparent)
+background with a frame round the data area, as journals expect.
+
 ### Moving and rescaling
 
 Plots never move when you scroll or pinch, so scrolling a long report is
@@ -281,6 +365,11 @@ safe. Instead, each axis is a ruler you drag:
 - Drag the **middle** of an axis to shift the whole axis.
 - **Reset view** (or double-click the plot) re-fits the plot to its data.
 
+Faint grips mark the two ends of an axis while the pointer is over it. Round
+charts (pies and ternary plots) have no axis rulers and show none. Where an
+axis has a break, the value read out under the pointer is the real data
+value on either side of the break.
+
 On a plot at equal scale (see Resizing below), dragging the end of one axis
 still moves only that limit; the other axis widens or narrows about its
 centre to keep one unit the same length on both. On the graph canvas,
@@ -288,7 +377,9 @@ dragging one axis fixes that axis's range only; the other keeps fitting the
 data.
 
 Dragging inside the plot area selects rows (see below). A short reminder of
-these gestures sits above the reports, and each plot's **?** shows it too.
+these gestures sits above the reports, and each plot's round **?** button
+(**Plot tips**) shows it too: point at it, or click it to keep the tips open
+until you click elsewhere.
 
 After selecting points, right-click the plot and choose **Zoom to selected
 points** to frame them; Reset view goes back.
@@ -376,7 +467,8 @@ The **Spine** group of each axis has:
 
 - **Offset from data** — moves the axis line, its marks and labels away from
   the data area by up to 40 points, a style common in scientific figures.
-  The draggable axis ruler moves with the line.
+  The line is drawn whenever an axis is offset (an axis at the canvas edge
+  has none). The draggable axis ruler moves with the line.
 - **Extend to nearest ticks** — widens an automatic range to the major ticks
   just outside it, so the axis starts and ends on a labelled value (off by
   default, when ranges keep their usual 6% padding). Typed or dragged ranges
@@ -548,6 +640,12 @@ as a small markup, so it can carry subscripts, Greek letters and fractions.
 The same markup is set in saved SVG, PDF, EPS and PNG figures, and in the
 vertical title of the y axis.
 
+A report plot shows no title of its own unless you type one: the section
+heading above it already names it. Short units in parentheses, such as
+`Yield (%)` or `Load (kg/m²)`, stay in the axis title; a longer
+parenthetical becomes a smaller second line. A long vertical axis title
+breaks onto two lines.
+
 | Type | To get |
 |---|---|
 | `x_1`, `x_{ij}` | a subscript: one character, or a group in braces |
@@ -592,7 +690,13 @@ about 760 points wide (wider with larger text), so a wide window does not
 flatten them into a strip; drag a plot's right edge to widen it. Plots whose shape depends on
 equal units on both axes open at equal scale: observed against predicted or
 fitted values, probability plots against the line y = x, and score plots.
-Turn equal scaling off in Plot settings. Control
+These open a little taller (360 points) and only as wide as the data's shape
+needs, so the plot area takes the shape of the data at that scale: an
+observed-against-predicted plot opens square, both axes showing the same
+range and the line y = x running corner to corner, rather than stretched
+across the pane with the points in a narrow band. Widen one with its right
+edge and the other axis's range grows to keep the scale; double-click the
+edge to go back. Turn equal scaling off in Plot settings. Control
 charts, Pareto charts, bar charts and box plots use the full width.
 
 Drawings laid out to fit their text (correlation heat maps, decision trees,

@@ -126,12 +126,54 @@ pub(crate) fn check_finite(x: &[f64], context: &'static str) -> Result<()> {
     if x.iter().all(|v| v.is_finite()) { Ok(()) } else { Err(StatError::NonFiniteInput { context }) }
 }
 
-/// Sample mean and variance (divisor `n − 1`), two-pass.
+/// Sample mean and variance (divisor `n − 1`), two-pass. The variance is 0
+/// when the data are constant up to rounding (see [`no_variation`]).
 pub(crate) fn mean_var(x: &[f64]) -> (f64, f64) {
+    mean_var_at_scale(x, max_abs(x))
+}
+
+/// [`mean_var`] with the size of the values the data were computed from
+/// (paired differences are rounded at the size of the pairs, not of the
+/// differences).
+pub(crate) fn mean_var_at_scale(x: &[f64], scale: f64) -> (f64, f64) {
     let n = x.len() as f64;
     let m = stat_core::summation::sum(x) / n;
     let ss = stat_core::summation::sum_iter(x.iter().map(|v| (v - m) * (v - m)));
-    (m, if x.len() > 1 { ss / (n - 1.0) } else { f64::NAN })
+    let var = if x.len() > 1 { ss / (n - 1.0) } else { f64::NAN };
+    (m, if no_variation(var, scale.max(m.abs())) { 0.0 } else { var })
+}
+
+/// Largest absolute value (0 for none).
+pub(crate) fn max_abs(x: &[f64]) -> f64 {
+    x.iter().fold(0.0_f64, |a, v| a.max(v.abs()))
+}
+
+/// Whether a variance (or mean square) `var` is only rounding noise for data
+/// whose values are about `scale` in size: a standard deviation at most
+/// 16·ε·`scale`. The mean of a constant column is often 1 ulp off the
+/// constant, leaving a variance near 10⁻³⁴ instead of 0, and paired
+/// differences such as 1.1 − 1.0 and 2.1 − 2.0 differ in their last bits; an
+/// exact-zero check then lets t reach 10¹⁶ (R's t test refuses such data as
+/// "essentially constant" by the same kind of rule). NaN is not zero.
+pub(crate) fn no_variation(var: f64, scale: f64) -> bool {
+    var <= 0.0 || var.sqrt() <= 16.0 * f64::EPSILON * scale
+}
+
+/// Pooled within-group mean square of `groups` (sum of squares about each
+/// group's mean over `df`), or 0 when it is rounding noise.
+pub(crate) fn within_mean_square<G: AsRef<[f64]>>(groups: &[G], df: f64) -> f64 {
+    let ss: f64 = groups
+        .iter()
+        .map(|g| {
+            let g = g.as_ref();
+            let n = g.len() as f64;
+            let m = stat_core::summation::sum(g) / n;
+            g.iter().map(|v| (v - m).powi(2)).sum::<f64>()
+        })
+        .sum();
+    let mse = ss / df;
+    let scale = groups.iter().map(|g| max_abs(g.as_ref())).fold(0.0, f64::max);
+    if no_variation(mse, scale) { 0.0 } else { mse }
 }
 
 /// Mid-ranks of `x` (1-based) and the tie sum `Σ(t³ − t)`.

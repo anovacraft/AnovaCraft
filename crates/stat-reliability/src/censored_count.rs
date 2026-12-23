@@ -354,6 +354,15 @@ pub fn fit_censored_counts(obs: &[CountObservation], family: CountFamily, level:
     if obs.iter().all(|o| o.lower == 0.0 && o.upper == f64::INFINITY) {
         return Err(invalid("every count is unrestricted, so nothing can be estimated"));
     }
+    // Where every count may be zero the likelihood keeps rising as the mean
+    // falls to zero, and where every count is only bounded below it keeps
+    // rising as the mean grows: neither has a maximum.
+    if obs.iter().all(|o| o.lower == 0.0) {
+        return Err(invalid("the estimated mean is zero (every count may be zero)"));
+    }
+    if obs.iter().all(|o| o.upper == f64::INFINITY) {
+        return Err(invalid("every count is only bounded below, so the likelihood has no maximum"));
+    }
     let n: f64 = obs.iter().map(|o| o.weight).sum();
     // Starting values from representative counts.
     let rep = |o: &CountObservation| {
@@ -541,5 +550,13 @@ mod tests {
         assert!(fit_censored_counts(&bad, CountFamily::Poisson, 0.95).is_err());
         let none = [CountObservation::at_least(0, 1.0)];
         assert!(fit_censored_counts(&none, CountFamily::Poisson, 0.95).is_err());
+        // Every count below a limit: the likelihood rises as the mean falls to
+        // zero; every count only bounded below: it rises without end.
+        for family in CountFamily::ALL {
+            let below: Vec<CountObservation> = (0..12).map(|_| CountObservation::below(10, 1.0)).collect();
+            assert!(fit_censored_counts(&below, family, 0.95).is_err(), "{family:?}");
+            let above: Vec<CountObservation> = (0..12).map(|i| CountObservation::at_least(3 + i, 1.0)).collect();
+            assert!(fit_censored_counts(&above, family, 0.95).is_err(), "{family:?}");
+        }
     }
 }

@@ -399,6 +399,73 @@ fn pages_filters_frequencies_and_weights() {
     assert_eq!(spec.options.filter.columns(), ["x2"]);
 }
 
+/// Summary points and bars' error bars sit above the data points by
+/// default; value labels are written beside each summary point (and above
+/// each bar) with the numbers of its group.
+#[test]
+fn summaries_sit_on_top_and_carry_value_labels() {
+    use stat_viz::summary::{ValueLabel, ValueLabels};
+    let g: Vec<String> = ["a", "a", "a", "b", "b", "b", "b"].iter().map(|s| (*s).to_owned()).collect();
+    let y = vec![1.0, 2.0, 6.0, 10.0, 11.0, 12.0, 15.0];
+    let table = DataTable::new("t", vec![Column::numeric("y", y), Column::text("g", g)]).unwrap();
+    let state = RowStateManager::new(7);
+    let labels = ValueLabels::of(&[ValueLabel::Mean, ValueLabel::StdDev, ValueLabel::Count]);
+    let mut spec = GraphSpec {
+        encoding: EncodingPlan { x: vec!["g".into()], y: vec!["y".into()], ..Default::default() },
+        points: Some(PointsElement::default()),
+        summary: Some(SummaryElement {
+            error_bars: ErrorBars::StdErr,
+            value_labels: labels,
+            ..SummaryElement::default()
+        }),
+        bars: Some(BarElement {
+            error_bars: ErrorBars::StdErr,
+            value_labels: ValueLabels::of(&[ValueLabel::StdErr]),
+            ..BarElement::default()
+        }),
+        ..GraphSpec::default()
+    };
+    let kinds = spec.layer_kinds();
+    let at = |k| kinds.iter().position(|x| *x == k).unwrap();
+    assert!(at(stat_viz::ElementKind::Points) < at(stat_viz::ElementKind::Summary), "{kinds:?}");
+    assert!(at(stat_viz::ElementKind::Bars) < at(stat_viz::ElementKind::Points));
+    let frame = spec.frame(&table, &state).unwrap();
+    let layers = &spec.layers(&frame, &state)[0];
+    // Bars, points, summary, then the bars' error bars and numbers in front.
+    assert_eq!(layers.len(), 4);
+    let is_error_bar = |m: &Mark| matches!(m, Mark::Line { name, .. } if name.ends_with("error bar"));
+    assert!(!layers[0].marks.iter().any(is_error_bar), "the bars' own layer keeps only the bars");
+    assert_eq!(layers[3].marks.iter().filter(|m| is_error_bar(m)).count(), 6, "two bars, stem and two caps");
+    let texts = |layer: &stat_viz::Layer| -> Vec<String> {
+        layer.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(text.clone()) } else { None }).collect()
+    };
+    // Group a: mean 3, SD √7; group b: mean 12, SD √(14/3).
+    assert_eq!(texts(&layers[2]), ["  Mean 3\n  SD 2.646\n  n = 3", "  Mean 12\n  SD 2.16\n  n = 4"]);
+    assert_eq!(texts(&layers[3]), ["SE 1.528", "SE 1.08"]);
+    // The labels can be dragged: each has its own place.
+    let ids: Vec<String> = layers[2]
+        .marks
+        .iter()
+        .filter_map(|m| if let Mark::Text { movable, .. } = m { movable.clone() } else { None })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    // An order the user chose still holds.
+    assert!(spec.move_layer(stat_viz::ElementKind::Summary, false));
+    let kinds = spec.layer_kinds();
+    assert!(kinds.iter().position(|k| *k == stat_viz::ElementKind::Summary) < kinds.iter().position(|k| *k == stat_viz::ElementKind::Points));
+    // Stacked bars write no summary numbers (and say so).
+    spec.bars = Some(BarElement {
+        layout: BarLayout::Stacked,
+        value_labels: ValueLabels::of(&[ValueLabel::StdErr]),
+        ..BarElement::default()
+    });
+    spec.encoding.color = Some("g".into());
+    let frame = spec.frame(&table, &state).unwrap();
+    let layers = spec.layers(&frame, &state);
+    assert!(layers[0].iter().all(|l| l.all_finite()));
+}
+
 #[test]
 fn distribution_density_summary_and_formula_layers() {
     let n = 90;
@@ -560,7 +627,7 @@ fn bars_lines_and_heat_maps() {
     let l = &lines.layers(&f, &state)[0][0];
     assert!(matches!(&l.marks[0], Mark::Line { points, .. } if points.len() == 6));
     lines.encoding.x = vec!["g".into()];
-    lines.line = Some(LineElement { connect: LineConnect::Summary, stat: SummaryStat::Max });
+    lines.line = Some(LineElement { connect: LineConnect::Summary, stat: SummaryStat::Max, ..LineElement::default() });
     let f = lines.frame(&table, &state).unwrap();
     let l = &lines.layers(&f, &state)[0][0];
     let Some(Mark::Line { points, .. }) = l.marks.iter().find(|m| matches!(m, Mark::Line { .. })) else { panic!() };

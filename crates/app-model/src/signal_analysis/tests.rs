@@ -111,6 +111,31 @@ fn uneven_rows_are_resampled_and_groups_split() {
     assert_eq!(plain.time_label, "Time");
 }
 
+/// Channels interleaved row by row without an x column keep the given
+/// rate: each channel's samples are one sample apart, not two rows
+/// (fix-plan D31, 271).
+#[test]
+fn interleaved_channels_keep_the_sampling_rate() {
+    let fs = 1000.0;
+    let (mut value, mut channel) = (Vec::new(), Vec::new());
+    for i in 0..512 {
+        for (name, f) in [("A", 50.0), ("B", 120.0)] {
+            value.push((2.0 * PI * f * f64::from(i) / fs).sin());
+            channel.push(name.to_owned());
+        }
+    }
+    let t = DataTable::new("t", vec![Column::numeric("Value", value), Column::text("Channel", channel)]).unwrap();
+    let input = SignalInput { column: 0, x: None, group: Some(1), sampling_rate: Some(fs) };
+    let sig = Signals::extract(&t, &RowStateManager::new(t.n_rows()), &input, 4).unwrap();
+    assert!((sig.sampling_rate - fs).abs() < 1e-9, "{}", sig.sampling_rate);
+    assert!(sig.traces.iter().all(|tr| !tr.resampled && tr.values.len() == 512));
+    let a = run(&t, &SignalProcessingRequest { input, method: SignalMethod::Spectrum(SpectrumSettings::default()) });
+    let sections = a.sections();
+    let top = table_of(&sections, SectionKind::DominantFrequencies);
+    let f = cell(top, 0, "Frequency");
+    assert!((f - 50.0).abs() < 2.0 || (f - 120.0).abs() < 2.0, "{f}");
+}
+
 #[test]
 fn lowpass_filter_removes_the_high_tone() {
     let t = bench();
@@ -160,6 +185,63 @@ fn cross_correlation_finds_the_delay() {
     let a = run(&t, &timed(5, SignalMethod::Correlation(CorrelationSettings { operation: op })));
     let conv = &a.saveable_columns()[0].values;
     assert_eq!(conv.iter().filter(|v| v.is_finite()).count(), 400);
+}
+
+/// Unevenly spaced x with one value far from the rest would need billions
+/// of resampled points; it is refused with the largest gap named instead of
+/// running out of memory.
+#[test]
+fn far_off_x_is_refused_before_resampling() {
+    let n = 400;
+    // 1 ms steps, every 7th a little longer (uneven), and one x a year away.
+    let mut x: Vec<f64> = (0..n).map(|i| f64::from(i) * 0.001 + if i % 7 == 0 { 0.0002 } else { 0.0 }).collect();
+    x[n as usize - 1] = 3.15e7;
+    let t = DataTable::new(
+        "far",
+        vec![Column::numeric("x", x), Column::numeric("y", (0..n).map(|i| f64::from(i).sin()).collect())],
+    )
+    .unwrap();
+    let input = SignalInput { column: 1, x: Some(0), group: None, sampling_rate: None };
+    let e = Signals::extract(&t, &RowStateManager::new(t.n_rows()), &input, 4).unwrap_err().to_string();
+    assert!(e.contains("largest gap"), "{e}");
+}
+
+/// A second signal that starts later, or is sampled at another spacing, is
+/// put on the first one's grid by time before correlating, so the lag is the
+/// true delay rather than a difference of row positions.
+#[test]
+fn cross_correlation_aligns_signals_by_time() {
+    let n = 400;
+    let mut rng = stat_core::rng::Rng::new(11);
+    // Smoothed noise, so a single lag stands out (a pure tone repeats).
+    let raw: Vec<f64> = (0..n + 10).map(|_| rng.normal()).collect();
+    let noise: Vec<f64> = (0..n + 7).map(|i| raw[i..i + 4].iter().sum::<f64>()).collect();
+    let reference: Vec<f64> = noise[7..].to_vec();
+    let delayed: Vec<f64> = noise[..n].to_vec();
+    let time: Vec<f64> = (0..n).map(|i| i as f64 / 100.0).collect();
+    let table = |second: Vec<f64>| {
+        DataTable::new(
+            "lags",
+            vec![
+                Column::numeric("Time", time.clone()),
+                Column::numeric("Delayed", delayed.clone()),
+                Column::numeric("Reference", second),
+            ],
+        )
+        .unwrap()
+    };
+    let lag_of = |t: &DataTable| {
+        let op = CorrelationOperation::Cross { other: 2, scaling: CorrelationScaling::Coefficient, max_lag: Some(20) };
+        let a = run(t, &timed(1, SignalMethod::Correlation(CorrelationSettings { operation: op })));
+        cell(table_of(&a.sections(), SectionKind::CorrelationPeaks), 0, "Lag of maximum (samples)")
+    };
+    assert_eq!(lag_of(&table(reference.clone())), 7.0);
+    // The reference signal's first 9 cells empty (a sensor started late).
+    let late: Vec<f64> = reference.iter().enumerate().map(|(i, &v)| if i < 9 { f64::NAN } else { v }).collect();
+    assert_eq!(lag_of(&table(late)), 7.0);
+    // The reference signal recorded only on every second row.
+    let sparse: Vec<f64> = reference.iter().enumerate().map(|(i, &v)| if i % 2 == 1 { f64::NAN } else { v }).collect();
+    assert_eq!(lag_of(&table(sparse)), 7.0);
 }
 
 #[test]
@@ -275,4 +357,32 @@ fn formula_transforms_work_within_groups() {
     assert!(formula_transform("wavelet_denoise:db4", mix, &groups).unwrap().iter().all(|v| v.is_finite()));
     assert!(formula_transform("lowpass:0.7", mix, &groups).is_err());
     assert!(formula_transform("nonsense", mix, &groups).is_err());
+}
+
+/// A signal shorter than the segment length is one segment of its own
+/// length, with the overlap a share of that (fix-plan D32, 272); a constant
+/// signal lists no dominant frequency (633).
+#[test]
+fn short_and_constant_signals_with_segments() {
+    let fs = 100.0;
+    let wave: Vec<f64> = (0..100).map(|i| (2.0 * PI * 10.0 * f64::from(i) / fs).sin()).collect();
+    let t = DataTable::new(
+        "t",
+        vec![
+            Column::numeric("Time", (0..100).map(|i| f64::from(i) / fs).collect()),
+            Column::numeric("Wave", wave),
+            Column::numeric("Flat", vec![3.0; 100]),
+        ],
+    )
+    .unwrap();
+    let settings = SpectrumSettings { welch: true, spectrogram: true, ..SpectrumSettings::default() };
+    assert_eq!(settings.segment_length, 256);
+    let a = run(&t, &timed(1, SignalMethod::Spectrum(settings.clone())));
+    let s = a.sections();
+    let note = s.iter().find(|x| x.title == "Welch Segments").unwrap();
+    let SectionContent::Note(n) = &note.content else { panic!() };
+    assert!(n.contains("of 100 samples overlapping by 50"), "{n}");
+    let flat = run(&t, &timed(2, SignalMethod::Spectrum(SpectrumSettings::default())));
+    let sections = flat.sections();
+    assert!(table_of(&sections, SectionKind::DominantFrequencies).rows.is_empty());
 }

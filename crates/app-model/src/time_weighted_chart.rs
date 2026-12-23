@@ -73,7 +73,6 @@ pub struct TimeWeightedAnalysis {
     chart: Chart,
     n_missing: usize,
     n_excluded: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -113,7 +112,6 @@ impl TimeWeightedAnalysis {
             chart,
             n_missing: table.n_rows() - present.len(),
             n_excluded: present.len() - n_used,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -121,12 +119,6 @@ impl TimeWeightedAnalysis {
     #[must_use]
     pub fn request(&self) -> &TimeWeightedRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion has changed since the chart was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.
@@ -419,7 +411,6 @@ mod tests {
         no_outlier.set_excluded([10], true);
         let a = TimeWeightedAnalysis::run(&t, &no_outlier, &request).unwrap();
         assert_eq!(a.signal_rows(), vec![30, 31]);
-        assert!(a.is_stale(&rows));
         // With the 99.0 outlier included and the target estimated, the chart still runs.
         let est = TimeWeightedAnalysis::run(&t, &rows, &TimeWeightedRequest { target: None, ..request }).unwrap();
         let SectionContent::Table(summary) = &est.sections()[0].content else { panic!() };

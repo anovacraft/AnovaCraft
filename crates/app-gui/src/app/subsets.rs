@@ -17,12 +17,12 @@ pub(super) struct SubsetPrompt {
 
 /// The Row subsets submenu: save the selection, switch the active subset,
 /// select, rename or delete it.
-pub(super) fn subset_menu_items(ui: &mut egui::Ui, doc: &mut Document, prompt: &mut Option<SubsetPrompt>) {
+pub(super) fn subset_menu_items(ui: &mut MenuUi<'_>, doc: &mut Document, prompt: &mut Option<SubsetPrompt>) {
     {
         let rows = &mut doc.rows;
         let any_selected = rows.counts().selected > 0;
         if ui
-            .add_enabled(any_selected, egui::Button::new("Save selection as subset…"))
+            .add_enabled(any_selected, Item::new("Save selection as subset…"))
             .on_hover_text("Name the selected rows so you can switch to them later")
             .clicked()
         {
@@ -54,7 +54,7 @@ pub(super) fn subset_menu_items(ui: &mut egui::Ui, doc: &mut Document, prompt: &
             ui.close_menu();
         }
         if ui
-            .add_enabled(any_selected, egui::Button::new("Replace with the selection"))
+            .add_enabled(any_selected, Item::new("Replace with the selection"))
             .on_hover_text("The subset keeps its name and holds the selected rows instead")
             .clicked()
         {
@@ -85,18 +85,18 @@ impl StatsApp {
             None if rows.subset_names().is_empty() => "Subset: all rows".to_owned(),
             None => format!("Subset: all rows ({} saved)", rows.subset_names().len()),
         };
-        let outside = rows.counts().outside_subset;
+        let outside = super::row_tallies(doc).0.outside_subset;
         ui.horizontal(|ui| {
-            ui.menu_button(label, |ui| subset_menu_items(ui, doc, &mut self.subset_prompt)).response.on_hover_text(
-                if outside > 0 {
+            crate::menus::submenu(ui, label, |ui| subset_menu_items(&mut MenuUi::egui(ui), doc, &mut self.subset_prompt))
+                .response
+                .on_hover_text(if outside > 0 {
                     format!(
                         "{} outside the active subset are left out of analyses and plots",
                         count(outside, "row", "rows")
                     )
                 } else {
                     "Save selected rows as a named subset, or switch between saved subsets".to_owned()
-                },
-            );
+                });
         });
     }
 
@@ -105,7 +105,7 @@ impl StatsApp {
         let Some(prompt) = &mut self.subset_prompt else { return };
         let title = if prompt.rename.is_some() { "Rename subset" } else { "Save selection as subset" };
         let mut done = None;
-        egui::Window::new(title).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(false).show_prompt(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
                 let edit = ui.add(egui::TextEdit::singleline(&mut prompt.name).desired_width(kit_em(ui) * 14.0));

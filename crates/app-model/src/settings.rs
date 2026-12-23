@@ -4,6 +4,7 @@
 //! | System | File |
 //! |---|---|
 //! | macOS | `~/Library/Application Support/Statistical Engine/settings.json` |
+//! | iPadOS | the same path inside the app's sandbox (`$HOME` is its container) |
 //! | Windows | `%APPDATA%\Statistical Engine\settings.json` |
 //! | Linux and others | `$XDG_CONFIG_HOME/statistical-engine/settings.json` (default `~/.config/…`) |
 //!
@@ -16,7 +17,9 @@
 //!   "recent_details": [{ "path": "/path/to/project.acraft", "when": 1792240320,
 //!                        "tables": ["Runs", …], "notes": "first line" } |
 //!                      { "path": "/path/to/data.csv", "when": …, "rows": 2400, "columns": 9 }, …],
-//!   "scripts_folder": "/path/to/scripts" }
+//!   "scripts_folder": "/path/to/scripts",
+//!   "agents": { "server": false, "port": 47821, "token": "…", "folders": ["/path"],
+//!               "scripts": false, "confirm_files": true } }
 //! ```
 //!
 //! Unknown or missing values fall back to the defaults, so a damaged or older
@@ -249,14 +252,16 @@ pub struct AppSettings {
     pub recent_files: Vec<PathBuf>,
     /// What the start page shows for recent files, for those it knows about.
     pub recent_details: Vec<(PathBuf, RecentDetails)>,
-    /// Mark p-values below 0.05 in report tables (with a ★ and strong text).
+    /// Mark p-values below 0.05 in report tables (with stars, `*` to `***`,
+    /// and strong text).
     pub mark_significant: bool,
     /// The first-use tips have been dismissed (this also hides the plot
     /// hint line above the reports).
     pub tips_dismissed: bool,
     /// Report tables separate thousands with commas (184,150,146).
     pub group_thousands: bool,
-    /// Report tables line up the decimal points of each numeric column.
+    /// Report tables line up the decimal points of each numeric column (on
+    /// by default).
     pub align_decimals: bool,
     /// Text files and workbooks whose table starts in the top-left cell
     /// open without the Open Data dialog.
@@ -264,12 +269,101 @@ pub struct AppSettings {
     /// The status bar shows how long the last frame took to draw (for
     /// tracing slowdowns to a report or plot).
     pub show_frame_time: bool,
+    /// macOS: the menus go in the system menu bar at the top of the screen
+    /// rather than in a bar inside the window (the default).
+    pub system_menu_bar: bool,
     /// Folder whose `.rhai` scripts the sidebar's script library lists.
     pub scripts_folder: Option<PathBuf>,
     /// The format the report export dialog chose last.
     pub report_format: crate::report_export::ReportFormat,
     /// The paper size of PDF and Word report exports.
     pub paper: crate::report_export::PaperSize,
+    /// Width of the main window's left sidebar in points, as last dragged
+    /// (the default width when `None`).
+    pub sidebar_width: Option<u16>,
+    /// Height of the sidebar's project notes box in points, as last dragged
+    /// (the default height when `None`).
+    pub notes_height: Option<u16>,
+    /// The in-app server for AI agents (Settings ▸ AI agents).
+    pub agents: AgentSettings,
+}
+
+/// Default port of the in-app server for AI agents.
+pub const AGENT_PORT: u16 = 47821;
+
+/// Settings of the in-app server that lets AI agents (MCP clients such as
+/// Claude Desktop or Claude Code) work with the open tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// The server runs (off by default).
+    pub server: bool,
+    /// Its port on 127.0.0.1.
+    pub port: u16,
+    /// The bearer token clients must send (made when the server is first
+    /// turned on; empty until then).
+    pub token: String,
+    /// Folders agents may read files from and write files to.
+    pub folders: Vec<PathBuf>,
+    /// Agents may run Rhai code (`run_script`).
+    pub scripts: bool,
+    /// Ask before an agent reads or writes a file.
+    pub confirm_files: bool,
+    /// The person answered Not now when the Mac App Store helper asked for
+    /// scripts (`--allow-scripts`): it is not asked again.
+    pub helper_scripts_declined: bool,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self { server: false, port: AGENT_PORT, token: String::new(), folders: Vec::new(), scripts: false, confirm_files: true, helper_scripts_declined: false }
+    }
+}
+
+impl AgentSettings {
+    fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("server".to_owned(), JsonValue::Bool(self.server)),
+            ("port".to_owned(), JsonValue::Number(f64::from(self.port))),
+            ("token".to_owned(), JsonValue::String(self.token.clone())),
+            (
+                "folders".to_owned(),
+                JsonValue::Array(
+                    self.folders.iter().map(|p| JsonValue::String(p.to_string_lossy().into_owned())).collect(),
+                ),
+            ),
+            ("scripts".to_owned(), JsonValue::Bool(self.scripts)),
+            ("confirm_files".to_owned(), JsonValue::Bool(self.confirm_files)),
+            ("helper_scripts_declined".to_owned(), JsonValue::Bool(self.helper_scripts_declined)),
+        ])
+    }
+
+    fn from_json(v: &JsonValue) -> Self {
+        let mut s = Self::default();
+        if let Some(on) = v.get("server").and_then(JsonValue::as_bool) {
+            s.server = on;
+        }
+        if let Some(port) = v.get("port").and_then(JsonValue::as_usize).and_then(|p| u16::try_from(p).ok())
+            && port >= 1024 {
+                s.port = port;
+            }
+        if let Some(token) = v.get("token").and_then(JsonValue::as_str) {
+            s.token = token.to_owned();
+        }
+        if let Some(folders) = v.get("folders").and_then(JsonValue::as_array) {
+            s.folders =
+                folders.iter().filter_map(JsonValue::as_str).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+        }
+        if let Some(on) = v.get("scripts").and_then(JsonValue::as_bool) {
+            s.scripts = on;
+        }
+        if let Some(on) = v.get("confirm_files").and_then(JsonValue::as_bool) {
+            s.confirm_files = on;
+        }
+        if let Some(on) = v.get("helper_scripts_declined").and_then(JsonValue::as_bool) {
+            s.helper_scripts_declined = on;
+        }
+        s
+    }
 }
 
 impl Default for AppSettings {
@@ -283,12 +377,16 @@ impl Default for AppSettings {
             mark_significant: true,
             tips_dismissed: false,
             group_thousands: false,
-            align_decimals: false,
+            align_decimals: true,
             open_plain_directly: false,
             show_frame_time: false,
+            system_menu_bar: false,
             scripts_folder: None,
             report_format: ReportFormat::default(),
             paper: PaperSize::default(),
+            sidebar_width: None,
+            notes_height: None,
+            agents: AgentSettings::default(),
         }
     }
 }
@@ -337,6 +435,7 @@ impl AppSettings {
             ("align_decimals".to_owned(), JsonValue::Bool(self.align_decimals)),
             ("open_plain_directly".to_owned(), JsonValue::Bool(self.open_plain_directly)),
             ("show_frame_time".to_owned(), JsonValue::Bool(self.show_frame_time)),
+            ("system_menu_bar".to_owned(), JsonValue::Bool(self.system_menu_bar)),
             ("report_format".to_owned(), JsonValue::String(self.report_format.key().to_owned())),
             ("paper".to_owned(), JsonValue::String(self.paper.key().to_owned())),
             (
@@ -350,8 +449,17 @@ impl AppSettings {
             let details = self.recent_details.iter().map(|(p, d)| d.to_json(p)).collect();
             members.push(("recent_details".to_owned(), JsonValue::Array(details)));
         }
+        if let Some(width) = self.sidebar_width {
+            members.push(("sidebar_width".to_owned(), JsonValue::Number(f64::from(width))));
+        }
+        if let Some(height) = self.notes_height {
+            members.push(("notes_height".to_owned(), JsonValue::Number(f64::from(height))));
+        }
         if let Some(folder) = &self.scripts_folder {
             members.push(("scripts_folder".to_owned(), JsonValue::String(folder.to_string_lossy().into_owned())));
+        }
+        if self.agents != AgentSettings::default() {
+            members.push(("agents".to_owned(), self.agents.to_json()));
         }
         JsonValue::Object(members).to_pretty()
     }
@@ -361,21 +469,18 @@ impl AppSettings {
     pub fn from_json(text: &str) -> Self {
         let mut s = Self::default();
         if let Ok(v) = parse_json(text) {
-            if let Some(name) = v.get("color_scheme").and_then(JsonValue::as_str) {
-                if let Some(c) = ColorScheme::ALL.into_iter().find(|c| c.key() == name) {
+            if let Some(name) = v.get("color_scheme").and_then(JsonValue::as_str)
+                && let Some(c) = ColorScheme::ALL.into_iter().find(|c| c.key() == name) {
                     s.color_scheme = c;
                 }
-            }
-            if let Some(name) = v.get("text_size").and_then(JsonValue::as_str) {
-                if let Some(t) = TextSize::ALL.into_iter().find(|t| t.key() == name) {
+            if let Some(name) = v.get("text_size").and_then(JsonValue::as_str)
+                && let Some(t) = TextSize::ALL.into_iter().find(|t| t.key() == name) {
                     s.text_size = t;
                 }
-            }
-            if let Some(name) = v.get("tooltip_delay").and_then(JsonValue::as_str) {
-                if let Some(d) = TooltipDelay::ALL.into_iter().find(|d| d.key() == name) {
+            if let Some(name) = v.get("tooltip_delay").and_then(JsonValue::as_str)
+                && let Some(d) = TooltipDelay::ALL.into_iter().find(|d| d.key() == name) {
                     s.tooltip_delay = d;
                 }
-            }
             if let Some(on) = v.get("mark_significant").and_then(JsonValue::as_bool) {
                 s.mark_significant = on;
             }
@@ -393,6 +498,9 @@ impl AppSettings {
             }
             if let Some(on) = v.get("show_frame_time").and_then(JsonValue::as_bool) {
                 s.show_frame_time = on;
+            }
+            if let Some(on) = v.get("system_menu_bar").and_then(JsonValue::as_bool) {
+                s.system_menu_bar = on;
             }
             if let Some(f) = v.get("report_format").and_then(JsonValue::as_str).and_then(ReportFormat::from_key) {
                 s.report_format = f;
@@ -416,8 +524,17 @@ impl AppSettings {
                     .filter(|(p, _)| s.recent_files.contains(p))
                     .collect();
             }
+            if let Some(width) = v.get("sidebar_width").and_then(JsonValue::as_usize) {
+                s.sidebar_width = u16::try_from(width).ok();
+            }
+            if let Some(height) = v.get("notes_height").and_then(JsonValue::as_usize) {
+                s.notes_height = u16::try_from(height).ok();
+            }
             if let Some(folder) = v.get("scripts_folder").and_then(JsonValue::as_str).filter(|p| !p.is_empty()) {
                 s.scripts_folder = Some(PathBuf::from(folder));
+            }
+            if let Some(agents) = v.get("agents") {
+                s.agents = AgentSettings::from_json(agents);
             }
         }
         s
@@ -441,7 +558,8 @@ impl AppSettings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.to_json())
+        // It can hold the token AI agents connect with.
+        crate::safe_write::write_private_file(path, self.to_json())
     }
 }
 
@@ -456,7 +574,7 @@ pub fn settings_path() -> Option<PathBuf> {
 pub fn settings_path_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let nonempty = |k: &str| env(k).filter(|p| !p.as_os_str().is_empty());
     let dir = match os {
-        "macos" => nonempty("HOME")?.join("Library").join("Application Support").join("Statistical Engine"),
+        "macos" | "ios" => nonempty("HOME")?.join("Library").join("Application Support").join("Statistical Engine"),
         "windows" => nonempty("APPDATA")?.join("Statistical Engine"),
         _ => nonempty("XDG_CONFIG_HOME")
             .filter(|p| p.is_absolute())
@@ -488,6 +606,28 @@ mod tests {
     }
 
     #[test]
+    fn agent_settings_round_trip_and_default_to_off() {
+        let s = AppSettings::default();
+        assert!(!s.agents.server && !s.agents.scripts && s.agents.confirm_files);
+        assert!(!s.to_json().contains("agents"), "defaults are not written");
+        let agents = AgentSettings {
+            server: true,
+            port: 50000,
+            token: "abc".into(),
+            folders: vec![PathBuf::from("/data/agent")],
+            scripts: true,
+            confirm_files: false,
+            helper_scripts_declined: true,
+        };
+        let s = AppSettings { agents: agents.clone(), ..AppSettings::default() };
+        assert_eq!(AppSettings::from_json(&s.to_json()).agents, agents);
+        // Ports below 1024 are not used.
+        let low = AppSettings::from_json(r#"{"agents": {"server": true, "port": 80}}"#).agents;
+        assert!(low.server);
+        assert_eq!(low.port, AGENT_PORT);
+    }
+
+    #[test]
     fn tooltip_delay_round_trips_and_defaults_to_one_second() {
         for d in TooltipDelay::ALL {
             let s = AppSettings { tooltip_delay: d, ..AppSettings::default() };
@@ -502,16 +642,18 @@ mod tests {
     #[test]
     fn display_flags_round_trip_and_default() {
         let d = AppSettings::default();
-        assert!(d.mark_significant && !d.tips_dismissed && !d.group_thousands && !d.align_decimals);
+        assert!(d.mark_significant && !d.tips_dismissed && !d.group_thousands && d.align_decimals);
         assert!(!d.open_plain_directly, "the Open Data dialog shows by default");
         assert!(!d.show_frame_time);
+        assert!(!d.system_menu_bar, "the menus are drawn in the window by default");
         let s = AppSettings {
             open_plain_directly: true,
             show_frame_time: true,
+            system_menu_bar: true,
             mark_significant: false,
             tips_dismissed: true,
             group_thousands: true,
-            align_decimals: true,
+            align_decimals: false,
             report_format: crate::report_export::ReportFormat::Word,
             paper: crate::report_export::PaperSize::A4,
             ..AppSettings::default()
@@ -583,6 +725,22 @@ mod tests {
         assert!(
             AppSettings::from_json(r#"{"recent_files": [3, "", "/a.csv"]}"#).recent_files == [PathBuf::from("/a.csv")]
         );
+    }
+
+    #[test]
+    fn sidebar_width_round_trips() {
+        let s = AppSettings { sidebar_width: Some(132), ..AppSettings::default() };
+        assert_eq!(AppSettings::from_json(&s.to_json()), s);
+        assert_eq!(AppSettings::from_json("{}").sidebar_width, None);
+        assert_eq!(AppSettings::from_json(r#"{"sidebar_width": 99999}"#).sidebar_width, None);
+    }
+
+    #[test]
+    fn notes_height_round_trips() {
+        let s = AppSettings { notes_height: Some(310), ..AppSettings::default() };
+        assert_eq!(AppSettings::from_json(&s.to_json()), s);
+        assert_eq!(AppSettings::from_json("{}").notes_height, None);
+        assert_eq!(AppSettings::from_json(r#"{"notes_height": 99999}"#).notes_height, None);
     }
 
     #[test]

@@ -38,6 +38,7 @@ use stat_data::{
     ColumnKind, DataTable, MeasurementLevel, RowState, RowStateManager, SelectionMode, TemporalDisplay, TemporalFormat,
 };
 
+use crate::menus::ContextMenuExt as _;
 use crate::theme;
 
 pub mod rank;
@@ -110,12 +111,16 @@ pub struct GridState {
     anchor: Option<(usize, usize)>,
     /// Cell being edited, with its text.
     editing: Option<CellEditor>,
+    /// The cell editor was drawn this frame (its row is in view).
+    editor_drawn: bool,
     /// Column being renamed, with the new name.
     renaming: Option<(usize, String)>,
     /// Bring this row into view on the next frame.
     scroll_to: Option<usize>,
     /// Bring this column into view on the next frame.
-    scroll_to_column: Option<usize>,
+    /// A column to bring into view, and where (`None`: only as far as it
+    /// takes, for the keyboard's steps).
+    scroll_to_column: Option<(usize, Option<egui::Align>)>,
     /// Columns selected by clicking their headings (ascending).
     columns: Vec<usize>,
     /// The heading clicked last, where a Shift-click run of columns starts.
@@ -136,8 +141,9 @@ pub struct GridState {
     pub text_pane: bool,
     /// Columns with value labels show their stored values, not the labels.
     pub show_codes: bool,
-    /// Small charts of each column's values under the headings.
-    pub heading_charts: bool,
+    /// The small charts of each column's values under the headings are
+    /// turned off (they show by default).
+    pub heading_charts_off: bool,
     /// Each column's heading chart by name, with the data and exclusion
     /// revisions it was computed at.
     charts: std::collections::HashMap<String, (u64, u64, std::rc::Rc<HeadingSummary>)>,
@@ -152,6 +158,8 @@ struct PaneText {
     text: String,
     /// The cell's text when the pane took it (to tell edits apart).
     original: String,
+    /// The text was just stored: the pane takes the cell's text from it.
+    stored: bool,
 }
 
 /// The Find bar above the grid (⌘/Ctrl+F).
@@ -192,7 +200,21 @@ struct CellEditor {
 }
 
 impl GridState {
-    fn begin_edit(&mut self, table: &DataTable, row: usize, column: usize, replace_with: Option<String>) {
+    /// The entries typed in the grid's cell editor and the text pane but not
+    /// stored yet, to store before the table's rows or columns move or the
+    /// project is saved; both then end their edits. An entry its column
+    /// cannot take stays where it was typed; the second value says why.
+    pub fn take_typed(&mut self, table: &DataTable) -> (Vec<GridRequest>, Option<String>) {
+        let mut requests = Vec::new();
+        let mut stored = finish_edit(table, self, &mut requests);
+        if let Some(pane) = self.pane_text.take() {
+            stored &= commit_pane(table, self, pane, &mut requests);
+        }
+        let refused = (!stored).then(|| self.error.clone().unwrap_or_default());
+        (requests, refused)
+    }
+
+    pub(crate) fn begin_edit(&mut self, table: &DataTable, row: usize, column: usize, replace_with: Option<String>) {
         if let Some(c) = table.column(column).filter(|c| c.formula.is_some()) {
             self.cursor = Some((row, column));
             self.error = Some(format!(
@@ -254,7 +276,7 @@ impl GridState {
                 self.anchor = None;
                 self.columns.clear();
                 self.scroll_to = Some(r);
-                self.scroll_to_column = Some(c);
+                self.scroll_to_column = Some((c, Some(egui::Align::Center)));
             }
             None => find.status = Some("Not found".into()),
         }
@@ -289,6 +311,12 @@ impl GridState {
         self.click_cell(row, column, false);
     }
 
+    /// Scroll the grid to row `row` (tests).
+    #[cfg(test)]
+    pub fn scroll_to_row(&mut self, row: usize) {
+        self.scroll_to = Some(row);
+    }
+
     /// A cell is open for editing (tests).
     #[cfg(test)]
     pub fn is_editing(&self) -> bool {
@@ -309,7 +337,7 @@ impl GridState {
         self.editing = None;
         self.columns = vec![j];
         self.column_anchor = Some(j);
-        self.scroll_to_column = Some(j);
+        self.scroll_to_column = Some((j, Some(egui::Align::Center)));
     }
 
     /// Select the run of columns from the last heading clicked to `j`
@@ -371,6 +399,9 @@ impl GridState {
         let c = c.saturating_add_signed(d_col).min(table.n_cols() - 1);
         self.cursor = Some((r, c));
         self.scroll_to = Some(r);
+        if d_col != 0 {
+            self.scroll_to_column = Some((c, None));
+        }
     }
 
     /// Drop references to cells that no longer exist (after rows or columns
@@ -499,7 +530,8 @@ pub fn show(
     if state.text_pane {
         text_pane(ui, table, state, &mut requests);
     } else if let Some(pending) = state.pane_text.take() {
-        commit_pane(table, state, pending, &mut requests);
+        // An edit that cannot be stored keeps the pane open, to correct it there.
+        state.text_pane = !commit_pane(table, state, pending, &mut requests);
     }
     keyboard(ui, table, rows, state, &mut requests);
 
@@ -510,12 +542,12 @@ pub fn show(
     // A click on a cell or a column heading ends a selection of rows.
     let mut clear_rows = false;
     let mut ops: Vec<RowOp> = Vec::new();
-    let selected_rows = rows.selected_rows();
     let scroll_to = state.scroll_to.take();
     let scroll_to_column = state.scroll_to_column.take();
     let block = state.block().filter(|(r0, c0, r1, c1)| (r0, c0) != (r1, c1));
     let block_fill = ui.visuals().selection.bg_fill.gamma_multiply(0.35);
     let mut body_rect: Option<egui::Rect> = None;
+    state.editor_drawn = false;
 
     // First widths fitted to each column's heading and values.
     let scale = theme::text_scale(ui);
@@ -561,7 +593,7 @@ pub fn show(
             if let Some(r) = scroll_to {
                 builder = builder.scroll_to_row(r, None);
             }
-            let chart_height = if state.heading_charts { HEADING_CHART_HEIGHT * scale } else { 0.0 };
+            let chart_height = if state.heading_charts_off { 0.0 } else { HEADING_CHART_HEIGHT * scale };
             builder
                 .header(row_height + 4.0 + chart_height, |mut header| {
                     header.col(|ui| {
@@ -578,8 +610,13 @@ pub fn show(
                             if selected {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().selection.bg_fill);
                             }
-                            if scroll_to_column == Some(j) {
-                                ui.scroll_to_rect(ui.max_rect(), Some(egui::Align::Center));
+                            if let Some((_, align)) = scroll_to_column.filter(|(c, _)| *c == j) {
+                                ui.scroll_to_rect(ui.max_rect(), align);
+                            }
+                            // Columns scrolled out of view are left empty:
+                            // a table can have thousands.
+                            if !ui.is_rect_visible(ui.max_rect()) {
+                                return;
                             }
                             if chart_height > 0.0 {
                                 ui.vertical(|ui| {
@@ -631,7 +668,10 @@ pub fn show(
                         if let Some(pick) = row_number_pointer(&number, r, state, modifiers) {
                             row_pick = Some(pick);
                         }
-                        number.context_menu(|ui| row_menu(ui, r, rows, &selected_rows, &mut requests, &mut ops));
+                        number.styled_context_menu(|ui| {
+                            let selected_rows = rows.selected_rows();
+                            row_menu(ui, r, rows, &selected_rows, &mut requests, &mut ops);
+                        });
                         for (j, col) in table.columns().iter().enumerate() {
                             let is_cursor = state.cursor == Some((r, j));
                             let is_editing = state.editing.as_ref().is_some_and(|e| e.row == r && e.column == j);
@@ -639,6 +679,9 @@ pub fn show(
                                 || block
                                     .is_some_and(|(r0, c0, r1, c1)| (r0..=r1).contains(&r) && (c0..=c1).contains(&j));
                             let (_, cell) = row.col(|ui| {
+                                if !is_editing && !ui.is_rect_visible(ui.max_rect()) {
+                                    return;
+                                }
                                 if in_block {
                                     ui.painter().rect_filled(ui.max_rect(), 0.0, block_fill);
                                 }
@@ -664,6 +707,15 @@ pub fn show(
                 });
         },
     );
+
+    // The cell being edited scrolled out of view: its field is gone, so
+    // keep what was typed now (or bring the row back to correct it).
+    if !state.editor_drawn
+        && let Some(row) = state.editing.as_ref().filter(|e| e.focused).map(|e| e.row)
+        && !finish_edit(table, state, &mut requests)
+    {
+        state.scroll_to = Some(row);
+    }
 
     // Dragging past the top or bottom of the grid keeps extending the
     // selection a row at a time, scrolling with it.
@@ -867,7 +919,7 @@ fn heading_pointer(
             }
         }
     }
-    cell.context_menu(|ui| column_menu(ui, j, col, state, requests));
+    cell.styled_context_menu(|ui| column_menu(ui, j, col, state, requests));
     pressed
 }
 
@@ -903,7 +955,7 @@ fn find_bar(
                 close = true;
             }
         }
-        if ui.checkbox(&mut find.query.match_case, "Match case").changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut find.query.match_case, "Match case")).changed() {
             find.status = None;
         }
         let ready = !find.query.text.is_empty();
@@ -1122,27 +1174,39 @@ fn toolbar(
                 }
             }
         }
-        let selected = rows.counts().selected;
-        let delete = ui.add_enabled(selected > 0, egui::Button::new("Delete selected rows"));
-        if delete.on_disabled_hover_text("Select rows first (click or drag down the row numbers)").clicked() {
-            requests.push(GridRequest::RemoveRows(rows.selected_rows()));
+        // The touch layout keeps the bar to one row: the rest under "⋯ More".
+        let mut more = |ui: &mut egui::Ui| {
+            let selected = rows.counts().selected;
+            let delete = ui.add_enabled(selected > 0, egui::Button::new("Delete selected rows"));
+            if delete.on_disabled_hover_text("Select rows first (click or drag down the row numbers)").clicked() {
+                requests.push(GridRequest::RemoveRows(rows.selected_rows()));
+            }
+            let delete = ui.add_enabled(!state.columns.is_empty(), egui::Button::new("Delete selected columns"));
+            if delete.on_disabled_hover_text("Select columns first (click or drag across the column headings)").clicked() {
+                requests.push(GridRequest::RemoveColumns(state.columns.clone()));
+            }
+            ui.separator();
+            ui.toggle_value(&mut state.text_pane, "Text pane")
+                .on_hover_text("Show the cursor's cell in a larger editor, for long text such as comments or notes");
+            let mut charts = !state.heading_charts_off;
+            ui.toggle_value(&mut charts, "Column charts")
+                .on_hover_text("A small chart of each column's values under its heading; click a bar to select its rows");
+            state.heading_charts_off = !charts;
+            if table.columns().iter().any(|c| !c.value_labels.is_empty()) {
+                ui.toggle_value(&mut state.show_codes, "Stored values").on_hover_text(
+                    "Show the stored values of columns with value labels instead of the labels (analyses always use \
+                     the labels)",
+                );
+            }
+        };
+        if crate::theme::is_touch(ui.ctx()) {
+            crate::menus::menu_button(ui, "⋯ More", more);
+        } else {
+            more(ui);
         }
-        let delete = ui.add_enabled(!state.columns.is_empty(), egui::Button::new("Delete selected columns"));
-        if delete.on_disabled_hover_text("Select columns first (click or drag across the column headings)").clicked() {
-            requests.push(GridRequest::RemoveColumns(state.columns.clone()));
-        }
-        ui.separator();
-        ui.toggle_value(&mut state.text_pane, "Text pane")
-            .on_hover_text("Show the cursor's cell in a larger editor, for long text such as comments or notes");
-        ui.toggle_value(&mut state.heading_charts, "Column charts")
-            .on_hover_text("A small chart of each column's values under its heading; click a bar to select its rows");
-        if table.columns().iter().any(|c| !c.value_labels.is_empty()) {
-            ui.toggle_value(&mut state.show_codes, "Stored values").on_hover_text(
-                "Show the stored values of columns with value labels instead of the labels (analyses always use \
-                 the labels)",
-            );
-        }
-        ui.label(RichText::new("?").weak().strong()).on_hover_text(
+        crate::dialog_kit::help_button(
+            ui,
+            "Editing tips",
             "Click a cell, then type to edit (or double-click, Enter or F2); Enter / Tab to commit.\n\
              Drag across cells, or Shift with a click or the arrow keys, for a block; ⌘A / Ctrl+A selects all.\n\
              Delete clears the block; ⌘D / Ctrl+D fills its first row down.\n\
@@ -1304,7 +1368,8 @@ fn clipboard_keys(
 /// Lines the text pane shows.
 const PANE_ROWS: usize = 5;
 
-/// Store the text pane's edit, if it changed and the column takes it.
+/// Store the text pane's edit, if it changed, the column takes it and the
+/// cell still holds the text the edit began from; otherwise the pane keeps it.
 fn commit_pane(table: &DataTable, state: &mut GridState, pane: PaneText, requests: &mut Vec<GridRequest>) -> bool {
     if pane.text == pane.original {
         return true;
@@ -1312,6 +1377,15 @@ fn commit_pane(table: &DataTable, state: &mut GridState, pane: PaneText, request
     let Some(col) = table.column(pane.column).filter(|_| pane.row < table.n_rows()) else { return true };
     if let Err(e) = col.parse_value(&pane.text) {
         state.error = Some(format!("{e}. Correct the text in the pane, or revert it."));
+        state.pane_text = Some(pane);
+        return false;
+    }
+    if col.cell_text(pane.row) != pane.original {
+        state.error = Some(
+            "This cell changed while its text was being edited, so the edit was not stored. Revert shows the cell as \
+             it is now."
+                .to_owned(),
+        );
         state.pane_text = Some(pane);
         return false;
     }
@@ -1346,8 +1420,16 @@ fn text_pane(ui: &mut egui::Ui, table: &DataTable, state: &mut GridState, reques
     // value changed under it (an undo, a paste).
     let current = col.cell_text(row);
     let editing = ui.memory(|m| m.has_focus(pane_id));
+    if let Some(p) = state.pane_text.as_mut().filter(|p| p.stored) {
+        // As the column writes it: 1.50 is stored as 1.5.
+        if current != p.original {
+            p.text.clone_from(&current);
+        }
+        p.original.clone_from(&current);
+        p.stored = false;
+    }
     if state.pane_text.as_ref().is_none_or(|p| p.text == p.original && p.original != current && !editing) {
-        state.pane_text = Some(PaneText { row, column, text: current.clone(), original: current });
+        state.pane_text = Some(PaneText { row, column, text: current.clone(), original: current, stored: false });
     }
     let computed = col.formula.is_some();
     let Some(pane) = state.pane_text.as_mut() else { return };
@@ -1383,15 +1465,16 @@ fn text_pane(ui: &mut egui::Ui, table: &DataTable, state: &mut GridState, reques
         }
     });
     if revert {
+        pane.original = col.cell_text(row);
         pane.text = pane.original.clone();
         state.error = None;
     } else if save {
         if let Some(pane) = state.pane_text.take() {
-            let original = pane.text.clone();
+            let (text, original) = (pane.text.clone(), pane.original.clone());
             let (row, column) = (pane.row, pane.column);
             if commit_pane(table, state, pane, requests) {
                 state.error = None;
-                state.pane_text = Some(PaneText { row, column, text: original.clone(), original });
+                state.pane_text = Some(PaneText { row, column, text, original, stored: true });
             }
         }
     }
@@ -1434,6 +1517,7 @@ const EXPANDED_LINES: f32 = 8.0;
 /// wrapped and growing downward (scrolling past [`EXPANDED_LINES`]). There
 /// Enter still commits and Shift+Enter starts a new line in a text column.
 fn cell_editor(ui: &mut egui::Ui, table: &DataTable, state: &mut GridState, requests: &mut Vec<GridRequest>) {
+    state.editor_drawn = true;
     let Some(editor) = state.editing.as_mut() else { return };
     let id = egui::Id::new(("cell_editor", editor.row, editor.column));
     let text_column = table.column(editor.column).is_some_and(|c| c.kind() == ColumnKind::Text);
@@ -1585,7 +1669,7 @@ fn column_header(
     // The level icon is a drag handle: drop the column on a graph shelf or
     // a dialog's column list (dragging the rest of the heading selects
     // columns).
-    let payload = crate::report_view::ColumnDrag { name: col.name.clone(), from: None };
+    let payload = crate::report_view::ColumnDrag { name: col.name.clone(), from: None, graph: 0 };
     ui.dnd_drag_source(ui.id().with(("heading_drag", col.name.as_str())), payload, |ui| level_badge(ui, col.level))
         .response
         .on_hover_cursor(egui::CursorIcon::Grab)
@@ -1637,6 +1721,11 @@ fn heading_chart(
     let area = rect.shrink2(egui::vec2(2.0, 3.0));
     let painter = ui.painter_at(rect);
     let fill = pal.point.gamma_multiply(0.75);
+    // The bar under the pointer: its slot faintly tinted and the bar in the
+    // full colour, so it is plain which bar a click selects.
+    let pointer = response.hover_pos();
+    let lit = |slot: egui::Rect| pointer.is_some_and(|p| slot.contains(p));
+    let slot_tint = pal.point.gamma_multiply(0.12);
     let mut bars = Vec::new();
     let missing = if summary.missing > 0 { format!("\n{} missing", summary.missing) } else { String::new() };
     let mut tips: Vec<String> = Vec::new();
@@ -1649,12 +1738,16 @@ fn heading_chart(
                 let x0 = area.left() + w * k as f32;
                 let h = area.height() * c as f32 / top;
                 let bar = egui::Rect::from_min_max(egui::pos2(x0, area.top()), egui::pos2(x0 + w, area.bottom()));
+                let hot = lit(bar);
+                if hot {
+                    painter.rect_filled(bar, 0.0, slot_tint);
+                }
                 if c > 0 {
                     let drawn = egui::Rect::from_min_max(
                         egui::pos2(x0 + 0.5, area.bottom() - h.max(1.0)),
                         egui::pos2(x0 + w - 0.5, area.bottom()),
                     );
-                    painter.rect_filled(drawn, 0.0, fill);
+                    painter.rect_filled(drawn, 0.0, if hot { pal.point } else { fill });
                 }
                 let step = (max - min) / counts.len() as f64;
                 let lo = min + step * k as f64;
@@ -1669,16 +1762,23 @@ fn heading_chart(
                 let x0 = area.left() + w * k as f32;
                 let h = area.height() * *c as f32 / top;
                 let bar = egui::Rect::from_min_max(egui::pos2(x0, area.top()), egui::pos2(x0 + w, area.bottom()));
+                let hot = lit(bar);
+                if hot {
+                    painter.rect_filled(bar, 0.0, slot_tint);
+                }
                 let drawn = egui::Rect::from_min_max(
                     egui::pos2(x0 + 1.0, area.bottom() - h.max(1.0)),
                     egui::pos2(x0 + w - 1.0, area.bottom()),
                 );
-                painter.rect_filled(drawn, 0.0, fill);
+                painter.rect_filled(drawn, 0.0, if hot { pal.point } else { fill });
                 tips.push(format!("{name}: {}", crate::dialog_kit::count(*c, "row", "rows")));
                 bars.push(bar);
             }
         }
         HeadingChart::Line { points, min, max } => {
+            if lit(area) {
+                painter.rect_filled(area, 0.0, slot_tint);
+            }
             let n = points.len().max(2) as f32 - 1.0;
             let span = if max > min { max - min } else { 1.0 };
             let line: Vec<egui::Pos2> = points
@@ -1702,7 +1802,10 @@ fn heading_chart(
         [egui::pos2(area.left(), area.bottom()), egui::pos2(area.right(), area.bottom())],
         egui::Stroke::new(1.0_f32, pal.axis_spine),
     );
-    let hovered = response.hover_pos().and_then(|p| bars.iter().position(|b| b.contains(p)));
+    let hovered = pointer.and_then(|p| bars.iter().position(|b| b.contains(p)));
+    if hovered.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let tip = match hovered {
         Some(k) => format!("{}{missing}\nClick to select these rows", tips[k]),
         None => format!("{}{missing}", tips.join("\n")),
@@ -1772,7 +1875,7 @@ fn elide_middle(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) 
 }
 
 /// Side of the measurement-level icon at the standard text size.
-const LEVEL_ICON_SIZE: f32 = 16.0;
+pub(crate) const LEVEL_ICON_SIZE: f32 = 16.0;
 
 /// The measurement level as a small coloured badge holding the level's icon,
 /// drawn from the Lucide icon set (ISC licence, `assets/icons/LICENSE-Lucide.txt`):
@@ -1784,13 +1887,14 @@ pub fn level_badge(ui: &mut egui::Ui, level: MeasurementLevel) -> egui::Response
     let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, side * 0.2, theme::level_color(level));
-        // Lucide draws on a 24-unit grid with 2-unit strokes; the icon fills
-        // the badge less a small margin.
-        let inner = rect.shrink(side * 0.14);
+        // An outlined icon in the level's colour, without a filled tile, so a
+        // column of variables reads as names with a quiet mark beside them.
+        // Lucide draws on a 24-unit grid with 2-unit strokes.
+        let color = theme::level_glyph_color(level, ui.visuals().dark_mode);
+        let inner = rect.shrink(side * 0.06);
         let k = inner.width() / 24.0;
         let at = |x: f32, y: f32| inner.min + egui::vec2(x * k, y * k);
-        let stroke = Stroke::new((2.0 * k).max(1.0), egui::Color32::WHITE);
+        let stroke = Stroke::new((1.8 * k).max(1.0), color);
         let line = |points: &[(f32, f32)]| {
             painter.add(egui::Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
         };
@@ -1823,7 +1927,7 @@ pub fn level_badge(ui: &mut egui::Ui, level: MeasurementLevel) -> egui::Response
                     .collect(),
                     stroke,
                 ));
-                painter.circle_filled(at(7.5, 7.5), 1.6 * k, egui::Color32::WHITE);
+                painter.circle_filled(at(7.5, 7.5), 1.6 * k, color);
             }
             MeasurementLevel::Ordinal => {
                 // list-ordered: three lines with the numbers 1 and 2.
@@ -1862,9 +1966,9 @@ pub fn column_menu(
         ui.close_menu();
     }
     ui.separator();
-    ui.menu_button("Data type", |ui| {
+    crate::menus::submenu(ui, "Data type", |ui| {
         for (k, label) in [(ColumnKind::Numeric, "Numbers"), (ColumnKind::Text, "Text")] {
-            if ui.radio(kind == k, label).clicked() && kind != k {
+            if crate::dialog_kit::radio(ui, kind == k, label).clicked() && kind != k {
                 requests.push(GridRequest::ConvertColumn(j, k));
                 ui.close_menu();
             }
@@ -1875,7 +1979,7 @@ pub fn column_menu(
         for format in TemporalFormat::ALL {
             let selected = current.is_some_and(|d| d.format == format);
             let display = current.map_or_else(|| TemporalDisplay::new(format), |d| TemporalDisplay { format, ..d });
-            let radio = ui.radio(selected, format.label()).on_hover_text(format_hint(format));
+            let radio = crate::dialog_kit::radio(ui, selected, format.label()).on_hover_text(format_hint(format));
             if radio.clicked() && !selected {
                 requests.push(GridRequest::ConvertColumn(j, ColumnKind::DateTime(display)));
                 ui.close_menu();
@@ -1885,7 +1989,7 @@ pub fn column_menu(
     if let Some(display) = col.temporal() {
         date_display_menu(ui, j, display, requests);
     }
-    ui.menu_button("Measurement level", |ui| {
+    crate::menus::submenu(ui, "Measurement level", |ui| {
         for level in [MeasurementLevel::Continuous, MeasurementLevel::Nominal, MeasurementLevel::Ordinal] {
             let allowed = kind.is_numeric() || level != MeasurementLevel::Continuous;
             let radio = ui.add_enabled(allowed, egui::RadioButton::new(col.level == level, level.label()));
@@ -1936,8 +2040,7 @@ pub fn column_menu(
         ui.close_menu();
     }
     let mut hover = col.hover;
-    if ui
-        .checkbox(&mut hover, "Show on hover in plots")
+    if crate::dialog_kit::checkbox(ui, &mut hover, "Show on hover in plots")
         .on_hover_text("Plots list this column's value in the tooltip of each point")
         .changed()
     {
@@ -2071,6 +2174,12 @@ pub fn how_many(ui: &mut egui::Ui, key: &str, max: usize, suggested: Option<usiz
     count
 }
 
+/// The count last set in a [`how_many`] field with this key (1 before any),
+/// for menus that cannot hold the field (the native menu bar).
+pub fn remembered_count(ctx: &egui::Context, key: &str) -> usize {
+    ctx.data(|d| d.get_temp::<usize>(egui::Id::new(key))).unwrap_or(1)
+}
+
 /// Where the column name typed in an add menu is kept until it is used.
 const NAME_KEY: &str = "insert_columns_name";
 
@@ -2088,6 +2197,12 @@ pub fn column_name_field(ui: &mut egui::Ui) -> String {
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, name.clone()));
     name
+}
+
+/// The name last typed in a [`column_name_field`], for menus that cannot
+/// hold the field (the native menu bar).
+pub fn remembered_column_name(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<String>(egui::Id::new(NAME_KEY))).unwrap_or_default()
 }
 
 /// Clear the add menus' "Name" field once columns were added with it.
@@ -2225,9 +2340,9 @@ fn format_hint(format: TemporalFormat) -> &'static str {
 
 /// Offsets from UTC offered in the menu, in minutes: whole hours from −12 to
 /// +14 and the common half- and three-quarter-hour offsets.
-const OFFSETS: [i16; 31] = [
+const OFFSETS: [i16; 34] = [
     -720, -660, -600, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120, 180, 210, 240, 270, 300,
-    330, 345, 360, 420, 480, 540, 570, 600, 660, 720,
+    330, 345, 360, 420, 480, 540, 570, 600, 660, 720, 765, 780, 840,
 ];
 
 fn offset_label(minutes: i16) -> String {
@@ -2242,25 +2357,25 @@ fn offset_label(minutes: i16) -> String {
 /// Display options of a date column: fraction digits, the offset from UTC, and
 /// swapping day and month.
 fn date_display_menu(ui: &mut egui::Ui, j: usize, display: TemporalDisplay, requests: &mut Vec<GridRequest>) {
-    ui.menu_button("Date display", |ui| {
+    crate::menus::submenu(ui, "Date display", |ui| {
         let mut set = |ui: &mut egui::Ui, d: TemporalDisplay| {
             requests.push(GridRequest::ConvertColumn(j, ColumnKind::DateTime(d)));
             ui.close_menu();
         };
         if display.format != TemporalFormat::Date {
-            ui.menu_button("Decimal places of seconds", |ui| {
+            crate::menus::submenu(ui, "Decimal places of seconds", |ui| {
                 for digits in [0, 1, 2, 3, 6] {
-                    if ui.radio(display.fraction_digits == digits, digits.to_string()).clicked() {
+                    if crate::dialog_kit::radio(ui, display.fraction_digits == digits, digits.to_string()).clicked() {
                         set(ui, TemporalDisplay { fraction_digits: digits, ..display });
                     }
                 }
             });
         }
         if matches!(display.format, TemporalFormat::Date | TemporalFormat::DateTime) {
-            ui.menu_button(format!("Show at {}", offset_label(display.offset_minutes)), |ui| {
+            crate::menus::submenu(ui, format!("Show at {}", offset_label(display.offset_minutes)), |ui| {
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for minutes in OFFSETS {
-                        if ui.radio(display.offset_minutes == minutes, offset_label(minutes)).clicked() {
+                        if crate::dialog_kit::radio(ui, display.offset_minutes == minutes, offset_label(minutes)).clicked() {
                             set(ui, TemporalDisplay { offset_minutes: minutes, ..display });
                         }
                     }
@@ -2299,3 +2414,26 @@ mod tests {
         assert_eq!(short_number(-1_697_040_123_456.0), None);
     }
 }
+
+    /// Offsets reach UTC +14:00 (Kiribati), as the menu says.
+    #[test]
+    fn offsets_reach_plus_fourteen() {
+        assert_eq!(OFFSETS.last().map(|&m| offset_label(m)).as_deref(), Some("UTC +14:00"));
+        assert!(OFFSETS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    /// Arrow keys bring the cursor's column into view.
+    #[test]
+    fn stepping_sideways_scrolls_to_the_column() {
+        let table = DataTable::new(
+            "t",
+            (0..30).map(|j| stat_data::Column::numeric(format!("c{j}"), vec![1.0])).collect(),
+        )
+        .unwrap();
+        let mut g = GridState::default();
+        g.step_cursor(&table, 0, 25);
+        assert_eq!(g.scroll_to_column, Some((25, None)));
+        g.scroll_to_column = None;
+        g.step_cursor(&table, 0, 0);
+        assert_eq!(g.scroll_to_column, None, "no sideways step, no sideways scroll");
+    }

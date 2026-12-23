@@ -149,12 +149,12 @@ pub fn build_vector_frame(
             format_value(factor)
         ));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let axis = |k: usize, scale| AxisSpec {
         name: columns[k].cloned().unwrap_or_default(),
         kind: AxisKind::Continuous,
         scale,
-        time: None,
+        time: columns[k].and_then(|c| crate::view::column_time(table, c)),
     };
     let labels = point_labels(table, plan, &points);
     let panel = Panel {

@@ -1,4 +1,4 @@
-//! Reliability ▸ Life–stress models… and Reliability ▸ Degradation…: the
+//! Reliability ▸ Life data with predictors ▸ Life–stress models… and Reliability ▸ Life data with predictors ▸ Degradation…: the
 //! dialogs fill requests, refuse incomplete or clashing choices, reopen
 //! through Edit analysis…, and their reports draw their plots.
 

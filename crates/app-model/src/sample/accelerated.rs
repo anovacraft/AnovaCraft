@@ -2,6 +2,7 @@
 //! (Device-A), published laser degradation paths, and a simulated
 //! destructive degradation test of adhesive bonds.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table, text};
 use crate::degradation::{DegradationLayout, DegradationRequest};
 use crate::life_distribution::LifeDataLayout;
@@ -186,10 +187,10 @@ pub fn adhesive_bonds() -> DataTable {
     let mut rng = Rng::new(0xB0_4D);
     let (mut weeks, mut temp, mut strength) = (Vec::new(), Vec::new(), Vec::new());
     for c in [50.0, 60.0, 70.0] {
-        let rate = -0.025 * (-0.7 * (x(c) - x(40.0))).exp();
+        let rate = -0.025 * (-0.7 * (x(c) - x(40.0))).p_exp();
         for w in [0.0, 2.0, 4.0, 8.0, 16.0, 32.0f64] {
             for _ in 0..3 {
-                let v = 90.0 * (rate * w.sqrt() + 0.04 * rng.normal()).exp();
+                let v = 90.0 * (rate * w.sqrt() + 0.04 * rng.normal()).p_exp();
                 weeks.push(w);
                 temp.push(c);
                 strength.push((v * 100.0).round() / 100.0);

@@ -12,11 +12,29 @@ use stat_viz::export::VectorFormat;
 use super::{Block, ReportDocument, png_size, svg_size};
 
 /// A cell's number and the number format that shows it as the report did,
-/// or `None` when the cell is not a plain number.
+/// or `None` when the cell is not a plain number. Text that only looks like
+/// a number stays text: codes with leading zeros (`007`), a leading `+`,
+/// more than 15 digits (which Excel would round), and, outside columns of
+/// numbers (`numeric_column`), scientific forms such as `1e5`.
 #[must_use]
-pub fn cell_number(cell: &str) -> Option<(f64, String)> {
+pub fn cell_number(cell: &str, numeric_column: bool) -> Option<(f64, String)> {
     let t = cell.trim().replace('−', "-");
     if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit() || ".,+-eE%".contains(c)) {
+        return None;
+    }
+    let unsigned = t.strip_prefix('-').unwrap_or(&t);
+    let leading_zero = unsigned.len() > 1 && unsigned.starts_with('0') && unsigned.as_bytes()[1].is_ascii_digit();
+    let scientific = t.contains(['e', 'E']);
+    // Leading zeros (as in 0.000012) are not significant digits.
+    let significant = t
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(char::is_ascii_digit)
+        .skip_while(|&c| c == '0')
+        .count();
+    if t.starts_with('+') || leading_zero || significant > 15 || scientific && !numeric_column {
         return None;
     }
     let (body, percent) = match t.strip_suffix('%') {
@@ -63,8 +81,9 @@ fn sheet_name(title: &str, taken: &[String]) -> String {
     let clean: String = title.chars().filter(|c| !"[]:*?/\\".contains(*c)).collect();
     let clean = clean.trim().trim_matches('\'').trim().to_owned();
     let base = if clean.is_empty() { "Report".to_owned() } else { clean };
-    let clash = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
-    let fit = |s: &str, room: usize| s.chars().take(room).collect::<String>().trim_end().to_owned();
+    let clash = |n: &str| taken.iter().any(|t| t.to_lowercase() == n.to_lowercase());
+    // Cut, then trim again: the cut can end on an apostrophe.
+    let fit = |s: &str, room: usize| s.chars().take(room).collect::<String>().trim_end().trim_end_matches('\'').trim_end().to_owned();
     let first = fit(&base, 31);
     if !clash(&first) {
         return first;
@@ -163,7 +182,7 @@ fn fill_sheet(
                         if cell.trim().is_empty() {
                             continue;
                         }
-                        match cell_number(cell) {
+                        match cell_number(cell, t.numeric.get(j).copied().unwrap_or(false)) {
                             Some((value, format)) => {
                                 sheet.write_number_with_format(
                                     row,
@@ -243,11 +262,10 @@ pub fn write(doc: &ReportDocument<'_>) -> Result<Vec<u8>, String> {
         // A report among several starts with its own heading: use it as the
         // sheet title rather than repeating it.
         let mut blocks = &doc.blocks[range.clone()];
-        if !single {
-            if let Some(Block::Heading(_)) = blocks.first() {
+        if !single
+            && let Some(Block::Heading(_)) = blocks.first() {
                 blocks = &blocks[1..];
             }
-        }
         fill_sheet(sheet, title, &doc.meta, blocks, &formats).map_err(fail)?;
     }
     workbook.save_to_buffer().map_err(fail)
@@ -262,7 +280,7 @@ mod tests {
 
     #[test]
     fn numbers_keep_their_precision() {
-        let n = |s: &str| cell_number(s);
+        let n = |s: &str| cell_number(s, true);
         assert_eq!(n("0.0312"), Some((0.0312, "0.0000".into())));
         assert_eq!(n("−2.5"), Some((-2.5, "0.0".into())));
         assert_eq!(n("17"), Some((17.0, "0".into())));
@@ -272,6 +290,14 @@ mod tests {
         for text in ["< 0.0001", "7.25 ▲", "—", "Intercept", "1,23", "12,3456", "1.2.3", "e", "", "1,234,56"] {
             assert_eq!(n(text), None, "{text}");
         }
+        // Labels that look like numbers stay text.
+        for text in ["007", "-007", "+5", "1234567890123456"] {
+            assert_eq!(n(text), None, "{text}");
+        }
+        assert_eq!(n("0.5"), Some((0.5, "0.0".into())));
+        assert_eq!(cell_number("1e5", false), None, "a label in a column of labels");
+        assert!(cell_number("1e5", true).is_some());
+        assert!(cell_number("0.0000000000000012", true).is_some(), "leading zeros are not significant");
     }
 
     #[test]
@@ -283,10 +309,14 @@ mod tests {
             "FIT Y BY X MODEL",
             "''",
             "A very long report title that goes on and on",
+            "A thirty character title here.'s the rest",
+            "Äpfel",
+            "äpfel",
         ] {
             let name = sheet_name(title, &taken);
             assert!(name.chars().count() <= 31 && !name.chars().any(|c| "[]:*?/\\".contains(c)), "{name}");
-            assert!(!taken.iter().any(|t: &String| t.eq_ignore_ascii_case(&name)), "{name}");
+            assert!(!taken.iter().any(|t: &String| t.to_lowercase() == name.to_lowercase()), "{name}");
+            assert!(!name.starts_with('\'') && !name.ends_with('\''), "{name}");
             taken.push(name);
         }
         assert_eq!(taken[0], "Fit y by x model");

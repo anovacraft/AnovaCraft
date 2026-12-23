@@ -1,4 +1,4 @@
-//! Model ▸ Curve templates…: assay templates with their own report sections.
+//! Model ▸ Generalized, nonlinear and mixed ▸ Curve templates…: assay templates with their own report sections.
 
 use super::*;
 
@@ -74,6 +74,8 @@ fn inhibition_template_needs_the_inhibitor_and_compares_mechanisms() {
     assert_eq!(gui.app().documents[active].reports.len(), 1);
     // The mechanism table, with mixed inhibition best supported.
     assert!(says(&gui, "Akaike weight (%)"), "{:?}", gui.painted_text());
-    assert!(says(&gui, "Mixed inhibition: Rate (nmol/min) by Substrate (µM)"));
+    // The report's title (whole in the report, maybe shortened in the sidebar).
+    let title = "Mixed inhibition: Rate (nmol/min) by Substrate (µM)";
+    assert!(says(&gui, title) || gui.shows(title));
     gui.shot("curve-template-inhibition");
 }

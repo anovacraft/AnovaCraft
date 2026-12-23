@@ -172,15 +172,17 @@ impl GoodnessAnalysis {
             GoodnessModel::Proportions(given) => {
                 let mut labels: Vec<String> = Vec::new();
                 let mut counts: Vec<f64> = Vec::new();
+                let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 for r in included {
                     let label = column.level_text(r);
                     let Some(w) = weight(r)? else { continue };
                     if label.is_empty() {
                         continue;
                     }
-                    match labels.iter().position(|l| *l == label) {
-                        Some(i) => counts[i] += w,
+                    match index.get(&label) {
+                        Some(&i) => counts[i] += w,
                         None => {
+                            index.insert(label.clone(), labels.len());
                             labels.push(label);
                             counts.push(w);
                         }

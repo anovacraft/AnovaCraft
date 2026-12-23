@@ -206,9 +206,25 @@ pub struct PooledTest {
 /// Denominator degrees of freedom of D₁ and D₃: Li, Raghunathan & Rubin
 /// (1991) without complete-data degrees of freedom; with them, Reiter's
 /// (2007) small-sample approximation (D₁ only).
+///
+/// Reiter's formula holds only for `t = k(m − 1) > 4` (it divides by
+/// `t − 4` and `t − 2`). With complete-data df and `t ≤ 4`: one parameter
+/// (`D₁ = t²`) takes the Barnard–Rubin (1999) df of its coefficient, so the
+/// test agrees with the coefficient's t test; several parameters take Li,
+/// Raghunathan & Rubin's small-`t` df, `t(1 + 1/k)(1 + 1/r)²/2`, capped at
+/// the observed-data df `(ν + 1)/(ν + 3)·ν`.
 fn test_df(k: usize, m: usize, r: f64, df_complete: f64) -> f64 {
-    let (k, m) = (k as f64, m as f64);
-    let t = k * (m - 1.0);
+    let (kf, mf) = (k as f64, m as f64);
+    let t = kf * (mf - 1.0);
+    if df_complete.is_finite() && t <= 4.0 {
+        if k == 1 {
+            // λ = r/(1 + r): B = r/(1 + 1/m) and T = 1 + r on the scale Ū = 1.
+            return barnard_rubin_df(m, r / (1.0 + 1.0 / mf), 1.0 + r, df_complete);
+        }
+        let observed = (df_complete + 1.0) / (df_complete + 3.0) * df_complete;
+        return (t * (1.0 + 1.0 / kf) * (1.0 + 1.0 / r).powi(2) / 2.0).min(observed);
+    }
+    let k = kf;
     if df_complete.is_finite() {
         // Reiter (2007), eq. (6), with a = r t/(t − 2) and ν* = (ν_com + 1)/(ν_com + 3) ν_com.
         let a = r * t / (t - 2.0);
@@ -232,6 +248,9 @@ fn test_df(k: usize, m: usize, r: f64, df_complete: f64) -> f64 {
 }
 
 fn f_test(statistic: f64, k: usize, df: f64, riv: f64) -> Result<PooledTest> {
+    if df.is_nan() || df <= 0.0 {
+        return Err(invalid("the pooled test's denominator degrees of freedom are not defined for these imputations"));
+    }
     let p_value = if statistic <= 0.0 {
         1.0
     } else if df.is_finite() && df > 0.0 {
@@ -243,24 +262,10 @@ fn f_test(statistic: f64, k: usize, df: f64, riv: f64) -> Result<PooledTest> {
     Ok(PooledTest { statistic, df_num: k, df_den: df, p_value, riv })
 }
 
-/// Lower Cholesky factor of a symmetric positive-definite matrix.
+/// Lower Cholesky factor of a symmetric positive-definite matrix (the
+/// shared relative pivot test of [`stat_core::eigen::cholesky`]).
 fn cholesky(a: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
-    let k = a.len();
-    let mut l = vec![vec![0.0; k]; k];
-    for i in 0..k {
-        for j in 0..=i {
-            let s = a[i][j] - (0..j).map(|q| l[i][q] * l[j][q]).sum::<f64>();
-            if i == j {
-                if s.is_nan() || s <= 0.0 {
-                    return Err(invalid("the average covariance matrix is not positive definite"));
-                }
-                l[i][i] = s.sqrt();
-            } else {
-                l[i][j] = s / l[j][j];
-            }
-        }
-    }
-    Ok(l)
+    stat_core::eigen::cholesky(a).ok_or_else(|| invalid("the average covariance matrix is not positive definite"))
 }
 
 /// `A⁻¹ b` from the Cholesky factor of `A`.

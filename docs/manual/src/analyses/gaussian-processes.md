@@ -11,7 +11,7 @@ largest gain.
 
 Two menu items use it:
 
-- **Model ▸ Gaussian process…** fits the model and reports it, with a
+- **Model ▸ Predictive models ▸ Gaussian process…** fits the model and reports it, with a
   Response Explorer and contour maps.
 - **Design ▸ This table ▸ Propose next runs…** fits one model per response
   to the runs made so far and proposes the next batch, which you can add to

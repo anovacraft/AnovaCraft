@@ -134,8 +134,14 @@ fn logistic_regression_matches_mice_pool() {
     }
     let chl = effect_tests(&p).unwrap().into_iter().find(|t| t.name == "chl").unwrap();
     close(chl.wald.statistic, 0.9655705895854082, 1e-7, "chl D1");
-    close(chl.wald.df_den, 4.0, 1e-12, "chl D1 df");
-    close(chl.wald.p_value, 0.38142128491962274, 1e-7, "chl D1 p");
+    // mice's D1 (mitml) gives df 4.0 and p 0.38142128491962274 here: Reiter's
+    // small-sample df divides by t − 4 = k(m − 1) − 4 = 0, which pins it at 4
+    // whatever the data. With one parameter the test is the coefficient's
+    // squared t, so it takes the coefficient's Barnard–Rubin df (mice `pool`)
+    // and gives the same p-value.
+    let e = &pooled[position(&p, "chl")];
+    close(chl.wald.df_den, e.df, 1e-12, "chl D1 df");
+    close(chl.wald.p_value, e.p_value, 1e-9, "chl D1 p");
 }
 
 #[test]
@@ -212,4 +218,88 @@ fn correlation_variance_table_uses_the_fisher_z_scale() {
     let z = pool_correlation(&r, &n, LEVEL).unwrap().z;
     assert_eq!(var.cell(0, "Within (Ū)"), Some(format_number(z.within, 4).as_str()));
     assert_eq!(var.cell(0, "Between (B)"), Some(format_number(z.between, 4).as_str()));
+}
+
+/// A GLM with a centred power (bmi + bmi²) uses one design for every
+/// imputation: with the normal family and identity link it pools exactly as
+/// the linear model does, whose single design is checked against mice.
+#[test]
+fn glm_with_a_power_pools_on_one_design() {
+    let (table, rows) = nhanes();
+    let effects = vec![vec![(0, 1)], vec![(0, 2)]];
+    let linear = SavedReport::Linear {
+        spec: crate::LinearModelSpec {
+            response: CHL,
+            predictors: vec![BMI],
+            effects: effects.clone(),
+            splines: Vec::new(),
+        },
+        options: ReportOptions::default(),
+    };
+    let glm = SavedReport::Glm {
+        request: GlmRequest {
+            response: CHL,
+            predictors: vec![BMI],
+            family: Family::Gaussian,
+            link: None,
+            event: None,
+            effects,
+            splines: Vec::new(),
+            slices: None,
+            slopes: None,
+        },
+        profilers: ProfilerOptions::default(),
+    };
+    let (a, b) = (pieces(&linear, &table, &rows, IMPUTATION).unwrap(), pieces(&glm, &table, &rows, IMPUTATION).unwrap());
+    assert_eq!(a.names, b.names);
+    let (ea, eb) = (estimates(&a).unwrap(), estimates(&b).unwrap());
+    for (k, (x, y)) in ea.iter().zip(&eb).enumerate() {
+        close(y.estimate, x.estimate, 1e-8, &a.names[k]);
+        close(y.between, x.between, 1e-6, &a.names[k]);
+    }
+}
+
+/// The whole-model test covers every effect's parameters, also where the
+/// first parameter is a real coefficient (an ordinal model's thresholds are
+/// kept apart, so it has no intercept).
+#[test]
+fn whole_model_test_includes_every_effect() {
+    let fit = |shift: f64| Fitted {
+        values: vec![0.8 + shift, -0.5 + 0.5 * shift, 0.3 - shift],
+        covariance: vec![vec![0.04, 0.0, 0.0], vec![0.0, 0.05, 0.01], vec![0.0, 0.01, 0.06]],
+        df_complete: f64::INFINITY,
+        n: 100,
+        r_squared: None,
+    };
+    let p = Pieces {
+        label: "Term",
+        names: vec!["x".into(), "z".into(), "w".into()],
+        nulls: vec![0.0; 3],
+        numbers: vec![1, 2, 3],
+        fits: vec![fit(0.0), fit(0.1), fit(-0.05)],
+        effects: vec![("x".into(), vec![0]), ("z".into(), vec![1]), ("w".into(), vec![2])],
+        likelihood_ratio: None,
+        correlations: false,
+    };
+    let tests = effect_tests(&p).unwrap();
+    let whole = tests.iter().find(|t| t.name == "Whole model").unwrap();
+    assert_eq!(whole.parameters, 3);
+    let est: Vec<Vec<f64>> = p.fits.iter().map(|f| f.values.clone()).collect();
+    let cov: Vec<Vec<Vec<f64>>> = p.fits.iter().map(|f| f.covariance.clone()).collect();
+    let direct = pool_wald(&est, &cov, &[0.0; 3], f64::INFINITY).unwrap();
+    close(whole.wald.statistic, direct.statistic, 1e-14, "whole model D1");
+}
+
+/// Excluding every row of one age group leaves a two-group comparison,
+/// which is pooled as a difference: the empty third group no longer stops
+/// it (fix-plan D30, 256).
+#[test]
+fn excluded_group_leaves_a_pooled_difference() {
+    let (table, mut rows) = nhanes();
+    let age = table.column(AGE).unwrap();
+    rows.set_excluded((0..table.n_rows()).filter(|&r| age.level_text(r) == "60-99"), true);
+    let request = crate::compare::GroupComparisonRequest::new(GroupLayout::Stacked { response: CHL, group: AGE });
+    let report = SavedReport::Groups { request };
+    let p = pieces(&report, &table, &rows, IMPUTATION).unwrap();
+    assert_eq!(p.names, ["Difference 20-39 − 40-59"]);
 }

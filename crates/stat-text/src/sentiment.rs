@@ -257,9 +257,19 @@ pub fn score_text(text: &str, options: &SentimentOptions) -> DocumentSentiment {
 /// drops negators such as "not", so score unfiltered tokens.
 pub fn score_tokens(tokens: &[String], options: &SentimentOptions) -> DocumentSentiment {
     let extra: HashMap<String, f64> =
-        options.extra.iter().filter(|(_, v)| v.is_finite()).map(|(w, v)| (w.to_lowercase(), *v)).collect();
+        options
+            .extra
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(w, v)| (w.trim().replace('\u{2019}', "'").to_lowercase(), *v))
+            .collect();
     let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
-    let valence_of = |w: &str| extra.get(w).copied().or_else(|| lexicon_valence(w));
+    // Extra words are keyed with straight apostrophes; look a token up the same way.
+    let valence_of = |w: &str| {
+        let extra_value =
+            if w.contains('\u{2019}') { extra.get(&w.replace('\u{2019}', "'")) } else { extra.get(w) };
+        extra_value.copied().or_else(|| lexicon_valence(w))
+    };
     let window = if options.negation { options.negation_window } else { 0 };
 
     let mut contributions = Vec::new();
@@ -414,6 +424,17 @@ mod tests {
         assert!((d.score - -1.5).abs() < 1e-15);
         // The bundled lexicon is untouched.
         assert_eq!(lexicon_valence("good"), Some(1.9));
+    }
+
+    #[test]
+    fn extra_words_match_either_apostrophe() {
+        for (word, text) in [("zorb\u{2019}d", "zorb\u{2019}d"), ("zorb\u{2019}d", "zorb'd"), ("zorb'd", "zorb\u{2019}d")] {
+            let mut o = opts();
+            o.negation = false;
+            o.extra = vec![(word.into(), 2.0)];
+            let d = score_text(text, &o);
+            assert_eq!(d.n_matched, 1, "{word} in {text}");
+        }
     }
 
     #[test]

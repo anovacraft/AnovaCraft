@@ -10,7 +10,6 @@
 //! * [`figure_page`] — several figures on one page with panel letters.
 //! * [`filter`] — a graph's own row filter (show, analyse, select).
 //! * [`scale`] — linear, log and square-root axis scales.
-//! * [`forms`] — treemaps and parallel coordinates.
 //! * [`cluster_map`], [`estimation`], [`flows`] — clustered heat maps,
 //!   estimation plots, Sankey and chord diagrams and networks.
 //! * [`forms`] — whole-panel chart forms: treemaps, parallel coordinates,
@@ -42,6 +41,11 @@
 //! Nothing here depends on a GUI unless the `egui` feature is enabled, so
 //! every computation is unit tested headlessly.
 
+/// Most values that frequencies may expand to where a layer repeats each
+/// value by its frequency (significance brackets, estimation plots): 10
+/// million, 80 MB.
+pub const MAX_EXPANDED_FREQUENCY: f64 = 10_000_000.0;
+
 pub mod axes;
 pub mod axis_breaks;
 pub mod axis_settings;
@@ -49,6 +53,7 @@ pub mod bitmap;
 pub mod category_labels;
 pub mod cluster_map;
 pub mod contour;
+pub mod dark_page;
 pub mod density;
 pub mod element;
 pub mod encoding;
@@ -87,10 +92,11 @@ pub use contour::{ColorBar, ContourDrawing, ContourField, ContourStyle, Isoband,
 pub use element::{
     ANNOTATION_INK, ANNOTATION_WIDTH, Annotation, AnnotationAnchor, AnnotationShape, PanelPlace, annotation_layer,
     BarElement, BarLayout, BinElement, BoxPlotElement, BracketElement, BracketLabel, BracketTest, ContourElement,
-    DotPlotElement, Element, ElementKind, EllipseElement, FitLabels, FitLineElement, FunctionElement, GraphSpec,
-    HeatmapElement, HistogramBins, HistogramElement, HullElement, LegendPlacement, LineConnect, LineElement,
+    ColorMarks, DotPlotElement, EcdfElement, Element, ElementKind, EllipseElement, FitLabels, FitLineElement, FunctionElement, GraphSpec,
+    HeatmapElement, HistogramBins, HistogramElement, HullElement, LegendPlacement, LineConnect, LineElement, LineFill,
     PointsElement, ProbabilityPlotElement, ReferenceBand, ReferenceLine, ReferenceLook, ReferenceOrientation,
-    ReferenceScope, ReferenceStat, ReferenceValue, SmoothMethod, SmootherElement, SummaryElement, ViolinElement,
+    ReferenceScope, ReferenceStat, ReferenceValue, SmoothMethod, SmootherElement, SummaryElement, ViolinElement, dkw_epsilon, ecdf_steps,
+    stack_lines,
 };
 pub use encoding::{ColumnSwitcher, EncodingPlan, Role, is_continuous};
 pub use estimation::{EstimationInterval, EstimationSettings};

@@ -74,8 +74,9 @@ impl ParetoTable {
     /// Number of leading categories that together reach `fraction` of the
     /// total (the "vital few" at, say, 0.8), counting the pooled category if
     /// it is reached.
+    #[cfg(test)]
     #[must_use]
-    pub fn vital_few(&self, fraction: f64) -> usize {
+    pub(crate) fn vital_few(&self, fraction: f64) -> usize {
         self.categories.iter().position(|c| c.cumulative >= fraction - 1e-12).map_or(self.categories.len(), |i| i + 1)
     }
 }
@@ -108,14 +109,18 @@ pub fn pareto_table<S: AsRef<str>>(labels: &[S], weights: &[f64], options: Paret
     // Categories in order of first appearance, with compensated totals.
     let mut names: Vec<String> = Vec::new();
     let mut members: Vec<Vec<usize>> = Vec::new();
-    let mut index = std::collections::HashMap::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (i, label) in labels.iter().enumerate() {
         let label = label.as_ref();
-        let k = *index.entry(label.to_owned()).or_insert_with(|| {
+        // Look up first, so only a new category allocates its name.
+        let k = if let Some(&k) = index.get(label) {
+            k
+        } else {
             names.push(label.to_owned());
             members.push(Vec::new());
+            index.insert(label.to_owned(), names.len() - 1);
             names.len() - 1
-        });
+        };
         members[k].push(i);
     }
     let totals: Vec<f64> =
@@ -129,10 +134,14 @@ pub fn pareto_table<S: AsRef<str>>(labels: &[S], weights: &[f64], options: Paret
     order.sort_by(|&a, &b| totals[b].total_cmp(&totals[a]));
     let small: Vec<usize> = order.iter().copied().filter(|&k| totals[k] / total < options.other_below).collect();
     let pool = small.len() >= 2;
+    let mut is_small = vec![false; names.len()];
+    for &k in &small {
+        is_small[k] = true;
+    }
     let mut categories: Vec<ParetoCategory> = order
         .iter()
         .copied()
-        .filter(|k| !(pool && small.contains(k)))
+        .filter(|&k| !(pool && is_small[k]))
         .map(|k| ParetoCategory {
             label: names[k].clone(),
             total: totals[k],
@@ -170,6 +179,21 @@ pub fn pareto_table<S: AsRef<str>>(labels: &[S], weights: &[f64], options: Paret
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An identifier-like column with tens of thousands of small categories
+    /// pools them all into "Other" quickly (the pooled test was quadratic).
+    #[test]
+    fn many_small_categories_pool_quickly() {
+        let n = 40_000;
+        let mut labels: Vec<String> = (0..n).map(|i| format!("id{i}")).collect();
+        labels.extend(std::iter::repeat_n("common".to_owned(), n));
+        let weights = vec![1.0; labels.len()];
+        let start = std::time::Instant::now();
+        let table = pareto_table(&labels, &weights, ParetoOptions { other_below: 0.01 }).unwrap();
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+        assert_eq!(table.categories.len(), 2);
+        assert_eq!(table.categories[1].pooled.len(), n);
+    }
 
     /// Hand-computed example: 50 defects in five categories.
     fn defects() -> (Vec<&'static str>, Vec<f64>) {

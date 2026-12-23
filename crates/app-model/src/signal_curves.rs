@@ -633,6 +633,8 @@ impl Signal {
     }
 }
 
+/// The signals of a report, kept by the computed report.
+#[derive(Debug, Clone)]
 struct Signals {
     x_name: String,
     y_name: String,
@@ -678,18 +680,16 @@ fn collect_signals(
             && ev.is_none_or(|v| v[r].is_finite())
             && g.is_none_or(|c| !c.level_text(r).is_empty())
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut index = crate::level_index::LevelIndex::new();
     let mut members: Vec<Vec<usize>> = Vec::new();
     for r in (0..table.n_rows()).filter(|&r| usable(r)) {
-        let name = g.map_or_else(String::new, |c| c.level_text(r));
-        match names.iter().position(|nm| *nm == name) {
-            Some(i) => members[i].push(r),
-            None => {
-                names.push(name);
-                members.push(vec![r]);
-            }
+        let i = index.number(&g.map_or_else(String::new, |c| c.level_text(r)));
+        if i == members.len() {
+            members.push(Vec::new());
         }
+        members[i].push(r);
     }
+    let names = index.into_names();
     if members.is_empty() {
         return Err(invalid(format!("no rows have a value of {y_name}{}", if x.is_some() { " and x" } else { "" })));
     }
@@ -791,36 +791,8 @@ fn note_section(kind: SectionKind, notes: Vec<String>) -> Option<ReportSection> 
 #[derive(Debug, Clone)]
 pub struct SignalSmoothingAnalysis {
     request: SignalSmoothingRequest,
-    data: SignalsData,
+    data: Signals,
     results: Vec<std::result::Result<Vec<f64>, String>>,
-}
-
-/// Signals kept by a computed report (cloneable copy of [`Signals`]).
-#[derive(Debug, Clone)]
-struct SignalsData {
-    x_name: String,
-    y_name: String,
-    group_name: Option<String>,
-    n_rows: usize,
-    signals: Vec<Signal>,
-}
-
-impl From<Signals> for SignalsData {
-    fn from(s: Signals) -> Self {
-        Self { x_name: s.x_name, y_name: s.y_name, group_name: s.group_name, n_rows: s.n_rows, signals: s.signals }
-    }
-}
-
-impl SignalsData {
-    fn view(&self) -> Signals {
-        Signals {
-            x_name: self.x_name.clone(),
-            y_name: self.y_name.clone(),
-            group_name: self.group_name.clone(),
-            n_rows: self.n_rows,
-            signals: self.signals.clone(),
-        }
-    }
 }
 
 fn spacing_note(s: &Signals) -> Option<String> {
@@ -847,7 +819,7 @@ impl SignalSmoothingAnalysis {
             .iter()
             .map(|s| smooth(&s.y, &request.method, s.spacing()).map_err(|e| e.to_string()))
             .collect();
-        Ok(Self { request: request.clone(), data: data.into(), results })
+        Ok(Self { request: request.clone(), data, results })
     }
 
     fn is_derivative(&self) -> bool {
@@ -867,7 +839,7 @@ impl SignalSmoothingAnalysis {
     /// The smoothed values (or derivative) of each signal, for the rows used.
     #[must_use]
     pub fn saveable_columns(&self) -> Vec<ReportColumn> {
-        let v = self.data.view();
+        let v = &self.data;
         let values = v.spread(|k| self.results[k].as_ref().ok().cloned());
         let (key, label, name) = if self.is_derivative() {
             ("derivative", "Save smoothed derivative", format!("{} smoothed derivative", v.y_name))
@@ -880,7 +852,7 @@ impl SignalSmoothingAnalysis {
     /// Report sections.
     #[must_use]
     pub fn sections(&self) -> Vec<ReportSection> {
-        let v = self.data.view();
+        let v = &self.data;
         let deriv = self.is_derivative();
         let head = [v.group_name.clone().unwrap_or_else(|| "Signal".to_owned())]
             .into_iter()
@@ -937,7 +909,7 @@ impl SignalSmoothingAnalysis {
         }
         let mut notes = v.notes();
         if !matches!(self.request.method, Smoother::Exponential { .. }) {
-            notes.extend(spacing_note(&v));
+            notes.extend(spacing_note(v));
         }
         out.extend(note_section(SectionKind::SignalNotes, notes));
         out
@@ -959,7 +931,7 @@ struct CalculusResult {
 #[derive(Debug, Clone)]
 pub struct CalculusAnalysis {
     request: CalculusRequest,
-    data: SignalsData,
+    data: Signals,
     results: Vec<std::result::Result<CalculusResult, String>>,
 }
 
@@ -993,7 +965,7 @@ impl CalculusAnalysis {
             })
             .map(|r: Result<CalculusResult>| r.map_err(|e| e.to_string()))
             .collect();
-        Ok(Self { request: request.clone(), data: data.into(), results })
+        Ok(Self { request: request.clone(), data, results })
     }
 
     /// Report title.
@@ -1008,7 +980,7 @@ impl CalculusAnalysis {
     /// The derivative and the running integral, for the rows used.
     #[must_use]
     pub fn saveable_columns(&self) -> Vec<ReportColumn> {
-        let v = self.data.view();
+        let v = &self.data;
         let get = |f: fn(&CalculusResult) -> &Vec<f64>| {
             v.spread(|k| self.results[k].as_ref().ok().map(|r| f(r).clone()))
         };
@@ -1031,7 +1003,7 @@ impl CalculusAnalysis {
     /// Report sections.
     #[must_use]
     pub fn sections(&self) -> Vec<ReportSection> {
-        let v = self.data.view();
+        let v = &self.data;
         let r = &self.request;
         let deriv_label = match r.derivative {
             DerivativeMethod::CentralDifferences => "central differences".to_owned(),
@@ -1131,7 +1103,12 @@ impl CalculusAnalysis {
                 SectionContent::Table(table),
             ));
         }
-        out.extend(note_section(SectionKind::SignalNotes, v.notes()));
+        let mut notes = v.notes();
+        // A Savitzky–Golay derivative uses the mean spacing.
+        if matches!(self.request.derivative, DerivativeMethod::SavitzkyGolay { .. }) {
+            notes.extend(spacing_note(v));
+        }
+        out.extend(note_section(SectionKind::SignalNotes, notes));
         out
     }
 }
@@ -1147,8 +1124,12 @@ pub struct SpectrumCurve {
     pub baseline: Vec<f64>,
     /// Intensity minus baseline.
     pub corrected: Vec<f64>,
-    /// Corrected intensity smoothed for peak finding.
+    /// Corrected intensity smoothed for peak finding (the corrected
+    /// intensity itself when it was not smoothed).
     pub smoothed: Vec<f64>,
+    /// Whether smoothing was applied: smoothing is asked for and the curve
+    /// has at least as many points as the window.
+    pub was_smoothed: bool,
     /// Noise level σ̂ of the corrected spectrum (robust, from successive
     /// differences), but never below 0.1% of its range, so that a smooth or
     /// noiseless spectrum does not turn every ripple into a peak.
@@ -1165,7 +1146,7 @@ pub struct SpectrumCurve {
 #[derive(Debug, Clone)]
 pub struct SpectrumAnalysis {
     request: SpectrumRequest,
-    data: SignalsData,
+    data: Signals,
     results: Vec<std::result::Result<SpectrumCurve, String>>,
 }
 
@@ -1250,11 +1231,19 @@ impl SpectrumAnalysis {
                 };
                 curve.fit = Some(fit_peaks(&s.x, &curve.corrected, &spec).map_err(|e| e.to_string()));
                 if settings.compare && starts.len() > 1 {
+                    // Typed centres are compared tallest first, as found
+                    // peaks are (most prominent first), so the comparison
+                    // does not depend on the order they were typed in.
+                    // Equal or fixed spacing keeps their order by position.
+                    let mut spec = spec;
+                    if !settings.centres.is_empty() && settings.spacing == Spacing::Free {
+                        spec.starts.sort_by(|a, b| b.height.total_cmp(&a.height));
+                    }
                     curve.comparison = compare_peak_counts(&s.x, &curve.corrected, &spec, starts.len()).ok();
                 }
             }
         }
-        Ok(Self { request: request.clone(), data: data.into(), results })
+        Ok(Self { request: request.clone(), data, results })
     }
 
     fn prepare(s: &Signal, request: &SpectrumRequest) -> Result<SpectrumCurve> {
@@ -1265,9 +1254,9 @@ impl SpectrumAnalysis {
         };
         let corrected: Vec<f64> = s.y.iter().zip(&baseline).map(|(a, b)| a - b).collect();
         let d = &request.detection;
-        let smoothed = match d.smoothing {
-            Some((w, o)) if s.y.len() >= w => savitzky_golay(&corrected, w, o, 0, s.spacing())?,
-            _ => corrected.clone(),
+        let (smoothed, was_smoothed) = match d.smoothing {
+            Some((w, o)) if s.y.len() >= w => (savitzky_golay(&corrected, w, o, 0, s.spacing())?, true),
+            _ => (corrected.clone(), false),
         };
         let (lo, hi) = corrected.iter().filter(|v| v.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
         let floor = if hi > lo { 1e-3 * (hi - lo) } else { 0.0 };
@@ -1279,7 +1268,7 @@ impl SpectrumAnalysis {
             min_distance: if spacing > 0.0 { ((d.min_separation / spacing).ceil() as usize).max(1) } else { 1 },
         };
         let peaks = find_peaks(&smoothed, &search)?;
-        Ok(SpectrumCurve { baseline, corrected, smoothed, noise, peaks, fit: None, comparison: None })
+        Ok(SpectrumCurve { baseline, corrected, smoothed, was_smoothed, noise, peaks, fit: None, comparison: None })
     }
 
     /// The computed curves, in order of first appearance, with their names.
@@ -1306,7 +1295,7 @@ impl SpectrumAnalysis {
     /// for the rows used.
     #[must_use]
     pub fn saveable_columns(&self) -> Vec<ReportColumn> {
-        let v = self.data.view();
+        let v = &self.data;
         let get = |f: &dyn Fn(&Signal, &SpectrumCurve) -> Option<Vec<f64>>| {
             v.spread(|k| self.results[k].as_ref().ok().and_then(|c| f(&v.signals[k], c)))
         };
@@ -1334,7 +1323,7 @@ impl SpectrumAnalysis {
                 "smoothed",
                 "Save smoothed values",
                 format!("{} smoothed", v.y_name),
-                get(&|_, c| Some(c.smoothed.clone())),
+                get(&|_, c| c.was_smoothed.then(|| c.smoothed.clone())),
             ));
         }
         if self.request.fit.is_some() {
@@ -1365,7 +1354,7 @@ impl SpectrumAnalysis {
     /// Report sections.
     #[must_use]
     pub fn sections(&self) -> Vec<ReportSection> {
-        let v = self.data.view();
+        let v = &self.data;
         let grouped = v.group_name.is_some();
         let mut out = Vec::new();
         // Summary.
@@ -1449,14 +1438,33 @@ impl SpectrumAnalysis {
         ));
         // Batch table of fitted parameters.
         if self.request.fit.is_some() && grouped {
-            out.extend(self.batch_table(&v));
+            out.extend(self.batch_table(v));
         }
         // Per curve plots and fit details.
         for (s, r) in v.signals.iter().zip(&self.results).take(MAX_PLOTS) {
             let Ok(c) = r else { continue };
-            out.extend(self.curve_sections(&v, s, c));
+            out.extend(self.curve_sections(v, s, c));
         }
-        out.extend(note_section(SectionKind::SignalNotes, v.notes()));
+        let mut notes = v.notes();
+        if let Some((w, _)) = self.request.detection.smoothing {
+            notes.extend(spacing_note(v));
+            let short: Vec<String> = v
+                .signals
+                .iter()
+                .zip(&self.results)
+                .filter(|(_, r)| r.as_ref().is_ok_and(|c| !c.was_smoothed))
+                .map(|(s, _)| v.label(s))
+                .collect();
+            if !short.is_empty() {
+                notes.push(format!(
+                    "{} {} fewer points than the smoothing window ({w}), so {} peaks were found without smoothing.",
+                    short.join(", "),
+                    if short.len() == 1 { "has" } else { "have" },
+                    if short.len() == 1 { "its" } else { "their" },
+                ));
+            }
+        }
+        out.extend(note_section(SectionKind::SignalNotes, notes));
         out
     }
 
@@ -1520,7 +1528,7 @@ impl SpectrumAnalysis {
             y_label: corrected_label.clone(),
             points: v.row_points(s, &c.corrected),
             line: Some(line(&s.x, &c.smoothed)),
-            line_name: Some(if self.request.detection.smoothing.is_some() {
+            line_name: Some(if c.was_smoothed {
                 "Smoothed (Savitzky–Golay)".to_owned()
             } else {
                 "Spectrum".to_owned()

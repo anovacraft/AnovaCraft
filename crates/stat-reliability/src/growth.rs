@@ -386,8 +386,34 @@ pub fn cramer_von_mises_statistic(ratios: &[f64]) -> f64 {
 /// Replicates in the simulated null distribution of `C²_M`.
 const CVM_REPLICATES: usize = 20_000;
 
+/// Null distributions kept for reuse: each depends only on `M` (and is
+/// seeded), so phases and refits with the same `M` share one simulation.
+const CVM_CACHE_SIZE: usize = 32;
+
+/// [`simulate_cramer_von_mises_null`] for `m`, from the cache when it was
+/// simulated before.
+fn cramer_von_mises_null(m: usize) -> std::sync::Arc<Vec<f64>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    /// Simulated distributions by `M`, oldest first.
+    type Entries = Mutex<Vec<(usize, Arc<Vec<f64>>)>>;
+    static CACHE: OnceLock<Entries> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Some(found) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|e| e.0 == m) {
+        return Arc::clone(&found.1);
+    }
+    let null = Arc::new(simulate_cramer_von_mises_null(m));
+    let mut entries = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !entries.iter().any(|e| e.0 == m) {
+        if entries.len() >= CVM_CACHE_SIZE {
+            entries.remove(0);
+        }
+        entries.push((m, Arc::clone(&null)));
+    }
+    null
+}
+
 /// Simulated null distribution of `C²_M`, sorted (seeded, so repeatable).
-fn cramer_von_mises_null(m: usize) -> Vec<f64> {
+fn simulate_cramer_von_mises_null(m: usize) -> Vec<f64> {
     let mut rng = Rng::new(0xC2A3_5A11_0000_0000 ^ m as u64);
     let mut u = vec![0.0; m];
     let mut out: Vec<f64> = (0..CVM_REPLICATES)
@@ -424,6 +450,16 @@ pub fn cramer_von_mises_test(ratios: &[f64], alpha: f64) -> CramerVonMises {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second test with the same number of failures reuses the simulated
+    /// null distribution, which equals a fresh simulation.
+    #[test]
+    fn cramer_von_mises_null_is_simulated_once_per_count() {
+        let first = cramer_von_mises_null(17);
+        let again = cramer_von_mises_null(17);
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        assert_eq!(*first, simulate_cramer_von_mises_null(17));
+    }
 
     /// Reference values below were computed independently from the closed
     /// forms in Crow (1974) with Python's standard library

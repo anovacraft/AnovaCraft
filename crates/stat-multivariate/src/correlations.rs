@@ -24,7 +24,8 @@
 //! of the `p − 2` variables partialled out (Anderson, *An Introduction to
 //! Multivariate Statistical Analysis*, 3rd ed., §4.3).
 
-use stat_core::correlation::{Correlation, pearson, spearman};
+use rayon::prelude::*;
+use stat_core::correlation::{Correlation, average_ranks, pearson, spearman, spearman_from_ranks};
 use stat_core::distributions::StudentsT;
 use stat_core::summation::sum_iter;
 use stat_core::{Result, StatError};
@@ -191,9 +192,17 @@ pub fn correlation_matrix(columns: &[Vec<f64>], missing: MissingRows, level: f64
         means.push(m);
         std_devs.push(sd);
     }
-    let mut pairs = vec![vec![None; p]; p];
-    for i in 0..p {
-        for j in i + 1..p {
+    // Each column's ranks over its own rows serve every pair whose rows are
+    // the same (all pairs when rows are dropped listwise or nothing is
+    // missing); only pairs that lose rows to the other column rank afresh.
+    let ranks: Vec<Vec<f64>> = (0..p)
+        .into_par_iter()
+        .map(|j| average_ranks(&rows_of(&[j]).iter().map(|&r| columns[j][r]).collect::<Vec<_>>()))
+        .collect();
+    let all: Vec<(usize, usize)> = (0..p).flat_map(|i| (i + 1..p).map(move |j| (i, j))).collect();
+    let computed: Vec<PairCorrelation> = all
+        .par_iter()
+        .map(|&(i, j)| {
             let rows = rows_of(&[i, j]);
             let x: Vec<f64> = rows.iter().map(|&r| columns[i][r]).collect();
             let y: Vec<f64> = rows.iter().map(|&r| columns[j][r]).collect();
@@ -208,15 +217,18 @@ pub fn correlation_matrix(columns: &[Vec<f64>], missing: MissingRows, level: f64
                 },
                 |s| s.covariance,
             );
-            let pair = PairCorrelation {
-                n: rows.len(),
-                pearson: summary.map(|s| s.correlation),
-                spearman: spearman(&x, &y, level).ok(),
-                covariance,
+            let spearman = if rows.len() == counts[i] && rows.len() == counts[j] {
+                spearman_from_ranks(&ranks[i], &ranks[j], level).ok()
+            } else {
+                spearman(&x, &y, level).ok()
             };
-            pairs[i][j] = Some(pair);
-            pairs[j][i] = Some(pair);
-        }
+            PairCorrelation { n: rows.len(), pearson: summary.map(|s| s.correlation), spearman, covariance }
+        })
+        .collect();
+    let mut pairs = vec![vec![None; p]; p];
+    for (&(i, j), pair) in all.iter().zip(computed) {
+        pairs[i][j] = Some(pair);
+        pairs[j][i] = Some(pair);
     }
     let partial = if p > 2 { partial_correlations(columns, &complete)? } else { None };
     Ok(CorrelationMatrix { missing, level, complete_rows: complete.len(), counts, means, std_devs, pairs, partial })
@@ -263,6 +275,32 @@ fn partial_correlations(columns: &[Vec<f64>], rows: &[usize]) -> Result<Option<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ranks reused across pairs give the same Spearman correlations as
+    /// ranking each pair's rows afresh, with and without missing values.
+    #[test]
+    fn shared_ranks_equal_per_pair_ranks() {
+        let mut rng = stat_core::rng::Rng::new(8);
+        let mut cols: Vec<Vec<f64>> = (0..5).map(|_| (0..40).map(|_| (rng.normal() * 3.0).round()).collect()).collect();
+        cols[3][7] = f64::NAN;
+        cols[4][11] = f64::NAN;
+        for missing in [MissingRows::Pairwise, MissingRows::Listwise] {
+            let m = correlation_matrix(&cols, missing, 0.95).unwrap();
+            for i in 0..5 {
+                for j in i + 1..5 {
+                    let rows: Vec<usize> = (0..40)
+                        .filter(|&r| match missing {
+                            MissingRows::Pairwise => !cols[i][r].is_nan() && !cols[j][r].is_nan(),
+                            MissingRows::Listwise => cols.iter().all(|c| !c[r].is_nan()),
+                        })
+                        .collect();
+                    let x: Vec<f64> = rows.iter().map(|&r| cols[i][r]).collect();
+                    let y: Vec<f64> = rows.iter().map(|&r| cols[j][r]).collect();
+                    assert_eq!(m.pairs[i][j].unwrap().spearman, spearman(&x, &y, 0.95).ok());
+                }
+            }
+        }
+    }
 
     const NAN: f64 = f64::NAN;
 

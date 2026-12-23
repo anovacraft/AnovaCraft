@@ -212,13 +212,33 @@ fn numeric_rows(table: &DataTable, states: &RowStateManager, i: usize) -> Result
     Ok((rows, values))
 }
 
+/// The complete pairs `(a, b)` of columns `a` and `b`: rows not excluded
+/// with a finite value in both, in one pass.
+fn paired_values(table: &DataTable, states: &RowStateManager, a: usize, b: usize) -> Result<Vec<(f64, f64)>> {
+    let numeric = |i: usize| {
+        let c = table.column(i).ok_or_else(|| invalid("no such column"))?;
+        c.as_numeric().ok_or_else(|| invalid(format!("{} must be numeric", c.name)))
+    };
+    let (va, vb) = (numeric(a)?, numeric(b)?);
+    Ok((0..table.n_rows())
+        .filter(|&r| !states.is_excluded(r) && va[r].is_finite() && vb[r].is_finite())
+        .map(|r| (va[r], vb[r]))
+        .collect())
+}
+
 /// Levels (natural order) of column `i` on `rows`, and each row's level.
 fn levels_of(table: &DataTable, i: usize, rows: &[usize]) -> Result<(Vec<String>, Vec<usize>)> {
     let c = table.column(i).ok_or_else(|| invalid("no such column"))?;
     let mut levels: Vec<String> = rows.iter().map(|&r| c.level_text(r)).collect();
     levels.sort_by(|a, b| natural_order(a, b));
     levels.dedup();
-    let codes = rows.iter().map(|&r| levels.iter().position(|l| *l == c.level_text(r)).unwrap_or(0)).collect();
+    let codes = rows
+        .iter()
+        .map(|&r| {
+            let t = c.level_text(r);
+            levels.binary_search_by(|l| natural_order(l, &t)).unwrap_or(0)
+        })
+        .collect();
     Ok((levels, codes))
 }
 
@@ -267,7 +287,7 @@ fn probability(p: f64) -> String {
     } else if p > 1.0 - 1e-4 {
         "> 0.9999".to_owned()
     } else {
-        format!("{p:.4}")
+        crate::format::format_fixed(p, 4)
     }
 }
 
@@ -275,6 +295,9 @@ fn probability(p: f64) -> String {
 pub(crate) fn format_bf(bf: f64) -> String {
     if !bf.is_finite() {
         return if bf > 0.0 { "∞".to_owned() } else { "—".to_owned() };
+    }
+    if crate::format::full_precision() {
+        return crate::format::format_exact(bf);
     }
     if bf >= 1e6 || (bf > 0.0 && bf < 1e-4) { format!("{bf:.3e}") } else { format_number(bf, 4) }
 }
@@ -810,10 +833,8 @@ fn estimate_mean(
     }
     let (values, label) = match r.second {
         Some(second) => {
-            let (r1, y1) = numeric_rows(table, states, r.response)?;
-            let (r2, y2) = numeric_rows(table, states, second)?;
             let d: Vec<f64> =
-                r1.iter().zip(&y1).filter_map(|(row, a)| r2.iter().position(|x| x == row).map(|k| a - y2[k])).collect();
+                paired_values(table, states, r.response, second)?.into_iter().map(|(a, b)| a - b).collect();
             (d, format!("{name} − {}", column_name(table, second)))
         }
         None => (numeric_rows(table, states, r.response)?.1, name.clone()),
@@ -1369,10 +1390,8 @@ fn run_factor(
             (format!("Bayes Factor t Test: {}", name(*column)), test, "δ", "Prior scale r")
         }
         BayesTestKind::Paired { first, second } => {
-            let (r1, y1) = numeric_rows(table, states, *first)?;
-            let (r2, y2) = numeric_rows(table, states, *second)?;
             let d: Vec<f64> =
-                r1.iter().zip(&y1).filter_map(|(row, a)| r2.iter().position(|x| x == row).map(|k| a - y2[k])).collect();
+                paired_values(table, states, *first, *second)?.into_iter().map(|(a, b)| a - b).collect();
             let (t, st) = t_stats(&d, 0.0)?;
             let mut data = TextTable::new(["Difference", "Pairs", "Mean", "SD", "t"]);
             data.push([
@@ -1433,13 +1452,7 @@ fn run_factor(
             (title, test, "δ", "Prior scale r")
         }
         BayesTestKind::Correlation { x, y } => {
-            let (rx, vx) = numeric_rows(table, states, *x)?;
-            let (ry, vy) = numeric_rows(table, states, *y)?;
-            let pairs: Vec<(f64, f64)> = rx
-                .iter()
-                .zip(&vx)
-                .filter_map(|(row, a)| ry.iter().position(|q| q == row).map(|k| (*a, vy[k])))
-                .collect();
+            let pairs = paired_values(table, states, *x, *y)?;
             let n = pairs.len() as f64;
             if n < 3.0 {
                 return Err(invalid("a correlation needs at least three complete pairs"));
@@ -1577,7 +1590,22 @@ fn contingency(
     let mut t = TextTable::new(["Sampling plan", "BF₁₀", "BF₀₁", "ln BF₁₀", "Evidence", ""]);
     let mut chosen = (0.0, 0.0);
     for plan in [Sampling::FixedRows, Sampling::FixedColumns, Sampling::JointMultinomial, Sampling::Poisson] {
-        let ln = bayes_factor::ln_contingency(&counts, plan, r.scale)?;
+        let ln = match bayes_factor::ln_contingency(&counts, plan, r.scale) {
+            Ok(ln) => ln,
+            Err(e) if plan == sampling => return Err(e),
+            Err(_) => {
+                let minimum = bayes_factor::minimum_concentration(rl.len(), cl.len(), plan);
+                t.push([
+                    sampling_label(plan).to_owned(),
+                    "—".to_owned(),
+                    "—".to_owned(),
+                    "—".to_owned(),
+                    format!("needs a > {}", format_number(minimum, 4)),
+                    String::new(),
+                ]);
+                continue;
+            }
+        };
         let bf = ln.exp();
         if plan == sampling {
             chosen = (bf, ln);
@@ -1609,7 +1637,10 @@ fn contingency(
             format_number(r.scale, 4)
         )),
     ));
-    let grid: Vec<f64> = (0..=40).map(|i| 0.1 * 50f64.powf(f64::from(i) / 40.0)).collect();
+    // From 0.1 (or just above the smallest a that keeps the margin priors
+    // proper) to 5, evenly on the log scale.
+    let low = 0.1_f64.max(1.02 * bayes_factor::minimum_concentration(rl.len(), cl.len(), sampling));
+    let grid: Vec<f64> = (0..=40).map(|i| low * (5.0 / low).powf(f64::from(i) / 40.0)).collect();
     let mut points = Vec::new();
     for a in grid {
         points.push((a, bayes_factor::ln_contingency(&counts, sampling, a)?));
@@ -1715,6 +1746,19 @@ mod tests {
             let rep = run(&t, BayesRequest::Factor(r));
             assert!(rep.sections().iter().any(|s| s.kind == SectionKind::BayesRobustness), "{}", rep.title());
             assert!(rep.sections().iter().any(|s| s.kind == SectionKind::BayesFactor));
+        }
+        // Contingency robustness curves stay where the margin priors are
+        // proper (a > 0.5 for a 2 × 2 table), so every point is finite.
+        for sampling in [Sampling::FixedRows, Sampling::FixedColumns, Sampling::JointMultinomial, Sampling::Poisson] {
+            let mut r =
+                BayesFactorRequest::new(BayesTestKind::Contingency { rows: 1, columns: 3, frequency: None, sampling });
+            r.direction = Direction::TwoSided;
+            let rep = run(&t, BayesRequest::Factor(r));
+            let sections = rep.sections();
+            let plot = sections.iter().find(|s| s.kind == SectionKind::BayesRobustness).unwrap();
+            let SectionContent::Plot(p) = &plot.content else { panic!() };
+            let line = p.line.as_ref().unwrap();
+            assert!(line[0][0] > 0.5 && line.iter().all(|q| q[1].is_finite()), "{sampling:?}: {line:?}");
         }
         // The two-sample BF matches the engine on the pooled t.
         let rep =

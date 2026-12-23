@@ -51,7 +51,7 @@
 
 use stat_core::distribution_fit::{FitFamily, FittedDistribution, fit_distribution};
 use stat_core::optimize::minimize_in_box;
-use stat_core::special::{ln_beta, ln_gamma};
+use stat_core::special::{ln_beta, ln_gamma, regularized_gamma_q, regularized_incomplete_beta};
 use stat_core::{Result, StatError};
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -118,6 +118,16 @@ impl CountFamily {
         }
     }
 }
+
+/// Counts up to which [`CountFit::quantile`] sums probabilities one by one
+/// before turning to the closed-form distribution function.
+const SUMMED_COUNTS: f64 = 10_000.0;
+
+/// Most samples taken in one reading of positives. The beta-binomial has no
+/// closed-form distribution function, so its limits are found by summing
+/// probabilities, as many as the samples taken at worst; a value of 10¹⁵⁰
+/// (a mistyped cell) never finished.
+pub const MAX_SAMPLES_TAKEN: f64 = 100_000.0;
 
 /// A fitted count or positive-sample distribution.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,14 +211,47 @@ impl CountFit {
         }
     }
 
+    /// `P(X ≤ x)` in closed form (`None` for the beta-binomial, which has
+    /// none): Poisson `Q(x + 1, λ)`, the upper regularized incomplete gamma
+    /// function; negative binomial `I_{k/(k+μ)}(k, x + 1)`, the regularized
+    /// incomplete beta function; zero-inflated forms `π + (1 − π)·F(x)`;
+    /// binomial with `n = trials`, `I_{1−p}(n − x, x + 1)` below `n`.
+    fn count_cdf(&self, x: f64, trials: f64) -> Option<f64> {
+        let poisson = |x: f64| {
+            if self.mean == 0.0 { Some(1.0) } else { regularized_gamma_q(x + 1.0, self.mean).ok() }
+        };
+        let negative_binomial =
+            |x: f64| regularized_incomplete_beta(self.size, x + 1.0, self.size / (self.size + self.mean)).ok();
+        let pi = self.zero_inflation;
+        match self.family {
+            CountFamily::Poisson => poisson(x),
+            CountFamily::NegativeBinomial => negative_binomial(x),
+            CountFamily::ZeroInflatedPoisson => poisson(x).map(|f| pi + (1.0 - pi) * f),
+            CountFamily::ZeroInflatedNegativeBinomial => negative_binomial(x).map(|f| pi + (1.0 - pi) * f),
+            CountFamily::Binomial if x >= trials => Some(1.0),
+            CountFamily::Binomial => regularized_incomplete_beta(trials - x, x + 1.0, 1.0 - self.mean).ok(),
+            CountFamily::BetaBinomial => None,
+        }
+    }
+
     /// The smallest `L` with `P(X ≤ L) ≥ q` (`trials` samples taken for
     /// positives); `NaN` unless `0 < q < 1`.
+    ///
+    /// Small limits are found by summing the probabilities from 0. A family
+    /// whose limit lies beyond [`SUMMED_COUNTS`] (particle counts run into
+    /// the millions) is finished by bisection on its closed-form distribution
+    /// function, so the time does not grow with the counts; `NaN` if that
+    /// function cannot be evaluated. The beta-binomial, without one, is
+    /// summed to the end, so it is `NaN` (as is the binomial) for more than
+    /// [`MAX_SAMPLES_TAKEN`] samples taken.
     #[must_use]
     pub fn quantile(&self, q: f64, trials: f64) -> f64 {
         if !(q > 0.0 && q < 1.0) {
             return f64::NAN;
         }
+        let target = q * (1.0 - 1e-12);
         let top = match self.family {
+            CountFamily::Binomial | CountFamily::BetaBinomial if trials.is_nan() || trials > MAX_SAMPLES_TAKEN => return f64::NAN,
             CountFamily::Binomial | CountFamily::BetaBinomial => trials,
             _ => f64::INFINITY,
         };
@@ -216,11 +259,43 @@ impl CountFit {
         let mut x = 0.0;
         loop {
             total += self.ln_pmf(x, trials).exp();
-            if total >= q * (1.0 - 1e-12) || x >= top || x > 1e7 {
+            if total >= target || x >= top {
                 return x;
+            }
+            if x >= SUMMED_COUNTS && self.count_cdf(x, trials).is_some() {
+                break;
             }
             x += 1.0;
         }
+        // P(X ≤ lo) < target ≤ P(X ≤ hi): widen hi by doubling, then bisect
+        // on whole numbers.
+        let reached = |x: f64| self.count_cdf(x, trials).map(|f| f >= target);
+        let mut lo = x;
+        let mut hi = (2.0 * x).max(self.expected(trials).ceil());
+        loop {
+            match reached(hi) {
+                Some(true) => break,
+                Some(false) if hi < 1e300 => {
+                    lo = hi;
+                    hi *= 2.0;
+                }
+                _ => return f64::NAN,
+            }
+        }
+        while hi - lo > 1.0 {
+            // Whole numbers stay exact below 2⁵³; beyond that the spacing of
+            // doubles ends the loop.
+            let mid = (lo + 0.5 * (hi - lo)).floor();
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            match reached(mid) {
+                Some(true) => hi = mid,
+                Some(false) => lo = mid,
+                None => return f64::NAN,
+            }
+        }
+        hi
     }
 
     /// The parameters with their names.
@@ -368,6 +443,11 @@ pub fn fit_positives(positives: &[f64], trials: &[f64], family: CountFamily) -> 
     }
     if trials.iter().zip(positives).any(|(n, x)| !(n.is_finite() && *n >= 1.0 && n.fract() == 0.0 && x <= n)) {
         return Err(invalid("samples taken must be whole numbers of at least one, and no fewer than the positives"));
+    }
+    if let Some(n) = trials.iter().find(|&&n| n > MAX_SAMPLES_TAKEN) {
+        return Err(invalid(format!(
+            "samples taken must be at most {MAX_SAMPLES_TAKEN} per reading (a reading has {n})"
+        )));
     }
     let n = positives.len();
     let p = positives.iter().sum::<f64>() / trials.iter().sum::<f64>();

@@ -297,18 +297,23 @@ fn report_body(r: HtmlReport<'_>, source: HtmlSource<'_>, level: u8) -> String {
             &[]
         }
     };
+    // Plots drawn as on screen: rows outside the report's own filter hidden.
+    let rows = match source.data {
+        Some(table) => r.saved.plot_rows(table, source.rows),
+        None => std::borrow::Cow::Borrowed(source.rows),
+    };
     for (i, s) in sections.iter().enumerate() {
         if r.closed.contains(&i) {
             continue;
         }
         let _ = write!(out, "<section>\n<h{level}>{}</h{level}>\n", escape(&s.title));
-        out.push_str(&section_body(s, source));
+        out.push_str(&section_body(s, &rows, r.saved.saved_plot_style(sections, i)));
         out.push_str("</section>\n");
     }
     out
 }
 
-fn section_body(s: &ReportSection, source: HtmlSource<'_>) -> String {
+fn section_body(s: &ReportSection, rows: &RowStateManager, style: Option<&crate::plot_style::PlotStyle>) -> String {
     match &s.content {
         SectionContent::Table(t) => html_table(t),
         SectionContent::Note(n) => {
@@ -317,7 +322,19 @@ fn section_body(s: &ReportSection, source: HtmlSource<'_>) -> String {
         }
         SectionContent::Formula(f) => format!("<pre class=\"formula\"><code>{}</code></pre>\n", escape(f)),
         other => {
-            let mut out = match section_figure(s, Some(source.rows), VectorFormat::Svg) {
+            // Drawn as Save plot as draws it, with the plot's saved settings;
+            // the heading above it carries the section's title.
+            let figure = match style {
+                Some(style) => crate::report_figure::section_figure_styled(
+                    s,
+                    Some(rows),
+                    VectorFormat::Svg,
+                    crate::report_figure::styled_layout(s, Some(rows), style),
+                    &style.reference,
+                ),
+                None => section_figure(s, Some(rows), VectorFormat::Svg),
+            };
+            let mut out = match figure {
                 Some(svg) => format!("<figure class=\"plot\">{}</figure>\n", inline_svg(&svg)),
                 None => String::new(),
             };
@@ -377,7 +394,15 @@ fn inline_svg(svg: &[u8]) -> String {
     for attr in [" xmlns=\"http://www.w3.org/2000/svg\"", " xmlns:xlink=\"http://www.w3.org/1999/xlink\""] {
         out = out.replace(attr, "");
     }
-    out
+    // Each figure numbers its clip paths from c1, and in one page an id
+    // refers to its first element, so later figures would be clipped to the
+    // first one's plot area. Prefix the ids with a hash of the figure: figures
+    // that differ get their own ids, and identical ones share identical clip
+    // rectangles. The hash (64-bit FNV-1a) is fixed, so the page stays the
+    // same from one export to the next.
+    let hash = out.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let prefix = format!("f{hash:016x}");
+    out.replace("id=\"c", &format!("id=\"{prefix}c")).replace("url(#c", &format!("url(#{prefix}c"))
 }
 
 /// `text` with `&`, `<`, `>`, `"` and `'` escaped, for HTML text and
@@ -730,5 +755,24 @@ mod tests {
         assert!(!html.contains("<script") && !html.contains("http://") && !html.contains("https://"));
         // Reading order: the heading comes before the first report.
         assert!(html.find("Greenhouse trial").unwrap() < html.find("class=\"tile\" style").unwrap());
+    }
+
+    /// Figures inlined in one page get their own clip-path ids, so a later
+    /// figure is not clipped to the first one's plot area.
+    #[test]
+    fn inlined_figures_have_their_own_clip_ids() {
+        let figure = |w: u32| format!(
+            "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\"><clipPath id=\"c1\">\
+             <rect width=\"{w}\"/></clipPath><g clip-path=\"url(#c1)\"></g></svg>"
+        );
+        let (a, b) = (inline_svg(figure(100).as_bytes()), inline_svg(figure(200).as_bytes()));
+        let id = |s: &str| s[s.find("id=\"").unwrap() + 4..].split('"').next().unwrap().to_owned();
+        assert_ne!(id(&a), id(&b));
+        for s in [&a, &b] {
+            assert!(s.contains(&format!("url(#{})", id(s))), "{s}");
+            assert!(!s.contains("xmlns"));
+        }
+        // The same figure gets the same ids, so a page is reproducible.
+        assert_eq!(a, inline_svg(figure(100).as_bytes()));
     }
 }

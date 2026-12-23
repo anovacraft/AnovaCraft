@@ -234,13 +234,14 @@ impl GaussianMixtureAnalysis {
             data.clone()
         };
         // A small ridge keeps covariance estimates positive definite: 10⁻⁶
-        // of the average variance of the fitted columns.
-        let scale = if request.standardize { 1.0 } else { sd.iter().map(|s| s * s).sum::<f64>() / p as f64 };
+        // of each fitted column's variance, so that columns in very
+        // different units each keep their own covariances.
         let base = MixtureOptions {
             starts: request.starts,
             start: request.start,
             seed: request.seed,
-            ridge: 1e-6 * scale.max(f64::MIN_POSITIVE),
+            ridge: 1e-6,
+            relative_ridge: true,
             ..MixtureOptions::new(1, CovarianceStructure::Vvv)
         };
         let ks: Vec<usize> = (request.min_components..=request.max_components).collect();
@@ -483,11 +484,10 @@ impl GaussianMixtureAnalysis {
                 items.push((x, y, String::new(), g));
             }
         }
-        if let Some(chosen) = self.selection.candidates.get(self.selection.best) {
-            if let (Some(b), Some(g)) = (self.bic_of(chosen), structures.iter().position(|s| *s == chosen.structure)) {
+        if let Some(chosen) = self.selection.candidates.get(self.selection.best)
+            && let (Some(b), Some(g)) = (self.bic_of(chosen), structures.iter().position(|s| *s == chosen.structure)) {
                 items.push((chosen.k as f64, b, "chosen".to_owned(), g));
             }
-        }
         let ks = self.request.min_components..=self.request.max_components;
         let plot = PlotSpec {
             x_label: "Components".to_owned(),
@@ -686,6 +686,44 @@ mod tests {
             for (u, v) in m.iter().zip(n) {
                 assert!((u - v).abs() < 1e-3 * (1.0 + v.abs()), "{u} vs {v}");
             }
+        }
+    }
+
+    /// The ridge follows each column's units: one column in units 10⁸
+    /// times smaller than the other keeps its own covariances (fix-plan
+    /// D28, 244). Before, the shared ridge (10⁻⁶ of the mean variance) was
+    /// 10⁴ times that column's variance.
+    #[test]
+    fn covariances_do_not_depend_on_units() {
+        let s = sample();
+        let t = &s.table;
+        let (a, b) = (t.find("CD4 marker").unwrap(), t.find("CD8 marker").unwrap());
+        let col = |j: usize, k: f64| -> Vec<f64> {
+            t.column(j).unwrap().as_numeric().unwrap().iter().map(|v| v * k).collect()
+        };
+        let (big, small) = (col(a, 1e4), col(b, 1e-4));
+        let scaled = DataTable::new(
+            "s",
+            vec![stat_data::Column::numeric("big", big.clone()), stat_data::Column::numeric("small", small.clone())],
+        )
+        .unwrap();
+        // One full component: its covariance is the sample covariance (with
+        // divisor n) in each column's own units.
+        let req = GaussianMixtureRequest {
+            min_components: 1,
+            max_components: 1,
+            structures: vec![CovarianceStructure::Vvv],
+            ..GaussianMixtureRequest::new(vec![0, 1])
+        };
+        let x = GaussianMixtureAnalysis::run(&scaled, &RowStateManager::new(t.n_rows()), &req).unwrap();
+        let ml_var = |v: &[f64]| {
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64
+        };
+        let cov = &x.chosen().covariances[0];
+        for (k, v) in [(0, &big), (1, &small)] {
+            let rel = cov[k][k] / ml_var(v) - 1.0;
+            assert!(rel.abs() < 1e-5, "column {k}: {} vs {} ({rel})", cov[k][k], ml_var(v));
         }
     }
 

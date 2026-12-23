@@ -31,6 +31,7 @@ fn close(got: &[Vec<f64>], want: &[Vec<f64>], tol: f64, what: &str) {
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         assert_eq!(g.len(), w.len(), "{what} row {i} length");
         for (j, (a, b)) in g.iter().zip(w).enumerate() {
+            stat_core::accuracy::record_value(file!(), &format!("{what}[{i}][{j}]"), *a, *b, tol);
             assert!((a - b).abs() <= tol, "{what}[{i}][{j}]: {a} vs {b}");
         }
     }

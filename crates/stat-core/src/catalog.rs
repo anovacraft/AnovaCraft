@@ -50,7 +50,11 @@
 //! adding the shift or a Poisson number of extra degrees of freedom, the
 //! studentized range as the range of `k` normals over `√(χ²/ν)`).
 
-use crate::discrete::{beta_quantile, binomial_cdf, binomial_pmf, hypergeometric_pmf, poisson_cdf, poisson_pmf};
+use crate::portable::PortableMath;
+use crate::discrete::{
+    beta_quantile, binomial_cdf, binomial_pmf, binomial_sf_inclusive, hypergeometric_pmf, poisson_cdf, poisson_pmf,
+    poisson_sf_inclusive,
+};
 use crate::distribution_fit::{FitFamily, FittedDistribution};
 use crate::distributions::{ChiSquared, ContinuousDistribution, FisherSnedecor, Normal, StudentsT};
 use crate::error::{Result, invalid};
@@ -669,6 +673,16 @@ impl Distribution {
             Inner::Ncf(d) => d.sf(x),
             Inner::Range(r) => r.sf(x),
             Inner::Beta(a, b) => regularized_incomplete_beta_pair(*b, *a, 1.0 - x, x),
+            // The discrete upper tails come from their own incomplete gamma
+            // and beta forms, or a sum of the masses above x, rather than
+            // 1 − F(x), which loses every digit once F(x) is within an ulp of 1.
+            Inner::Binomial(n, prob) => binomial_sf_inclusive(x.floor() as u64 + 1, *n, *prob),
+            Inner::Poisson(m) => poisson_sf_inclusive(x.floor() as u64 + 1, *m),
+            Inner::Hyper(n, k, d) => {
+                let high = (*k).min(*d);
+                let from = x.floor() as u64 + 1;
+                Ok((from..=high).rev().map(|j| hypergeometric_pmf(j, *n, *k, *d).unwrap_or(0.0)).sum::<f64>().min(1.0))
+            }
             _ => Ok(1.0 - self.cdf(x)),
         };
         v.map_or(f64::NAN, |p| p.clamp(0.0, 1.0))
@@ -763,25 +777,34 @@ impl Distribution {
     }
 
     /// Smallest whole `x` with `F(x) ≥ p`, by doubling and bisection.
+    /// Above the median the test is the equivalent `1 − F(x) ≤ 1 − p` on the
+    /// survival function, whose small values keep their relative precision
+    /// where `F(x)` is within an ulp of 1.
     fn discrete_quantile(&self, p: f64) -> f64 {
         let (lo_s, hi_s) = self.support();
         // A little slack so rounding in F does not skip a value.
-        let target = p * (1.0 - 64.0 * f64::EPSILON);
+        let below: Box<dyn Fn(f64) -> bool + '_> = if p > 0.5 {
+            let target = (1.0 - p) * (1.0 + 64.0 * f64::EPSILON);
+            Box::new(move |x| self.sf(x) > target)
+        } else {
+            let target = p * (1.0 - 64.0 * f64::EPSILON);
+            Box::new(move |x| self.cdf(x) < target)
+        };
         let mut lo = lo_s;
-        if self.cdf(lo) >= target {
+        if !below(lo) {
             return lo;
         }
         let mut step = 1.0;
         let mut hi = (lo + step).min(hi_s);
-        while self.cdf(hi) < target && hi < hi_s {
+        while below(hi) && hi < hi_s {
             lo = hi;
             step *= 2.0;
             hi = (hi + step).min(hi_s);
         }
-        // Invariant: F(lo) < target ≤ F(hi).
+        // Invariant: lo is below the quantile, hi is not.
         while hi - lo > 1.0 {
             let mid = (0.5 * (lo + hi)).floor();
-            if self.cdf(mid) < target {
+            if below(mid) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -1007,7 +1030,7 @@ fn beta_density(x: f64, a: f64, b: f64) -> f64 {
         return if (x == 0.0 && a < 1.0) || (x == 1.0 && b < 1.0) {
             f64::INFINITY
         } else if (x == 0.0 && a == 1.0) || (x == 1.0 && b == 1.0) {
-            (-ln_beta(a, b)).exp()
+            (-ln_beta(a, b)).p_exp()
         } else {
             0.0
         };
@@ -1033,7 +1056,7 @@ fn log_logistic_variance_factor(a: f64) -> f64 {
         let a2 = a * a;
         return a2 * COEFFICIENTS.iter().rev().fold(0.0, |acc, &c| acc * a2 + c);
     }
-    2.0 * a / (2.0 * a).sin() - (a / a.sin()).powi(2)
+    2.0 * a / (2.0 * a).p_sin() - (a / a.p_sin()).powi(2)
 }
 
 fn chi_square_density(x: f64, k: f64) -> f64 {
@@ -1051,7 +1074,7 @@ fn chi_square_density(x: f64, k: f64) -> f64 {
 /// `G(k + 1)·U^{1/k}`, formed in log space by [`ln_gamma_variate`]).
 fn gamma_variate(rng: &mut Rng, shape: f64) -> f64 {
     if shape < 1.0 {
-        return ln_gamma_variate(rng, shape).exp();
+        return ln_gamma_variate(rng, shape).p_exp();
     }
     marsaglia_tsang(rng, shape)
 }
@@ -1062,19 +1085,19 @@ fn gamma_variate(rng: &mut Rng, shape: f64) -> f64 {
 fn ln_gamma_variate(rng: &mut Rng, shape: f64) -> f64 {
     if shape < 1.0 {
         let g = ln_gamma_variate(rng, shape + 1.0);
-        return g + open_uniform(rng).ln() / shape;
+        return g + open_uniform(rng).p_ln() / shape;
     }
-    marsaglia_tsang(rng, shape).ln()
+    marsaglia_tsang(rng, shape).p_ln()
 }
 
 /// `x / (x + y)` from `ln x` and `ln y`, without the 0/0 of two underflowed draws.
 fn ratio_from_logs(lx: f64, ly: f64) -> f64 {
     let d = lx - ly;
     if d < 0.0 {
-        let e = d.exp();
+        let e = d.p_exp();
         e / (1.0 + e)
     } else {
-        1.0 / (1.0 + (-d).exp())
+        1.0 / (1.0 + (-d).p_exp())
     }
 }
 
@@ -1090,7 +1113,7 @@ fn marsaglia_tsang(rng: &mut Rng, shape: f64) -> f64 {
         }
         let v = t * t * t;
         let u = open_uniform(rng);
-        if u.ln() < 0.5 * z * z + d - d * v + d * v.ln() {
+        if u.p_ln() < 0.5 * z * z + d - d * v + d * v.p_ln() {
             return d * v;
         }
     }

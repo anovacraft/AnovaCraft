@@ -3,11 +3,14 @@
 
 use super::*;
 
+/// Accessible name of a new graph's blank plot area.
+const BLANK_PLOT: &str = "Empty plot: drop a column here";
+
 /// Longley with its own reports closed and a graph canvas of Employed
 /// against GNP.
 fn graph() -> Gui {
     let mut gui = Gui::with_sample("Longley");
-    gui.harness.set_size(egui::vec2(1500.0, 1100.0));
+    gui.harness.set_size(egui::vec2(1500.0, 1300.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     let spec = stat_viz::GraphSpec {
@@ -105,12 +108,100 @@ fn columns_dropped_on_the_panels_go_to_the_zone_under_the_pointer() {
     assert_eq!(spec.encoding.y, ["Employed"]);
 }
 
+/// Visualize ▸ Graph canvas opens on a blank plot area: a drawing, a
+/// heading, Choose variables…, drop targets for X, Y and colour, and a
+/// strip for each axis. A column dropped in the middle goes on the
+/// horizontal axis, one dropped on the left strip on the vertical axis,
+/// one on the "Drop for Color / Facets" target colours the points; the
+/// lists of Choose variables… fill both axes at once.
+#[test]
+fn a_new_graph_canvas_opens_on_a_blank_plot_to_drop_columns_on() {
+    let mut gui = Gui::with_sample("Longley");
+    gui.harness.set_size(egui::vec2(1500.0, 1300.0));
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.run();
+    gui.menu(&["Visualize", "Graph canvas…"]);
+    gui.results();
+    let painted = gui.painted_text();
+    for words in [
+        "Drag and drop variables to start plotting",
+        "Drag column here for the vertical axis (Y)",
+        "Drag column here for the horizontal axis (X)",
+        "Drop for X",
+        "Drop for Y",
+        "Drop for Color / Facets",
+    ] {
+        assert!(painted.iter().any(|t| t == words), "{words}: {painted:?}");
+    }
+    assert!(gui.shows("Choose variables…"));
+    let blank = rect(&gui.harness.get_by_label(BLANK_PLOT));
+    assert!(blank.height() >= 300.0 && blank.width() >= 400.0, "a plot-sized area: {blank:?}");
+    gui.shot("graph-blank-plot");
+
+    // Dropped in the middle (away from the targets): the horizontal axis.
+    let from = variable(&gui, "GNP");
+    let middle = egui::pos2(blank.left() + blank.width() * 0.2, blank.top() + blank.height() * 0.2);
+    drag_to(&mut gui, from, middle);
+    assert!(gui.painted_text().iter().any(|t| t == "X axis: GNP"), "the zone says what it does");
+    gui.shot("graph-blank-plot-drop");
+    release(&mut gui, middle);
+    let spec = saved_spec(&gui);
+    assert_eq!(spec.encoding.x, ["GNP"]);
+    assert!(spec.encoding.y.is_empty());
+    assert!(gui.harness.query_by_label(BLANK_PLOT).is_none(), "the graph is drawn now");
+
+    // A fresh graph: dropped on the left strip, the vertical axis.
+    let new_graph = |gui: &mut Gui| {
+        gui.app_mut().documents[active].reports.clear();
+        gui.menu(&["Visualize", "Graph canvas…"]);
+        gui.run();
+        rect(&gui.harness.get_by_label(BLANK_PLOT))
+    };
+    let blank = new_graph(&mut gui);
+    let left = egui::pos2(blank.left() - 20.0, blank.center().y);
+    let from = variable(&gui, "Employed");
+    drag_to(&mut gui, from, left);
+    release(&mut gui, left);
+    let spec = saved_spec(&gui);
+    assert_eq!(spec.encoding.y, ["Employed"]);
+    assert!(spec.encoding.x.is_empty());
+
+    // On the colour target: the points are coloured by it. (The target is
+    // found once the drag is under way and the page has settled.)
+    let blank = new_graph(&mut gui);
+    let from = variable(&gui, "Year");
+    drag_to(&mut gui, from, blank.center());
+    let target = gui
+        .painted_text_rects()
+        .into_iter()
+        .find(|(t, ..)| t == "Drop for Color / Facets")
+        .map(|(_, r, _)| r.center())
+        .expect("the colour target");
+    gui.harness.input_mut().events.push(egui::Event::PointerMoved(target));
+    gui.harness.step();
+    gui.harness.step();
+    assert!(gui.painted_text().iter().any(|t| t == "Color: Year"), "the target says what it does");
+    release(&mut gui, target);
+    assert_eq!(saved_spec(&gui).encoding.color.as_deref(), Some("Year"));
+
+    // Choose variables…: one pick per list, then Draw.
+    new_graph(&mut gui);
+    gui.click("Choose variables…");
+    gui.press("GNP for X axis");
+    gui.press("Employed for Y axis");
+    gui.shot("graph-choose-variables");
+    gui.press("Draw");
+    let spec = saved_spec(&gui);
+    assert_eq!((spec.encoding.x.as_slice(), spec.encoding.y.as_slice()), (&["GNP".to_owned()][..], &["Employed".to_owned()][..]));
+}
+
 /// A column let go over a report plot's axis that shows the report's own
 /// column re-runs the report with the new column in its place.
 #[test]
 fn a_column_dropped_on_a_report_axis_switches_the_report() {
     let mut gui = Gui::with_sample("Plant growth");
-    gui.harness.set_size(egui::vec2(1400.0, 1600.0));
+    gui.harness.set_size(egui::vec2(1400.0, 2000.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     let height = gui.app().documents[active].table.find("Height").unwrap();

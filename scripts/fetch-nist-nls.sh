@@ -19,9 +19,11 @@ for name in "${names[@]}"; do
   echo "fetching $name"
   curl -fsSL "$base/$name.dat" -o "$out.tmp"
   # NIST serves the files with DOS line endings; keep them as text with LF.
-  tr -d '\r' < "$out.tmp" > "$out"
+  # Checked before it replaces the tracked file, so a wrong page leaves it alone.
+  tr -d '\r' < "$out.tmp" > "$out.new"
   rm -f "$out.tmp"
-  grep -q "Residual Sum of Squares" "$out" || { echo "unexpected content in $out" >&2; exit 1; }
+  grep -q "Residual Sum of Squares" "$out.new" || { echo "unexpected content from NIST for $name; $out left as it was" >&2; rm -f "$out.new"; exit 1; }
+  mv "$out.new" "$out"
 done
 echo "Fetched ${#names[@]} files into $dest."
 echo "Check them with: cargo test -p stat-strd --test nls_certified -- --nocapture"

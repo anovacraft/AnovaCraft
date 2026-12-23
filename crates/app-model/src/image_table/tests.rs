@@ -122,6 +122,12 @@ fn grids_rebuild_from_long_tables_with_blanks_and_reject_bad_layouts() {
     // Rows left out by the filter are blank.
     let g2 = PixelGrid::from_columns(&x, &y, &v, &|r| r != 0).unwrap();
     assert!(g2.values[2].is_nan());
+    // Leaving out an edge column, or every other column, keeps the grid.
+    let edge = PixelGrid::from_columns(&x, &y, &v, &|r| x[r] < 1.0).unwrap();
+    assert_eq!((edge.cols, edge.x), (3, (0.0, 0.5)));
+    assert!(edge.values[2].is_nan() && edge.values[5].is_nan());
+    let middle = PixelGrid::from_columns(&x, &y, &v, &|r| x[r] != 0.5).unwrap();
+    assert_eq!((middle.cols, middle.x), (3, (0.0, 0.5)));
     // As an image plot either way up.
     let down = g.raster(true);
     assert_eq!((down.x_range, down.y_range), ((-0.25, 1.25), (1.5, 3.5)));
@@ -135,6 +141,17 @@ fn grids_rebuild_from_long_tables_with_blanks_and_reject_bad_layouts() {
     let same = PixelGrid::from_columns(&[0.0, 0.0], &[1.0, 1.0], &[1.0, 2.0], &|_| true).unwrap_err();
     assert!(same.to_string().contains("rows 1 and 2"), "{same}");
     assert!(PixelGrid::from_columns(&[f64::NAN], &[0.0], &[1.0], &|_| true).is_err());
+}
+
+#[test]
+fn rows_left_out_off_the_grid_are_ignored() {
+    // Row 4 at 0.3 would make 0.5 off a grid of spacing 0.2.
+    let g = PixelGrid::from_columns(&[0.0, 0.5, 1.0, 0.3], &[0.0; 4], &[1.0; 4], &|r| r != 3).unwrap();
+    assert_eq!((g.cols, g.x), (3, (0.0, 0.5)));
+    // One far away would make the grid too large.
+    let far = PixelGrid::from_columns(&[0.0, 1.0, 2.0, 1e9], &[0.0; 4], &[1.0; 4], &|r| r != 3).unwrap();
+    assert_eq!(far.cols, 3);
+    assert!(PixelGrid::from_columns(&[0.0, 0.5, 1.0, 0.3], &[0.0; 4], &[1.0; 4], &|_| true).is_err());
 }
 
 #[test]
@@ -186,4 +203,40 @@ fn columns_are_guessed_by_name() {
 fn files_that_are_not_images_are_refused() {
     assert!(DecodedImage::decode(b"x,y\n1,2\n").is_err());
     assert!(DecodedImage::decode(&[0x89, b'P', b'N', b'G', 0, 0]).is_err());
+}
+
+/// A long, thin image reduced with the default setting: the averaging block
+/// is taller than the image, so it is cut to the image (it read past the
+/// edge and the program stopped).
+#[test]
+fn long_thin_images_reduce_within_the_image() {
+    // 5000 × 3: block 5, one row of 1000 blocks, each 5 × 3 pixels.
+    let img = grey16(5000, 3, |x, y| (x + 1000 * y) as u16);
+    let (t, info) = image_table(&img, "strip", "strip.png", &ImageOpenOptions::default()).unwrap();
+    assert_eq!((info.grid, info.reduction), ((1000, 1), 5));
+    assert_eq!(t.n_rows(), 1000);
+    // First block: x 0..5, y 0..3; mean of x + 1000 y is 2 + 1000.
+    assert_eq!(column(&t, "intensity")[0], 1002.0);
+    assert_eq!(column(&t, "x")[0], 2.0);
+    assert_eq!(column(&t, "y")[0], 1.0);
+    // A 2000 × 1 line scan: block 2 on one row.
+    let line = grey16(2000, 1, |x, _| x as u16);
+    let (t, _) = image_table(&line, "line", "line.png", &ImageOpenOptions::default()).unwrap();
+    assert_eq!(t.n_rows(), 1000);
+    assert_eq!(column(&t, "intensity")[0], 0.5);
+    assert_eq!(column(&t, "y")[0], 0.0);
+}
+
+/// A header declaring 60,000 × 60,000 16-bit colour pixels (29 GB) is
+/// refused before anything that size is allocated.
+#[test]
+fn huge_declared_images_are_refused() {
+    let png = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0xea,
+        0x60, 0x00, 0x00, 0xea, 0x60, 0x10, 0x06, 0x00, 0x00, 0x00, 0xd0, 0x42, 0xa9, 0x01, 0x00, 0x00, 0x00, 0x0b, 0x49,
+        0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x80, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x01, 0x7f, 0x80, 0x74, 0x5e, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let e = DecodedImage::decode(&png).unwrap_err().to_string();
+    assert!(e.contains("could not decode"), "{e}");
 }

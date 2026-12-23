@@ -221,15 +221,25 @@ impl DesignRequest {
     }
 }
 
+/// Most center runs a design takes. Requests from scripts and agents carry
+/// any whole number, and each center run is allocated.
+pub const MAX_CENTER_POINTS: usize = 1000;
+
 /// Build the design described by `request`.
 ///
 /// # Errors
 /// Any error from the generator (unsupported factor count, unknown fraction,
-/// invalid formula, too few runs…) or from the factor settings.
+/// invalid formula, too few runs…) or from the factor settings; more than
+/// [`MAX_CENTER_POINTS`] center runs.
 pub fn build_design(request: &DesignRequest) -> Result<Design> {
     let k = request.factors.len();
     if k == 0 {
         return Err(StatError::InvalidArgument { message: "add at least one factor".into() });
+    }
+    if let Some(c) = request.center_points.filter(|&c| c > MAX_CENTER_POINTS) {
+        return Err(StatError::InvalidArgument {
+            message: format!("a design takes at most {MAX_CENTER_POINTS} center runs (asked for {c})"),
+        });
     }
     let extra_centers = |mut d: Design| {
         if let Some(c) = request.center_points {
@@ -289,11 +299,10 @@ pub fn build_design(request: &DesignRequest) -> Result<Design> {
             let names: Vec<String> = request.factors.iter().map(|f| f.name.clone()).collect();
             let defaults = default_factor_names(k);
             for note in &mut d.notes {
-                if let Some((head, rest)) = note.split_once(": levels 1 to ") {
-                    if let Some(j) = defaults.iter().position(|n| n == head) {
+                if let Some((head, rest)) = note.split_once(": levels 1 to ")
+                    && let Some(j) = defaults.iter().position(|n| n == head) {
                         *note = format!("{}: levels L1 to L{rest}", names[j]);
                     }
-                }
             }
             return Ok(d);
         }
@@ -695,6 +704,16 @@ pub const SPLIT_PLOT_SCRIPT: &str = "Fit split-plot model";
 /// As for [`create_design`].
 pub fn design_project(request: &DesignRequest) -> Result<(crate::Project, String)> {
     let (table, design) = create_design(request)?;
+    design_project_from(request, table, design)
+}
+
+/// [`design_project`] from the table and design that [`create_design`]
+/// already made for `request` (a dialog's preview), without searching again.
+///
+/// # Errors
+/// The design's model formula does not parse (it cannot when `create_design`
+/// succeeded).
+pub fn design_project_from(request: &DesignRequest, table: DataTable, design: Design) -> Result<(crate::Project, String)> {
     let mut project = crate::Project {
         rows: stat_data::RowStateManager::new(table.n_rows()),
         table,
@@ -733,8 +752,7 @@ pub fn design_project(request: &DesignRequest) -> Result<(crate::Project, String
     // units.
     if let DesignKind::DOptimal { formula, constraints, .. } | DesignKind::IOptimal { formula, constraints, .. } =
         &request.kind
-    {
-        if !constraints.trim().is_empty() && request.units == Units::Actual {
+        && !constraints.trim().is_empty() && request.units == Units::Actual {
             let t = &project.table;
             let names: Vec<String> = request.factors.iter().map(|f| f.name.clone()).collect();
             let factors: Option<Vec<crate::DeclaredFactor>> = request
@@ -752,7 +770,6 @@ pub fn design_project(request: &DesignRequest) -> Result<(crate::Project, String
                 project.reports.push(crate::SavedReport::DesignEvaluation { request: evaluation });
             }
         }
-    }
     Ok((project, design.description))
 }
 
@@ -1121,6 +1138,18 @@ mod tests {
         assert_eq!(t.column(4).unwrap().name, "Yield");
         req.response = "Temp".into();
         assert!(create_design(&req).is_err(), "response clashes with a factor");
+    }
+
+    /// A request from a script or agent may carry any count of center runs;
+    /// beyond the limit it is refused before the runs are allocated.
+    #[test]
+    fn center_runs_are_limited() {
+        let mut req = DesignRequest::new(DesignKind::TwoLevelFactorial, 1);
+        req.center_points = Some(100_000_000_000);
+        let e = build_design(&req).unwrap_err().to_string();
+        assert!(e.contains("at most 1000 center runs"), "{e}");
+        req.center_points = Some(MAX_CENTER_POINTS);
+        assert_eq!(build_design(&req).unwrap().runs.len(), 2 + MAX_CENTER_POINTS);
     }
 
     #[test]

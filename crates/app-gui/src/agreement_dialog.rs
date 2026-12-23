@@ -14,6 +14,10 @@ use stat_data::DataTable;
 use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
 use crate::report_view::ReportRequest;
 
+/// What a category list was worked out for: table revision, rating and
+/// standard columns, and the order kept.
+type CategoriesKey = (u64, usize, Option<usize>, Vec<String>);
+
 /// Which study the dialog sets up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgreementTool {
@@ -38,6 +42,11 @@ pub struct AgreementDialog {
     /// The rating column the order and ordinal choice were set up for.
     order_for: Option<usize>,
     order: Vec<String>,
+    /// Categories worked out for (table revision, rating, standard, order
+    /// kept), so a large column is not read again every frame.
+    categories: Option<(CategoriesKey, Vec<String>)>,
+    /// Distinct results of the result column, by (table revision, column).
+    results: Option<((u64, usize), Vec<String>)>,
     reference: Option<usize>,
     acceptance: Option<usize>,
     checks: Option<usize>,
@@ -72,8 +81,11 @@ impl AgreementDialog {
             ordinal: false,
             order_for: None,
             order: Vec::new(),
+            categories: None,
+            results: None,
             reference: guess(&["reference", "standard", "size"], true),
-            acceptance: guess(&["accept", "pass", "result"], false),
+            // The dialog opens in counts mode, which needs numbers.
+            acceptance: guess(&["accept", "pass", "result"], true),
             checks: guess(&["check", "trial", "attempt"], true),
             per_check: false,
             accept_label: String::new(),
@@ -190,8 +202,16 @@ impl AgreementDialog {
         }
         // Keep the order chosen so far; add categories of a newly chosen standard.
         request.order = std::mem::take(&mut self.order);
-        self.order = agreement_categories(table, &request).map_err(|e| e.to_string())?;
-        ui.checkbox(&mut self.ordinal, "Ordered categories (weighted kappa, Kendall's W and τ_b)");
+        let key = (table.revision(), request.rating, request.standard, request.order.clone());
+        self.order = match &self.categories {
+            Some((k, order)) if *k == key => order.clone(),
+            _ => {
+                let order = agreement_categories(table, &request).map_err(|e| e.to_string())?;
+                self.categories = Some((key, order.clone()));
+                order
+            }
+        };
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.ordinal, "Ordered categories (weighted kappa, Kendall's W and τ_b)"));
         if self.ordinal {
             order_list(ui, &mut self.order);
         }
@@ -228,7 +248,16 @@ impl AgreementDialog {
                 kit::column_choice(ui, "ag_result", table, &mut self.acceptance, any, None);
                 ui.end_row();
                 ui.label("Result meaning accepted:");
-                let labels = self.acceptance.map(|c| distinct(table, c)).unwrap_or_default();
+                let labels = match self.acceptance {
+                    Some(c) => {
+                        let key = (table.revision(), c);
+                        if self.results.as_ref().is_none_or(|(k, _)| *k != key) {
+                            self.results = Some((key, distinct(table, c)));
+                        }
+                        self.results.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+                    }
+                    None => Vec::new(),
+                };
                 if !labels.contains(&self.accept_label) {
                     self.accept_label = labels.first().cloned().unwrap_or_default();
                 }
@@ -239,6 +268,13 @@ impl AgreementDialog {
                 });
                 ui.end_row();
             } else {
+                // A text column chosen for "Result of each check" does not
+                // carry over to the counts.
+                for slot in [&mut self.acceptance, &mut self.checks] {
+                    if slot.is_some_and(|c| !numeric(c)) {
+                        *slot = None;
+                    }
+                }
                 ui.label("Times accepted:");
                 kit::column_choice(ui, "ag_acc", table, &mut self.acceptance, numeric, None);
                 ui.end_row();
@@ -288,12 +324,14 @@ impl Remember for AgreementDialog {
     }
 }
 
+/// The column's distinct non-empty values, in order of first appearance.
 fn distinct(table: &DataTable, c: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     if let Some(col) = table.column(c) {
         for r in 0..table.n_rows() {
             let t = col.level_text(r);
-            if !t.is_empty() && !out.contains(&t) {
+            if !t.is_empty() && seen.insert(t.clone()) {
                 out.push(t);
             }
         }
@@ -346,7 +384,7 @@ fn gauge_settings(ui: &mut egui::Ui, r: &mut AttributeGaugeRequest) {
 }
 
 fn agreement_settings(ui: &mut egui::Ui, r: &mut AgreementRequest) {
-    ui.checkbox(&mut r.ordinal, "Ordered categories (weighted kappa, Kendall's W and τ_b)");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.ordinal, "Ordered categories (weighted kappa, Kendall's W and τ_b)"));
     level(ui, &mut r.confidence);
 }
 

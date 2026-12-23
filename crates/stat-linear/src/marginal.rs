@@ -399,12 +399,24 @@ pub fn pairwise(
         }
     }
     let alpha = 1.0 - confidence;
+    // The pairs usually share one df: keep the last distribution and its
+    // critical value (a quantile is a root find over a double integral).
+    let mut last: Option<(f64, StudentizedRange, f64)> = None;
     for p in &mut out {
         let half = match adjust {
             PairAdjust::Tukey if k > 2 => {
-                let q = StudentizedRange::new(k, p.df.unwrap_or(f64::INFINITY))?;
+                let df = p.df.unwrap_or(f64::INFINITY);
+                let (q, crit) = match &last {
+                    Some((d, q, crit)) if d.to_bits() == df.to_bits() => (q, *crit),
+                    _ => {
+                        let q = StudentizedRange::new(k, df)?;
+                        let crit = q.quantile(confidence)? / std::f64::consts::SQRT_2;
+                        let (_, q, crit) = last.insert((df, q, crit));
+                        (&*q, *crit)
+                    }
+                };
                 p.p_value = q.sf(p.statistic.abs() * std::f64::consts::SQRT_2)?.clamp(0.0, 1.0);
-                q.quantile(confidence)? / std::f64::consts::SQRT_2
+                crit
             }
             PairAdjust::Tukey | PairAdjust::None => critical(p.df, 1.0 - alpha / 2.0)?,
             PairAdjust::Bonferroni | PairAdjust::Holm => {
@@ -418,25 +430,11 @@ pub fn pairwise(
     }
     if adjust == PairAdjust::Holm {
         let raw: Vec<f64> = out.iter().map(|p| p.p_value).collect();
-        for (p, h) in out.iter_mut().zip(holm(&raw)) {
+        for (p, h) in out.iter_mut().zip(stat_core::multiplicity::holm(&raw)) {
             p.p_value = h;
         }
     }
     Ok(out)
-}
-
-/// Holm's step-down adjusted p-values.
-fn holm(p: &[f64]) -> Vec<f64> {
-    let m = p.len();
-    let mut order: Vec<usize> = (0..m).collect();
-    order.sort_by(|&a, &b| p[a].total_cmp(&p[b]));
-    let mut out = vec![0.0; m];
-    let mut running: f64 = 0.0;
-    for (rank, &i) in order.iter().enumerate() {
-        running = running.max(((m - rank) as f64 * p[i]).min(1.0));
-        out[i] = running;
-    }
-    out
 }
 
 /// Comparisons of factor `a`'s levels within each level of factor `b`
@@ -515,12 +513,30 @@ pub fn group_slopes(
         _ => return Err(invalid("the slope variable must be a continuous predictor")),
     }
     let c = design.centers()[x];
-    let h = 1e-3 * c.abs().max(1.0);
+    // The design row is a polynomial in x of degree at most 8 (powers of x,
+    // or a spline's cubic pieces between knots), so the 9-point central
+    // difference is exact for it; a 3-point difference was wrong by b₃h²
+    // with an x³ term. A spline's step keeps the stencil between knots.
+    let mut h = 1e-2 * c.abs().max(1.0);
+    if let Some(spline) = design.spline(x) {
+        let (a, b) = spline.boundary();
+        let edges: Vec<f64> = spline.interior().iter().copied().chain([a, b]).collect();
+        let room = edges.iter().map(|k| (k - c).abs()).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+        h = h.min(room / 8.0).min(1e-3 * (b - a));
+    }
+    const WEIGHTS: [(f64, f64); 4] = [(1.0, 4.0 / 5.0), (2.0, -1.0 / 5.0), (3.0, 4.0 / 105.0), (4.0, -1.0 / 280.0)];
     let rows: Vec<Vec<f64>> = (0..levels.len())
         .map(|i| {
-            let up = marginal_row(design, &[(group, TermValue::Level(i)), (x, TermValue::Number(c + h))])?;
-            let down = marginal_row(design, &[(group, TermValue::Level(i)), (x, TermValue::Number(c - h))])?;
-            Ok(up.iter().zip(&down).map(|(u, d)| (u - d) / (2.0 * h)).collect())
+            let at = |v: f64| marginal_row(design, &[(group, TermValue::Level(i)), (x, TermValue::Number(v))]);
+            let mut row = Vec::new();
+            for (k, w) in WEIGHTS {
+                let (up, down) = (at(c + k * h)?, at(c - k * h)?);
+                row.resize(up.len(), 0.0);
+                for ((r, u), d) in row.iter_mut().zip(&up).zip(&down) {
+                    *r += w * (u - d) / h;
+                }
+            }
+            Ok(row)
         })
         .collect::<Result<_>>()?;
     let slopes = levels
@@ -582,7 +598,7 @@ mod tests {
 
     #[test]
     fn holm_is_monotone() {
-        let h = holm(&[0.01, 0.04, 0.03, 0.5]);
+        let h = stat_core::multiplicity::holm(&[0.01, 0.04, 0.03, 0.5]);
         assert_eq!(h, vec![0.04, 0.09, 0.09, 0.5]);
     }
 

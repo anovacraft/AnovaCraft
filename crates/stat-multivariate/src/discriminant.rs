@@ -286,7 +286,9 @@ pub fn fit_discriminant(
              combination of the others",
         )
     };
-    let pooled_l = spd::cholesky(&pooled).ok_or_else(singular)?;
+    // A variable that varies only by rounding is constant, whatever its pivot.
+    let scales = stat_core::eigen::column_scales(x, p);
+    let pooled_l = stat_core::eigen::covariance_cholesky(&pooled, &scales).ok_or_else(singular)?;
 
     let (factors, group_covariances) = match rule {
         DiscriminantRule::Linear => (vec![pooled_l], Vec::new()),
@@ -301,7 +303,7 @@ pub fn fit_discriminant(
                     )));
                 }
                 let cov: Vec<Vec<f64>> = s.iter().map(|r| r.iter().map(|v| v / (c - 1) as f64).collect()).collect();
-                let l = spd::cholesky(&cov)
+                let l = stat_core::eigen::covariance_cholesky(&cov, &stat_core::eigen::column_scales(&members[k], p))
                     .ok_or_else(|| invalid(format!("the covariance matrix of group {} is singular", k + 1)))?;
                 factors.push(l);
                 covs.push(cov);

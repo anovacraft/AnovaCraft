@@ -93,13 +93,16 @@ pub struct SurfaceAnalysis {
     /// Centre and half-range of each factor (coded value = (x − c) / h).
     coding: Vec<(f64, f64)>,
     fit: LinearModelFit,
+    /// Coded model columns and response of the rows used (for the ANOVA's
+    /// lack-of-fit test).
+    x: Matrix,
+    y: Vec<f64>,
     surface: QuadraticSurface,
     canonical: CanonicalAnalysis,
     /// Included rows with their factor values and response.
     used_points: Vec<(usize, Vec<f64>, f64)>,
     n_excluded: usize,
     n_missing: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -181,12 +184,13 @@ impl SurfaceAnalysis {
             factor_names,
             coding,
             fit,
+            x,
+            y,
             surface,
             canonical,
             used_points,
             n_excluded: complete.len() - used.len(),
             n_missing: table.n_rows() - complete.len(),
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -212,12 +216,6 @@ impl SurfaceAnalysis {
     #[must_use]
     pub fn canonical(&self) -> &CanonicalAnalysis {
         &self.canonical
-    }
-
-    /// `true` if row exclusion has changed since the fit.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.
@@ -248,6 +246,7 @@ impl SurfaceAnalysis {
             )
             .section(),
         );
+        out.push(crate::linear_analysis::anova_section(&self.fit, &self.x, &self.y));
         if options.show_coefficients {
             out.push(self.coefficients());
         }
@@ -406,12 +405,13 @@ impl SurfaceAnalysis {
         // Only the rows the fit used: excluded rows are not brushable here.
         let points = self.used_points.iter().map(|(row, v, _)| RowPoint { row: *row, x: v[ix], y: v[iy] }).collect();
         let mut items = Vec::new();
-        if let (Some(xs), Some(ys)) = (&self.canonical.stationary_point, self.canonical.stationary_value) {
-            if xs[ix].abs() <= 1.0 && xs[iy].abs() <= 1.0 {
+        // Marked only when every coordinate lies within the data, so that
+        // the slice drawn (other factors held at it) passes through it.
+        if let (Some(xs), Some(ys)) = (&self.canonical.stationary_point, self.canonical.stationary_value)
+            && xs.iter().all(|v| v.abs() <= 1.0) {
                 let label = format!("{} {}", self.canonical.kind.label(), format_number(ys, DIGITS));
                 items.push((self.actual(ix, xs[ix]), self.actual(iy, xs[iy]), label, 0));
             }
-        }
         let spec = PlotSpec {
             x_time: None,
             y_time: None,
@@ -473,42 +473,11 @@ pub fn contour_lines(grid: &[Vec<f64>], level: f64, coord: impl Fn(usize) -> f64
             if !(v00.is_finite() && v10.is_finite() && v11.is_finite() && v01.is_finite()) {
                 continue; // a hole in the surface (outside the data)
             }
-            let case = usize::from(v00 >= level)
-                | usize::from(v10 >= level) << 1
-                | usize::from(v11 >= level) << 2
-                | usize::from(v01 >= level) << 3;
-            let bottom: Key = (0, i, j);
-            let right: Key = (1, i + 1, j);
-            let top: Key = (0, i, j + 1);
-            let left: Key = (1, i, j);
-            let centre_high = 0.25 * (v00 + v10 + v11 + v01) >= level;
-            match case {
-                0 | 15 => {}
-                1 | 14 => segments.push((left, bottom)),
-                2 | 13 => segments.push((bottom, right)),
-                3 | 12 => segments.push((left, right)),
-                4 | 11 => segments.push((right, top)),
-                6 | 9 => segments.push((bottom, top)),
-                7 | 8 => segments.push((left, top)),
-                5 => {
-                    if centre_high {
-                        segments.push((left, top));
-                        segments.push((bottom, right));
-                    } else {
-                        segments.push((left, bottom));
-                        segments.push((right, top));
-                    }
-                }
-                10 => {
-                    if centre_high {
-                        segments.push((left, bottom));
-                        segments.push((right, top));
-                    } else {
-                        segments.push((left, top));
-                        segments.push((bottom, right));
-                    }
-                }
-                _ => unreachable!("four bits"),
+            // Edges 0 bottom, 1 right, 2 top, 3 left as keys shared with
+            // the neighbouring cells.
+            let edges: [Key; 4] = [(0, i, j), (1, i + 1, j), (0, i, j + 1), (1, i, j)];
+            for &(a, b) in stat_viz::density::cell_edge_pairs(&[v00, v10, v11, v01], level) {
+                segments.push((edges[a], edges[b]));
             }
         }
     }
@@ -674,6 +643,7 @@ mod tests {
             [
                 SectionKind::SurfaceSummary,
                 SectionKind::EffectPareto,
+                SectionKind::AnalysisOfVariance,
                 SectionKind::SurfaceCoefficients,
                 SectionKind::StationaryPoint,
                 SectionKind::CanonicalAnalysis,
@@ -682,12 +652,22 @@ mod tests {
                 SectionKind::SurfaceContours
             ]
         );
-        assert!(s[3].title.contains("Maximum"));
-        let SectionContent::Table(t) = &s[3].content else { panic!() };
+        // Lack of fit against the five centre runs: Montgomery, *Design and
+        // Analysis of Experiments*, Example 11.2 (SS 0.2833 on 3 df, pure error
+        // 0.2120 on 4 df, F = 1.78); R `anova(lm(quadratic), lm(cell means))`.
+        let SectionContent::Table(t) = &s[2].content else { panic!() };
+        assert_eq!(t.rows[2][0].trim(), "Lack of fit");
+        assert_eq!(t.rows[2][1], "3");
+        assert_eq!(t.rows[2][2], "0.283292");
+        assert_eq!(t.rows[2][4], "1.78171");
+        assert_eq!(t.rows[3][0].trim(), "Pure error");
+        assert_eq!(t.rows[3][2], "0.212");
+        assert!(s[4].title.contains("Maximum"));
+        let SectionContent::Table(t) = &s[4].content else { panic!() };
         assert_eq!(t.cell(0, "Actual"), Some("86.946"));
-        let SectionContent::Table(t) = &s[5].content else { panic!() };
+        let SectionContent::Table(t) = &s[6].content else { panic!() };
         assert_eq!(t.rows.len(), RIDGE_STEPS + 1);
-        let SectionContent::Plot(p) = &s[7].content else { panic!() };
+        let SectionContent::Plot(p) = &s[8].content else { panic!() };
         assert_eq!(p.points.len(), 13);
         let notes = p.annotations.as_ref().unwrap();
         assert_eq!(notes.items.len(), 1, "stationary point marked");
@@ -716,7 +696,7 @@ mod tests {
         assert_eq!(
             a.sections(&SurfaceOptions { show_ridge: false, show_coefficients: false, ..SurfaceOptions::default() })
                 .len(),
-            5
+            6
         );
     }
 
@@ -734,6 +714,36 @@ mod tests {
         let p = p.unwrap();
         assert_eq!(p.points.len(), 12);
         assert!(p.points.iter().all(|pt| pt.row != 12));
+    }
+
+    /// With three factors and the stationary point outside the data in the
+    /// factor not plotted, the slice is drawn at the centre and does not
+    /// pass through it, so it is not marked (fix-plan D32, 275).
+    #[test]
+    fn stationary_point_off_the_slice_is_not_marked() {
+        let (mut a, mut b, mut c, mut y) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for i in 0..27 {
+            let (u, v, w) = (f64::from(i % 3) - 1.0, f64::from((i / 3) % 3) - 1.0, f64::from(i / 9) - 1.0);
+            a.push(u);
+            b.push(v);
+            c.push(w);
+            y.push(80.0 - (u - 0.2).powi(2) - (v + 0.1).powi(2) - 0.5 * (w - 2.0).powi(2) + 0.01 * f64::from(i % 4));
+        }
+        let col = |name: &str, v: Vec<f64>| Column::numeric(name, v);
+        let t = DataTable::new("s", vec![col("A", a), col("B", b), col("C", c), col("Y", y)]).unwrap();
+        let fit =
+            SurfaceAnalysis::run(&t, &RowStateManager::new(27), &SurfaceRequest { response: 3, factors: vec![0, 1, 2] })
+                .unwrap();
+        assert!(fit.canonical().stationary_point.as_ref().unwrap()[2] > 1.0);
+        let s = fit.sections(&SurfaceOptions::default());
+        let p = s
+            .iter()
+            .find_map(|s| match (&s.kind, &s.content) {
+                (SectionKind::SurfaceContours, SectionContent::Plot(p)) => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        assert!(p.annotations.as_ref().is_none_or(|n| n.items.is_empty()));
     }
 
     #[test]

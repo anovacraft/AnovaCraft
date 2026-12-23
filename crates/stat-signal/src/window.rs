@@ -67,8 +67,9 @@ impl Window {
 
     fn check(&self) -> Result<()> {
         match *self {
-            Window::Kaiser { beta } if !(beta.is_finite() && beta >= 0.0) => {
-                Err(StatError::InvalidArgument { message: "the Kaiser β must be a non-negative number".into() })
+            // I₀(β) overflows past β ≈ 713, leaving ∞/∞ weights.
+            Window::Kaiser { beta } if !(beta.is_finite() && (0.0..=700.0).contains(&beta)) => {
+                Err(StatError::InvalidArgument { message: "the Kaiser β must be between 0 and 700".into() })
             }
             Window::Tukey { alpha } if !(alpha.is_finite() && (0.0..=1.0).contains(&alpha)) => {
                 Err(StatError::InvalidArgument { message: "the Tukey taper fraction must be between 0 and 1".into() })
@@ -201,5 +202,7 @@ mod tests {
     fn rejects_bad_parameters() {
         assert!(Window::Tukey { alpha: 1.5 }.periodic(8).is_err());
         assert!(Window::Kaiser { beta: -1.0 }.periodic(8).is_err());
+        assert!(Window::Kaiser { beta: 800.0 }.periodic(8).is_err());
+        assert!(Window::Kaiser { beta: 700.0 }.periodic(8).unwrap().iter().all(|w| w.is_finite()));
     }
 }

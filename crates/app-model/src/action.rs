@@ -71,14 +71,11 @@ pub fn apply_edit(
             }
         }
     }
-    if applied.shift.is_empty() && before.len() == table.n_cols() {
-        for (old, col) in before.iter().zip(table.columns()) {
-            if *old != col.name {
-                for r in reports.iter_mut() {
-                    r.rename_column(old, &col.name);
-                }
-            }
-        }
+    if applied.shift.is_empty() {
+        let renamed = crate::report_transfer::renames(&before, table);
+        crate::report_transfer::rename_all(&renamed, |old, new| {
+            reports.iter_mut().for_each(|r| r.rename_column(old, new));
+        });
     }
     Ok(applied)
 }
@@ -329,8 +326,8 @@ impl Action {
             }
             Self::SetColors(list) => {
                 let mut lines = Vec::new();
-                let uncolored: Vec<usize> =
-                    rows_where(rows, |r| rows.color(r).is_some() && !list.iter().any(|(x, _)| *x == r));
+                let listed: std::collections::HashSet<usize> = list.iter().map(|(x, _)| *x).collect();
+                let uncolored: Vec<usize> = rows_where(rows, |r| rows.color(r).is_some() && !listed.contains(&r));
                 if !uncolored.is_empty() {
                     lines.push(format!("{var}.uncolor_rows({});", row_list(&uncolored)));
                 }
@@ -352,8 +349,8 @@ impl Action {
             }
             Self::SetMarkers(list) => {
                 let mut lines = Vec::new();
-                let unmarked: Vec<usize> =
-                    rows_where(rows, |r| rows.marker(r).is_some() && !list.iter().any(|(x, _)| *x == r));
+                let listed: std::collections::HashSet<usize> = list.iter().map(|(x, _)| *x).collect();
+                let unmarked: Vec<usize> = rows_where(rows, |r| rows.marker(r).is_some() && !listed.contains(&r));
                 if !unmarked.is_empty() {
                     lines.push(format!("{var}.unmark_rows({});", row_list(&unmarked)));
                 }
@@ -415,8 +412,11 @@ fn set_script(var: &str, wanted: &[usize], now: &[usize], add: &str, clear: &str
     if wanted.is_empty() {
         return format!("{var}.{clear}();");
     }
-    if now.iter().all(|r| wanted.contains(r)) {
-        let added: Vec<usize> = wanted.iter().copied().filter(|r| !now.contains(r)).collect();
+    // Membership through sets: the lists can hold every row of a large table.
+    let wanted_set: std::collections::HashSet<usize> = wanted.iter().copied().collect();
+    let now_set: std::collections::HashSet<usize> = now.iter().copied().collect();
+    if now.iter().all(|r| wanted_set.contains(r)) {
+        let added: Vec<usize> = wanted.iter().copied().filter(|r| !now_set.contains(r)).collect();
         return format!("{var}.{add}({});", row_list(&added));
     }
     format!("{var}.{set}({});", row_list(wanted))
@@ -502,6 +502,19 @@ fn edit_script(var: &str, edit: &Edit, table: &DataTable, rows: &RowStateManager
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Large row sets are compared through sets: adding 100,000 excluded
+    /// rows to 100,000 is written as one call, quickly.
+    #[test]
+    fn large_row_sets_are_written_quickly() {
+        let now: Vec<usize> = (0..100_000).collect();
+        let wanted: Vec<usize> = (0..200_000).collect();
+        let started = std::time::Instant::now();
+        let line = set_script("t", &wanted, &now, "exclude_rows", "include_all", "set_excluded");
+        assert!(line.starts_with("t.exclude_rows("));
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(set_script("t", &[1, 2], &[2, 3], "a", "c", "s"), "t.s([1, 2]);");
+    }
 
     /// Subsets apply as a whole set, refuse bad sets unchanged, and write
     /// themselves as the smallest script calls.

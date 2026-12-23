@@ -95,7 +95,7 @@ impl CapabilityModel {
             "best-fit" => Some(Self::BestFit),
             "johnson" => Some(Self::Johnson),
             "nonparametric" => Some(Self::Nonparametric),
-            other => FitFamily::from_key(other).map(Self::Distribution),
+            other => FitFamily::from_capability_key(other).map(Self::Distribution),
         }
     }
 }

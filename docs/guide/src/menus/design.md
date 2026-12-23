@@ -4,17 +4,21 @@ Planning an experiment: which combinations of settings to run so that a
 small number of runs tells you as much as possible. Each design item makes
 a new table listing the runs in a random order, with an empty column for
 each result. You need no data to start. Run the experiment, type in the
-results, then analyse them with **Model ▸ Linear model…**, **Response
+results, then analyse them with **Model ▸ Linear models ▸ Linear model…**, **Response
 surface**, **Mixture model** or **Several responses** (a split-plot design
-fills in **Model ▸ Mixed model…** for you). The items under *This table*
+fills in **Model ▸ Generalized, nonlinear and mixed ▸ Mixed model…** for you). The items under *This table*
 work on a table you already have.
+
+Each group of designs (Factorial, Screening, Response surface, Optimal,
+Space filling, Mixture) is a submenu: rest the pointer on its name to see
+its designs.
 
 ![The Design menu](../images/guide-menu-design.png)
 
 More detail on everything here: [Design](../../../manual/src/analyses/design.md) in the Reference
 Manual.
 
-## Factorial and screening designs
+## Factorial
 
 **Full factorial (2 levels)…** tries every combination of a low and a high
 setting of each factor. Clear and simple for up to about five factors.
@@ -28,6 +32,8 @@ settings, which shows curvature.
 **Full factorial (mixed levels)…** allows a different number of settings
 per factor (for example, 3 machines × 2 temperatures × 4 materials).
 
+## Screening
+
 **Plackett–Burman…** and **Definitive screening…** check many factors in
 very few runs, to find the handful that matter. Definitive screening also
 spots curvature; you can add a few extra runs or center runs, and compare
@@ -37,14 +43,14 @@ the choices, for a more reliable answer.
 are categories, such as three suppliers or two machines, mixed with
 numeric ones.
 
-## Response surface designs
+## Response surface
 
 **Central composite…** and **Box–Behnken…** are designs for fitting a
 curved model and finding the best settings, once you know which factors
-matter. Analyse them with **Model ▸ Response surface (second-order
+matter. Analyse them with **Model ▸ Linear models ▸ Response surface (second-order
 model)…**.
 
-## Custom designs
+## Optimal
 
 **D-optimal (coordinate exchange)…** and **I-optimal (coordinate
 exchange)…** build a design for exactly the model, number of runs and
@@ -55,7 +61,7 @@ estimating effects, I-optimal for predicting.
 factor, such as an oven temperature, is slow to change, so runs are
 grouped by it.
 
-## Space-filling designs
+## Space filling
 
 For computer simulations and other experiments with no random error, these
 spread the runs evenly through the region: **Latin hypercube
@@ -67,16 +73,16 @@ spread the runs evenly through the region: **Latin hypercube
 For recipes whose ingredients add up to 100%: **Simplex lattice…** and
 **Simplex centroid…** cover the whole range of blends, and **Extreme
 vertices…** handles lower and upper limits on each ingredient. Analyse
-them with **Model ▸ Mixture model…**.
+them with **Model ▸ Linear models ▸ Mixture model…**.
 
-## Robust design
+## Robust design and measurement
+
+These two sit in the Design menu itself, below the submenus.
 
 **Robust design (orthogonal arrays)…** plans an experiment to find
 settings that work well despite noise you cannot control, such as
 humidity. **Signal-to-noise analysis…** analyses it. *Try it:* sample
 *Moulding shrinkage*.
-
-## Measurement
 
 **Gauge study worksheet…** makes the run sheet for a measurement-system
 study: which operator measures which part, and when. (Also on the Quality

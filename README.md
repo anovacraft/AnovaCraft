@@ -54,14 +54,15 @@ Download the app from the [Releases](https://github.com/anovacraft/AnovaCraft/re
 
 - **macOS** (11 or later, Apple silicon or Intel): unzip
   `AnovaCraft-<version>-macos-universal.zip` and drag **AnovaCraft.app** to
-  Applications. The app is not yet signed with an Apple Developer ID, so
-  macOS blocks it the first time: open it once, then choose **System
-  Settings ▸ Privacy & Security ▸ Open Anyway** (on macOS 14 and earlier,
-  right-click the app and choose **Open**).
+  Applications. The app is signed with an Apple Developer ID and notarized
+  by Apple, so it opens like any other app.
 - **Windows** (64-bit): unzip `AnovaCraft-<version>-windows-x64.zip` and run
   `AnovaCraft.exe`; no installer is needed. Windows SmartScreen may warn
   about an unrecognized app the first time: choose **More info ▸ Run
   anyway**.
+- **iPhone and iPad:** install AnovaCraft from the App Store. The same
+  purchase covers the Mac App Store version (Apple silicon, macOS 13 or
+  later).
 
 ## Building from source
 
@@ -79,6 +80,12 @@ The headless script runner runs Rhai scripts and batch jobs without the GUI:
 ```sh
 cargo run --release -p stat-script --bin anovacraft-run -- script.rhai
 ```
+
+[docs/developer/building.md](docs/developer/building.md) covers standalone
+apps, signing and notarizing the macOS app, the Mac App Store and TestFlight
+builds, and the headless runner; the other notes in
+[docs/developer](docs/developer) cover the manuals, screenshots, GUI tests,
+the web viewer, the iPad and iPhone builds and the validation study.
 
 ## Scripting
 

@@ -279,7 +279,7 @@ fn register(
         let aligned = fourier_shift(&m.grid, reg.row_shift, reg.col_shift)?;
         m.fill_rows(&aligned, &mut aligned_col);
         let before = r.grid.sub(&m.grid);
-        let after = aligned.sub(&r.grid);
+        let after = r.grid.sub(&aligned);
         let mut row = vec![
             fmt(reg.col_shift),
             fmt(reg.row_shift),
@@ -298,7 +298,7 @@ fn register(
             image_sections.push(moving.image_section(i, SectionKind::ImageMoving, "Image to Align", &m.grid, &moving.name));
             image_sections.push(moving.image_section(i, SectionKind::ImageAligned, "Aligned Image", &aligned, &format!("Aligned {}", moving.name)));
             image_sections.push(reference.image_section(i, SectionKind::ImageDifferenceBefore, "Difference Before Aligning", &before, "Reference − image to align"));
-            image_sections.push(reference.image_section(i, SectionKind::ImageDifferenceAfter, "Difference After Aligning", &after, "Aligned − reference"));
+            image_sections.push(reference.image_section(i, SectionKind::ImageDifferenceAfter, "Difference After Aligning", &after, "Reference − aligned image"));
         }
     }
     sections.push(section(SectionKind::ImageShift, "Shift Found", SectionContent::Table(shifts)));

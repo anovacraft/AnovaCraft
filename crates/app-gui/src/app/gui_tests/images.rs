@@ -53,7 +53,7 @@ fn large_image_opens_reduced_cropped_or_full_size() {
         gui.perform(Action::OpenPaths(vec![path.clone()]));
         assert!(gui.app().documents.is_empty(), "a large image always asks");
         assert!(gui.harness.query_by_role_and_label(Role::Window, LARGE).is_some());
-        assert!(gui.shows("Reduce: average blocks of 2 × 2 pixels (650 × 350)"));
+        assert!(gui.shows("Reduce: average blocks of 2 × 2 pixels (650 × 350 blocks)"));
         if let Some(choice) = choice {
             gui.click(choice);
         }
@@ -82,7 +82,7 @@ fn large_image_opens_reduced_cropped_or_full_size() {
     assert!(notes.contains("cropped to columns 138–1161 and rows 0–699"), "{notes}");
 
     // Keep full size.
-    let mut gui = open(Some("Keep full size"));
+    let mut gui = open(Some("Keep full size (1300 × 700 pixels)"));
     gui.click("Open");
     assert_eq!(column(&gui, "intensity").len(), 1300 * 700);
     assert!(project_notes(&gui).contains("kept at full size"));
@@ -136,6 +136,32 @@ fn image_plot_draws_pixels_and_box_selection_selects_their_rows() {
         assert!(whole, "column x = {} is selected from top to bottom", x[r]);
     }
     gui.shot("image-plot-selection");
+}
+
+/// A picture is drawn with square pixels on a canvas of its own shape, so a
+/// tall picture opens as a tall plot rather than a narrow strip in the
+/// middle of a wide one.
+#[test]
+fn a_tall_image_opens_on_a_tall_canvas() {
+    let dir = temp_dir("tall-image");
+    let path = dir.join("tall.png");
+    grey_png(&path, 10, 30, |x, y| (x * 7 + y) as f64);
+    let mut gui = Gui::start();
+    gui.app_mut().settings.open_plain_directly = true;
+    gui.perform(Action::OpenPaths(vec![path]));
+    gui.menu(&["Visualize", "Image plot…"]);
+    gui.click("Run");
+    gui.harness.set_size(egui::vec2(1400.0, 1400.0));
+    gui.results();
+    gui.run();
+    let active = gui.app().documents.len() - 1;
+    let report = &gui.app().documents[active].reports[0];
+    let (view, frame) = report.plot_view(app_model::SectionKind::ImagePlot).expect("the picture is drawn");
+    let (view, frame) = (view.expect("a view"), frame.expect("a canvas"));
+    gui.shot("tall-image");
+    let shape = frame.width() / frame.height();
+    assert!((shape - 1.0 / 3.0).abs() < 0.03, "the canvas takes the picture's shape: {frame:?}");
+    assert!((view.x_max - view.x_min - 10.0).abs() < 0.5, "no blank strips beside the picture: {view:?}");
 }
 
 /// File ▸ Export data as ▸ Image… writes the intensity column back as a

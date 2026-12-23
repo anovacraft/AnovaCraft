@@ -157,7 +157,8 @@ const FAILURE_SHRINK: f64 = 0.25;
 ///   undefined beyond the solution's path.
 /// * `x0`, `y0` — the initial point and state (at least one component).
 /// * `outputs` — where the solution is wanted, on either side of `x0` and in
-///   any order (repeats allowed). An output equal to `x0` returns `y0`.
+///   any order (repeats allowed). An output equal to `x0` (within a few
+///   units in the last place) returns `y0`.
 /// * `options` — tolerances and limits ([`OdeOptions::default`]: relative
 ///   `1e-8`, absolute `1e-10`).
 ///
@@ -237,8 +238,13 @@ pub fn solve_initial_value(
     let mut values: Vec<Vec<f64>> = vec![Vec::new(); outputs.len()];
     let mut forward: Vec<usize> = Vec::new();
     let mut backward: Vec<usize> = Vec::new();
+    // An output within a few ulps of x0 (0.1 written as 1 − 0.9) is x0: no
+    // step that short can be taken, and y changes by rounding only.
+    let at_start = |x: f64| (x - x0).abs() <= 16.0 * f64::EPSILON * x.abs().max(x0.abs());
     for (i, &x) in outputs.iter().enumerate() {
-        if x > x0 {
+        if at_start(x) {
+            values[i] = y0.to_vec();
+        } else if x > x0 {
             forward.push(i);
         } else if x < x0 {
             backward.push(i);
@@ -740,6 +746,11 @@ mod tests {
         }
         assert_eq!(sol.values[1], vec![1.0]);
         assert_eq!(sol.values[0], sol.values[3]);
+        // An output that is x0 up to rounding (1 − 0.9 for x0 = 0.1).
+        let near = [1.0 - 0.9, 0.5];
+        let sol = solve(|_, y, d| d[0] = y[0], 0.1, &[1.0], &near, &OdeOptions::default()).unwrap();
+        assert_eq!(sol.values[0], vec![1.0]);
+        assert!(rel(sol.values[1][0], 0.4_f64.exp()) < 1e-8);
         // Only x0 requested: g is never evaluated.
         let mut calls = 0;
         let mut rhs = |_: f64, y: &[f64], d: &mut [f64]| {

@@ -1,6 +1,7 @@
 //! Sample project for multiple imputation: a two-arm trial with dropout,
 //! its multiple imputation, and the stacked table with pooled analyses.
 
+use stat_core::portable::PortableMath;
 use super::{col, round_to, table};
 use crate::compare::{GroupComparisonRequest, GroupLayout};
 use crate::multiple_imputation::{IMPUTATION_COLUMN, MiSettings};
@@ -42,7 +43,7 @@ pub fn clinical_trial() -> DataTable {
             let y = 10.0 + 0.8 * baseline - d * f64::from(k) + u + 3.0 * rng.normal();
             row.push(if dropped { f64::NAN } else { round_to(y, 1) });
             if !dropped && k < 3 {
-                dropped = rng.next_f64() < 1.0 / (1.0 + (3.0 - 0.12 * (y - 45.0)).exp());
+                dropped = rng.next_f64() < 1.0 / (1.0 + (3.0 - 0.12 * (y - 45.0)).p_exp());
             }
         }
         for (c, v) in cols.iter_mut().zip(row) {

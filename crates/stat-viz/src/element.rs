@@ -34,6 +34,7 @@ mod annotation;
 mod bivariate;
 mod brackets;
 mod distribution;
+mod ecdf;
 mod fit;
 mod function;
 mod histogram;
@@ -43,16 +44,17 @@ pub mod reference;
 mod smoother;
 mod summaries;
 
-pub use aggregate::{BarElement, BarLayout, HeatmapElement, LineConnect, LineElement};
+pub use aggregate::{BarElement, BarLayout, HeatmapElement, LineConnect, LineElement, LineFill, stack_lines};
 pub use annotation::{
     ANNOTATION_INK, ANNOTATION_WIDTH, Annotation, AnnotationAnchor, AnnotationShape, PanelPlace, annotation_layer,
 };
 pub use bivariate::{BinElement, ContourElement, EllipseElement};
 pub use brackets::{
-    BracketComparison, BracketElement, BracketLabel, BracketTest, STAR_KEY, STAR_THRESHOLDS, bracket_tiers, place_brackets,
+    BracketComparison, BracketElement, BracketLabel, BracketTest, STAR_KEY, STAR_THRESHOLDS, place_brackets,
     star_key, stars, stars_with,
 };
 pub use distribution::{BoxPlotElement, ViolinElement};
+pub use ecdf::{EcdfElement, dkw_epsilon, ecdf_steps};
 pub use fit::{FitLabels, FitLineElement};
 pub use function::FunctionElement;
 pub use histogram::{DotPlotElement, HistogramBins, HistogramElement, ProbabilityPlotElement};
@@ -64,7 +66,19 @@ pub use reference::{
 pub use smoother::{SmoothMethod, SmootherElement};
 pub use summaries::SummaryElement;
 
-/// The kinds of element.
+/// What a graph draws in its colour column's colours (see
+/// [`GraphSpec::color_marks`]), which decides how the key shows each colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorMarks {
+    /// Lines (line charts, smoothers, ECDF steps).
+    Lines,
+    /// Filled areas (bars, histograms, slices).
+    Areas,
+    /// Point markers (or a mix of kinds).
+    Markers,
+}
+
+/// One kind of graph element (a layer or a whole-panel chart form).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ElementKind {
     /// Raw data points.
@@ -131,12 +145,16 @@ pub enum ElementKind {
     Ridgeline,
     /// Vector-field arrows (a whole-panel chart form).
     Vectors,
+    /// Empirical cumulative distribution of the horizontal column.
+    Ecdf,
+    /// Histograms in the margins of a scatter plot (a whole-panel chart form).
+    Margins,
 }
 
 impl ElementKind {
     /// The layers a graph with panels can draw, in their default drawing
     /// order (back to front; see [`GraphSpec::elements`]).
-    pub const PANEL_ORDER: [ElementKind; 18] = [
+    pub const PANEL_ORDER: [ElementKind; 19] = [
         Self::Heatmap,
         Self::Histogram,
         Self::Bins,
@@ -150,10 +168,11 @@ impl ElementKind {
         Self::Smoother,
         Self::Line,
         Self::Function,
-        Self::Summary,
         Self::ProbabilityPlot,
+        Self::Ecdf,
         Self::DotPlot,
         Self::Points,
+        Self::Summary,
         Self::Brackets,
     ];
 
@@ -193,6 +212,8 @@ impl ElementKind {
             Self::Waterfall => "waterfall",
             Self::Ridgeline => "ridgeline",
             Self::Vectors => "vectors",
+            Self::Ecdf => "ecdf",
+            Self::Margins => "margins",
         }
     }
 
@@ -223,6 +244,7 @@ impl ElementKind {
             Self::DotPlot => "Dot plot",
             Self::ProbabilityPlot => "Probability plot",
             Self::Hull => "Hulls",
+            Self::Ecdf => "ECDF",
             Self::Brackets => "Brackets",
             _ => "Chart",
         }
@@ -233,7 +255,7 @@ impl ElementKind {
     /// scatterplot matrix draws these and only these.
     #[must_use]
     pub fn is_one_variable(self) -> bool {
-        matches!(self, Self::Histogram | Self::DotPlot | Self::ProbabilityPlot)
+        matches!(self, Self::Histogram | Self::DotPlot | Self::ProbabilityPlot | Self::Ecdf)
     }
 }
 
@@ -264,7 +286,10 @@ pub trait Element {
     ) {
         if let Ok(frame) = crate::frame::build_frame(df, state, encoding, &crate::frame::FrameOptions::default()) {
             for panel in &frame.panels {
-                crate::render::draw_layer(ui, &self.layer(panel, state));
+                let mut layer = self.layer(panel, state);
+                let front = Layer { marks: std::mem::take(&mut layer.front), ..Layer::default() };
+                crate::render::draw_layer(ui, &layer);
+                crate::render::draw_layer(ui, &front);
             }
         }
     }
@@ -408,6 +433,8 @@ pub struct GraphSpec {
     pub dot_plot: Option<DotPlotElement>,
     /// Probability-plot layer, if shown.
     pub probability_plot: Option<ProbabilityPlotElement>,
+    /// Empirical-CDF layer, if shown.
+    pub ecdf: Option<EcdfElement>,
     /// Panels with layers, or a whole-panel form (treemap, parallel coordinates).
     pub form: crate::forms::GraphForm,
     /// Where the key goes.
@@ -493,6 +520,7 @@ impl Default for GraphSpec {
             histogram: None,
             dot_plot: None,
             probability_plot: None,
+            ecdf: None,
             form: crate::forms::GraphForm::Panels,
             legend: LegendPlacement::Below,
             label_positions: Vec::new(),
@@ -508,7 +536,8 @@ impl Default for GraphSpec {
 impl GraphSpec {
     /// The active elements in drawing order: area fills at the back (heat
     /// maps, bins, contours, bars, violins, boxes), then bands and lines, then
-    /// summaries and points on top. A treemap or parallel-coordinates form
+    /// points, with summary points and significance brackets on top so the
+    /// data never hide them (the Drawing order menu can change this). A treemap or parallel-coordinates form
     /// draws its own element with points (when on) over it.
     #[must_use]
     pub fn elements(&self) -> Vec<&dyn Element> {
@@ -540,10 +569,11 @@ impl GraphSpec {
                 return out;
             }
             crate::forms::GraphForm::ScatterMatrix => {
-                if self.histogram.is_none() && self.dot_plot.is_none() && self.probability_plot.is_none() {
+                if self.histogram.is_none() && self.dot_plot.is_none() && self.probability_plot.is_none() && self.ecdf.is_none() {
                     out.push(&MATRIX_HISTOGRAM);
                 }
             }
+            crate::forms::GraphForm::Margins => out.push(&crate::forms::MarginHistogramElement),
             crate::forms::GraphForm::ClusterMap(_) => {
                 out.push(&crate::cluster_map::ClusterMapElement);
                 return out;
@@ -601,10 +631,11 @@ impl GraphSpec {
             smoother,
             line,
             function,
-            summary,
             probability_plot,
+            ecdf,
             dot_plot,
             points,
+            summary,
             brackets
         );
         crate::plot_style::reorder_slots(out, |e| self.layer_order.iter().position(|k| *k == e.kind()))
@@ -697,8 +728,17 @@ impl GraphSpec {
         }
         let legend = &frame.legend;
         if let Some(crate::frame::ColorKey::Levels { title, entries }) = &legend.color {
+            // Each level keyed by what the graph draws in its colour: a line
+            // swatch when every layer draws lines, a filled box when every
+            // layer draws areas, else the level's marker.
+            let marks = self.color_marks();
             for (level, color, shape) in entries {
-                out.push((format!("color/{title}/{level}"), format!("{title} {level}"), *color, KeyGlyph::Marker(*shape, true)));
+                let glyph = match marks {
+                    ColorMarks::Lines => KeyGlyph::Line(crate::layer::LinePattern::Solid),
+                    ColorMarks::Areas => KeyGlyph::Area(*color),
+                    ColorMarks::Markers => KeyGlyph::Marker(*shape, true),
+                };
+                out.push((format!("color/{title}/{level}"), format!("{title} {level}"), *color, glyph));
             }
         }
         if let Some((title, entries)) = &legend.shape {
@@ -722,19 +762,49 @@ impl GraphSpec {
             }
         }
         let kinds: Vec<ElementKind> = self.elements().iter().map(|e| e.kind()).collect();
-        let kind_of = |k: usize| kinds.get(k).map_or("layer", |k| k.key());
-        let main = layers.iter().flat_map(|per_panel| per_panel.iter().enumerate());
-        let right_layers = right
-            .into_iter()
-            .flat_map(|r| r.layers.iter().flatten().flat_map(|per_panel| per_panel.iter().enumerate()));
-        for (k, layer) in main.chain(right_layers) {
+        // A panel's layers are its elements' in order, after the reference
+        // bands and before the reference lines when it has any (two layers
+        // more), then perhaps a layer of marks drawn in front. Each entry's
+        // id names what drew it, so the user's key edits stay with it when
+        // a reference line is added.
+        let kind_of = |k: usize, n: usize| -> &str {
+            let refs = n >= kinds.len() + 2;
+            let offset = usize::from(refs);
+            match k.checked_sub(offset).and_then(|e| kinds.get(e)) {
+                Some(kind) => kind.key(),
+                None if refs && (k == 0 || k == kinds.len() + 1) => "reference",
+                None => "layer",
+            }
+        };
+        let main = layers.iter().flat_map(|per_panel| per_panel.iter().enumerate().map(|(k, l)| (k, per_panel.len(), l)));
+        let right_layers = right.into_iter().flat_map(|r| {
+            r.layers.iter().flatten().flat_map(|per_panel| per_panel.iter().enumerate().map(|(k, l)| (k, 0, l)))
+        });
+        for (k, n, layer) in main.chain(right_layers) {
             for e in &layer.key {
                 if !out.iter().any(|x| x.1 == e.label) {
-                    out.push((format!("{}/{}", kind_of(k), e.label), e.label.clone(), e.color, e.glyph));
+                    out.push((format!("{}/{}", kind_of(k, n), e.label), e.label.clone(), e.color, e.glyph));
                 }
             }
         }
         out
+    }
+
+    /// What the graph's layers draw in the colour column's colours, for
+    /// the key: lines, areas, or (with any layer of markers, or a mix)
+    /// markers.
+    #[must_use]
+    pub fn color_marks(&self) -> ColorMarks {
+        use ElementKind as K;
+        let kinds: Vec<ElementKind> = self.elements().iter().map(|e| e.kind()).collect();
+        let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|&k| f(k));
+        if all(|k| matches!(k, K::Smoother | K::FitLine | K::Line | K::Function | K::Ecdf | K::Parallel)) {
+            ColorMarks::Lines
+        } else if all(|k| matches!(k, K::Bars | K::Histogram | K::Pie | K::WindRose | K::Treemap | K::Waterfall)) {
+            ColorMarks::Areas
+        } else {
+            ColorMarks::Markers
+        }
     }
 
     /// The key as shown: [`GraphSpec::key_items`] with the user's changes
@@ -756,8 +826,14 @@ impl GraphSpec {
     /// (standard quantiles, density or counts).
     #[must_use]
     pub fn y_title(&self, axis: &crate::frame::AxisSpec) -> String {
+        if axis.name.is_empty() && self.form == crate::forms::GraphForm::Margins {
+            return "Count".to_owned();
+        }
         if !axis.name.is_empty() || self.form != crate::forms::GraphForm::Panels {
             return axis.title();
+        }
+        if self.ecdf.is_some() && self.histogram.is_none() && self.probability_plot.is_none() {
+            return "Cumulative proportion".to_owned();
         }
         if let Some(p) = &self.probability_plot {
             format!("Standard quantile ({} fit)", p.family.label())
@@ -843,6 +919,9 @@ impl GraphSpec {
             crate::forms::GraphForm::VectorField(s) => {
                 crate::forms::build_vector_frame(table, state, &self.encoding, &self.options, s)
             }
+            crate::forms::GraphForm::Margins => {
+                crate::forms::build_margins_frame(table, state, &self.encoding, &self.options)
+            }
         }
     }
 
@@ -883,19 +962,26 @@ impl GraphSpec {
     pub fn layers(&self, frame: &crate::frame::Frame, state: &RowStateManager) -> Vec<Vec<Layer>> {
         let elements = self.elements();
         let matrix = self.form == crate::forms::GraphForm::ScatterMatrix;
+        let margins = self.form == crate::forms::GraphForm::Margins;
         frame
             .panels
             .iter()
             .map(|p| {
                 let diagonal = matches!(p.extra, crate::frame::PanelExtra::MatrixDiagonal);
+                let margin =
+                    matches!(p.extra, crate::frame::PanelExtra::MarginTop | crate::frame::PanelExtra::MarginRight);
                 let (bx, by) = self.panel_breaks(p);
+                let mut front = Layer::default();
                 let mut out: Vec<Layer> = elements
                     .iter()
                     .map(|e| {
-                        if matrix && diagonal != e.kind().is_one_variable() {
+                        if (matrix && diagonal != e.kind().is_one_variable())
+                            || (margins && margin != (e.kind() == ElementKind::Margins))
+                        {
                             Layer::default()
                         } else {
                             let mut layer = e.layer(p, state);
+                            front.marks.append(&mut layer.front);
                             let hidden = crate::axes::apply_breaks(&mut layer, bx.as_ref(), by.as_ref());
                             if hidden > 0 {
                                 layer.notes.push(crate::axes::break_note(hidden));
@@ -909,6 +995,10 @@ impl GraphSpec {
                     crate::axes::apply_breaks(&mut refs.front, bx.as_ref(), by.as_ref());
                     out.insert(0, refs.back);
                     out.push(refs.front);
+                }
+                if !front.marks.is_empty() {
+                    crate::axes::apply_breaks(&mut front, bx.as_ref(), by.as_ref());
+                    out.push(front);
                 }
                 out
             })
@@ -966,7 +1056,17 @@ impl GraphSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::position_key;
+    use super::{ColorMarks, GraphSpec, position_key};
+
+    /// The key shows colour levels as what the layers draw: lines for an
+    /// ECDF alone, markers once points join it.
+    #[test]
+    fn color_levels_are_keyed_by_what_is_drawn() {
+        let mut spec = GraphSpec { points: None, ecdf: Some(super::EcdfElement::default()), ..GraphSpec::default() };
+        assert_eq!(spec.color_marks(), ColorMarks::Lines);
+        spec.points = Some(super::PointsElement::default());
+        assert_eq!(spec.color_marks(), ColorMarks::Markers);
+    }
 
     /// The slot key orders like the value, groups values equal to nine
     /// decimals, and keeps large positions apart.

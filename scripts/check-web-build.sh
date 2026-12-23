@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check that the parts of AnovaCraft that can run in a web browser compile
 # for WebAssembly (wasm32-unknown-unknown). See
-# docs/manual/src/maintaining/web-build.md. app-gui is the web dashboard
+# docs/developer/web-build.md. app-gui is the web dashboard
 # viewer there; scripts/build-web-viewer.sh builds it.
 #
 #   ./scripts/check-web-build.sh
@@ -19,7 +19,7 @@ fi
 engine=(
   stat-core stat-data stat-linear stat-strd stat-quality stat-discrete stat-doe
   stat-multivariate stat-predictive stat-reliability stat-inference stat-mixed
-  stat-viz stat-timeseries
+  stat-viz stat-timeseries stat-bayes stat-functional stat-text stat-signal
 )
 args=()
 for p in "${engine[@]}"; do args+=(-p "$p"); done

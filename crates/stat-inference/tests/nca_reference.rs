@@ -20,6 +20,7 @@ fn nums(v: &JsonValue, key: &str) -> Vec<f64> {
 }
 
 fn close(a: f64, b: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, 1e-10 * b.abs().max(1e-3));
     assert!((a - b).abs() <= 1e-10 * b.abs().max(1e-3), "{what}: {a} vs {b}");
 }
 

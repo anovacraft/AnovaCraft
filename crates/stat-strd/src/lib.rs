@@ -87,20 +87,14 @@ pub struct LinearRegressionDataset {
 }
 
 /// Maximum LRE reported: certified values carry 15 significant digits.
-pub const MAX_LRE: f64 = 15.0;
+pub use stat_core::accuracy::MAX_LRE;
 
-/// Log relative error of `computed` against `certified`, capped at [`MAX_LRE`].
+/// Log relative error of `computed` against `certified`, capped at [`MAX_LRE`]
+/// (`stat_core::accuracy::log_relative_error`).
 ///
 /// Returns `0.0` when the computed value is non-finite or has fewer than zero
 /// correct digits.
-#[must_use]
-pub fn log_relative_error(computed: f64, certified: f64) -> f64 {
-    if !computed.is_finite() {
-        return 0.0;
-    }
-    let err = if certified == 0.0 { computed.abs() } else { ((computed - certified) / certified).abs() };
-    if err == 0.0 { MAX_LRE } else { (-err.log10()).clamp(0.0, MAX_LRE) }
-}
+pub use stat_core::accuracy::log_relative_error;
 
 #[cfg(test)]
 mod tests {

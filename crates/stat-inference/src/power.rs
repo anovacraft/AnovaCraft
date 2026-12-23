@@ -991,9 +991,16 @@ fn tost_power(lower: f64, upper: f64, delta: f64, se: f64, df: f64, alpha: f64) 
     let v_max = df * ((upper - lower) / (2.0 * c * se)).powi(2);
     let chi = ChiSquared::new(df)?;
     let w_max = v_max.sqrt().min(chi.quantile(1.0 - 1e-15)?.sqrt());
+    // The density of w = √v is a peak of width about 0.7 near √ν: start the
+    // panels at its lower 10⁻¹⁵ tail, not at 0, so that they cover the peak
+    // however large ν is.
+    let w_min = chi.quantile(1e-15)?.sqrt();
+    if w_min >= w_max {
+        return Ok(0.0);
+    }
     let rule = CompositeRule::new(20, 24);
     let mut failure = None;
-    let value = rule.integrate(0.0, w_max, |w| {
+    let value = rule.integrate(w_min, w_max, |w| {
         let v = w * w;
         let s_hat = se * (v / df).sqrt();
         let hi = (upper - c * s_hat - delta) / se;
@@ -1078,6 +1085,14 @@ mod tests {
         assert!(small < e.power(10, 0.05, Alternative::TwoSided).unwrap() && small < 0.1, "{small}");
         let n = e.sample_size(0.9, 0.05, Alternative::TwoSided).unwrap();
         assert!(n.power >= 0.9 && e.power(n.n - 1, 0.05, Alternative::TwoSided).unwrap() < 0.9);
+        // Large samples with a narrow margin (±0.005 σ): the quadrature
+        // still covers the χ² peak. Reference: SciPy Simpson's rule on
+        // 400 001 points over the 10⁻¹⁵ tails of χ²ν (agreeing with 200 001
+        // points to 10⁻¹¹).
+        let narrow = PowerDesign::EquivalenceOneSample { lower: -0.005, upper: 0.005, difference: 0.0, std_dev: 1.0 };
+        for (n, want) in [(200_000, 0.445_618_125_115_793_74), (1_000_000, 0.999_206_760_508_534_5)] {
+            close(narrow.power(n, 0.05, Alternative::TwoSided).unwrap(), want, 1e-8);
+        }
     }
 
     #[test]

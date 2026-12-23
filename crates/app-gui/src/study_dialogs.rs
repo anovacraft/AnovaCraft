@@ -333,6 +333,13 @@ impl StudyDialog {
                 let mut request = DesignDeclarationRequest::new(&factors, &responses);
                 request.whole_plot = self.first;
                 request.subplot = self.second;
+                // The recorded model has no control here: keep it only while
+                // it still reads with these factors (dropped once they are
+                // renamed or taken out).
+                let names: Vec<String> = factors.iter().map(|&c| kit::name(table, c).to_owned()).collect();
+                if !self.model.trim().is_empty() && stat_doe::ModelFormula::parse(&self.model, &names).is_err() {
+                    self.model.clear();
+                }
                 request.model = self.model.clone();
                 // Settings given in the report being edited stay with their factors.
                 for f in &mut request.factors {
@@ -428,7 +435,7 @@ fn linearity_settings(ui: &mut egui::Ui, r: &mut LinearityRequest) {
     level(ui, &mut r.confidence);
     ui.horizontal(|ui| {
         let mut used = r.process_variation.is_some();
-        ui.checkbox(&mut used, "Process variation (6σ of the process):");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut used, "Process variation (6σ of the process):"));
         let mut v = r.process_variation.unwrap_or(1.0);
         ui.add_enabled(used, egui::DragValue::new(&mut v).speed(0.01).range(1e-12..=f64::MAX));
         r.process_variation = used.then_some(v);
@@ -443,12 +450,12 @@ fn repeatability_settings(ui: &mut egui::Ui, r: &mut RepeatabilityRequest) {
 
 /// The drift section and the statistics of the Summary Statistics table.
 fn repeatability_sections(ui: &mut egui::Ui, r: &mut RepeatabilityRequest) {
-    ui.checkbox(&mut r.show_drift, "Drift over time or order");
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.show_drift, "Drift over time or order"));
     ui.label("Summary statistics:");
     ui.horizontal_wrapped(|ui| {
         for stat in SummaryStat::ALL {
             let mut on = r.summary.contains(stat);
-            if ui.checkbox(&mut on, stat.label()).changed() {
+            if ui.add(crate::dialog_kit::CheckBox::new(&mut on, stat.label())).changed() {
                 r.summary.set(stat, on);
             }
         }
@@ -482,7 +489,7 @@ fn icc_settings(ui: &mut egui::Ui, r: &mut IccRequest) {
     level(ui, &mut r.confidence);
     ui.horizontal(|ui| {
         let mut given = r.increment.is_some();
-        ui.checkbox(&mut given, "Measurement increment:");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut given, "Measurement increment:"));
         let mut v = r.increment.unwrap_or(0.01);
         ui.add_enabled(given, egui::DragValue::new(&mut v).speed(0.001).range(1e-12..=f64::MAX));
         r.increment = given.then_some(v);
@@ -521,7 +528,7 @@ fn declared_settings(ui: &mut egui::Ui, r: &mut DesignDeclarationRequest) {
             for (label, value) in [("Low", low), ("High", high)] {
                 ui.horizontal(|ui| {
                     let mut used = value.is_some();
-                    ui.checkbox(&mut used, label);
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut used, label));
                     let mut v = value.unwrap_or(if label == "Low" { -1.0 } else { 1.0 });
                     ui.add_enabled(used, egui::DragValue::new(&mut v).speed(0.01));
                     *value = used.then_some(v);
@@ -550,6 +557,9 @@ struct FactorRow {
     levels: String,
 }
 
+/// A worksheet table and its description.
+type Worksheet = (DataTable, String);
+
 #[derive(Clone)]
 pub struct SheetDialog {
     /// Opened from a menu that cannot restore remembered settings
@@ -567,6 +577,9 @@ pub struct SheetDialog {
     noise: Vec<FactorRow>,
     replicates: usize,
     response: String,
+    /// The worksheet made for the request it was made for: it is drawn
+    /// every frame, and making it generates every run.
+    made: Option<(GaugeWorksheetRequest, Result<Worksheet, String>)>,
 }
 
 impl SheetDialog {
@@ -597,6 +610,7 @@ impl SheetDialog {
             noise: rows(vec!["N1".into(), "N2".into()], &outer.levels()),
             replicates: 3,
             response: "Y".to_owned(),
+            made: None,
         }
     }
 
@@ -633,7 +647,11 @@ impl SheetDialog {
                 .inner;
             match built {
                 Ok((table, description)) => {
-                    let summary = format!("{description}, {}", kit::count(table.n_rows(), "run", "runs"));
+                    // A crossed array's runs are its table rows; each row holds
+                    // one trial per noise condition, so say rows to avoid
+                    // reading the row count as the number of trials.
+                    let unit = if self.kind == SheetKind::RobustDesign { ("table row", "table rows") } else { ("run", "runs") };
+                    let summary = format!("{description}, {}", kit::count(table.n_rows(), unit.0, unit.1));
                     kit::ready((table, description), summary)
                 }
                 Err(e) => Err(e.trim_end_matches('.').to_owned()),
@@ -694,13 +712,17 @@ impl SheetDialog {
             }
         });
         w.operators = self.operators.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
-        let layout = if w.layout == GaugeLayout::Crossed { "crossed" } else { "nested" };
-        create_gauge_worksheet(w)
-            .map(|t| {
-                let d = format!("Gauge study worksheet ({layout}, {} operators)", w.operators.len());
-                (t, d)
-            })
-            .map_err(|e| e.to_string())
+        if self.made.as_ref().is_none_or(|(r, _)| *r != *w) {
+            let layout = if w.layout == GaugeLayout::Crossed { "crossed" } else { "nested" };
+            let made = create_gauge_worksheet(w)
+                .map(|t| {
+                    let d = format!("Gauge study worksheet ({layout}, {} operators)", w.operators.len());
+                    (t, d)
+                })
+                .map_err(|e| e.to_string());
+            self.made = Some((w.clone(), made));
+        }
+        self.made.as_ref().map_or_else(|| Err(String::new()), |(_, m)| m.clone())
     }
 
     fn robust_ui(&mut self, ui: &mut egui::Ui) -> Result<(DataTable, String), String> {
@@ -711,7 +733,7 @@ impl SheetDialog {
         );
         array_section(ui, "Inner array (control factors):", "inner", &mut self.inner, &mut self.control, "Factor");
         ui.separator();
-        ui.checkbox(&mut self.use_outer, "Outer array of noise factors");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_outer, "Outer array of noise factors"));
         if self.use_outer {
             array_section(ui, "Outer array:", "outer", &mut self.outer, &mut self.noise, "N");
         } else {
@@ -726,7 +748,7 @@ impl SheetDialog {
                 ui.add(egui::TextEdit::singleline(&mut self.response).desired_width(kit::em(ui) * 9.0));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.randomize, "Randomize run order, seed");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.randomize, "Randomize run order, seed"));
                 ui.add_enabled(self.randomize, crate::dialog_kit::seed_value(&mut self.random_seed));
             });
         });
@@ -808,4 +830,49 @@ fn array_section(
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod declared_model_tests {
+    use super::*;
+    use stat_data::Column;
+
+    fn table() -> DataTable {
+        DataTable::new(
+            "t",
+            vec![
+                Column::numeric("X", vec![-1.0, 1.0, -1.0, 1.0]),
+                Column::numeric("Y", vec![-1.0, -1.0, 1.0, 1.0]),
+                Column::numeric("r", vec![1.0, 2.0, 3.0, 4.0]),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// A recorded split-plot model naming factors no longer chosen is
+    /// dropped instead of failing the report; one that still reads is kept.
+    #[test]
+    fn a_recorded_model_goes_with_its_factors() {
+        let mut d = StudyDialog::new(StudyTool::DeclareDesign, &table());
+        d.factors = vec![true, true, false];
+        d.responses = vec![false, false, true];
+        d.model = "A + B + A*B".into();
+        let model = |d: &mut StudyDialog| -> String {
+            let mut out = String::new();
+            let mut harness = egui_kittest::Harness::new_ui_state(
+                |ui, (d, out): &mut (StudyDialog, String)| {
+                    let Ok(ready) = d.contents(ui, &table()) else { panic!("not ready") };
+                    let SavedReport::DeclaredDesign { request } = ready.output else { panic!("not a design") };
+                    *out = request.model;
+                },
+                (d.clone(), String::new()),
+            );
+            harness.run();
+            std::mem::swap(&mut out, &mut harness.state_mut().1);
+            out
+        };
+        assert_eq!(model(&mut d), "");
+        d.model = "X + Y + X*Y".into();
+        assert_eq!(model(&mut d), "X + Y + X*Y");
+    }
 }

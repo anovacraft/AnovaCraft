@@ -347,7 +347,7 @@ impl BootstrapDialog {
                 ui.strong("Columns");
                 egui::ScrollArea::vertical().id_salt("boot_columns").max_height(200.0).show(ui, |ui| {
                     for (name, on) in &mut self.columns {
-                        ui.checkbox(on, name.as_str());
+                        ui.add(crate::dialog_kit::CheckBox::new(on, name.as_str()));
                     }
                 });
             });
@@ -355,7 +355,7 @@ impl BootstrapDialog {
                 ui.strong("Rows");
                 egui::ScrollArea::vertical().id_salt("boot_rows").max_height(200.0).show(ui, |ui| {
                     for (name, on) in &mut self.rows {
-                        ui.checkbox(on, name.as_str());
+                        ui.add(crate::dialog_kit::CheckBox::new(on, name.as_str()));
                     }
                 });
             });

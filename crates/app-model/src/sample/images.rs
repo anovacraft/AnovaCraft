@@ -2,6 +2,7 @@
 //! surface scan with tool marks hiding a pit, and a scene photographed
 //! blurred and shifted.
 
+use stat_core::portable::PortableMath;
 use std::f64::consts::PI;
 
 use super::{Sample, col, table};
@@ -53,7 +54,7 @@ pub fn machined_surface_scan() -> DataTable {
     let (x, y) = pixel_columns(SCAN, spacing);
     let wave = |x: f64, y: f64, deg: f64, period: f64| {
         let t = deg.to_radians();
-        (2.0 * PI * (x * t.cos() + y * t.sin()) / period).cos()
+        (2.0 * PI * (x * t.p_cos() + y * t.p_sin()) / period).p_cos()
     };
     let height: Vec<f64> = x
         .iter()
@@ -62,8 +63,8 @@ pub fn machined_surface_scan() -> DataTable {
             let r2 = (x - 340.0).powi(2) + (y - 180.0).powi(2);
             let h = 0.6 * wave(x, y, 20.0, 16.0)
                 + 0.35 * wave(x, y, 110.0, 24.0)
-                + 0.25 * (2.0 * PI * x / 400.0).sin() * (2.0 * PI * y / 520.0).sin()
-                - 0.9 * (-r2 / (2.0 * 36.0)).exp()
+                + 0.25 * (2.0 * PI * x / 400.0).p_sin() * (2.0 * PI * y / 520.0).p_sin()
+                - 0.9 * (-r2 / (2.0 * 36.0)).p_exp()
                 + 0.12 * rng.normal();
             (h * 1e3).round() / 1e3
         })
@@ -92,7 +93,7 @@ fn scene() -> Grid {
         let (x, y) = (c as f64, r as f64);
         let mut v = 0.3 + 0.1 * x / n;
         for (cx, cy, rad, level) in [(32.0, 40.0, 10.0, 0.55), (90.0, 30.0, 6.0, 0.6), (70.0, 90.0, 14.0, 0.4)] {
-            if (x - cx).hypot(y - cy) <= rad {
+            if (x - cx).p_hypot(y - cy) <= rad {
                 v += level;
             }
         }
@@ -229,7 +230,7 @@ mod tests {
         // The lowest point of the filtered surface is in the pit at (340, 180) µm.
         let (k, _) = filtered.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap();
         let (x, y) = ((k % SCAN) as f64 * 2.0, (k / SCAN) as f64 * 2.0);
-        assert!((x - 340.0).hypot(y - 180.0) < 12.0, "lowest point at ({x}, {y})");
+        assert!((x - 340.0).p_hypot(y - 180.0) < 12.0, "lowest point at ({x}, {y})");
     }
 
     #[test]

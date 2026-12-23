@@ -4,6 +4,7 @@
 //! likelihood is at least scikit-learn's, and at scikit-learn's optimum the
 //! predicted means and standard deviations agree.
 
+use stat_core::accuracy::record_value;
 use stat_predictive::{
     CovarianceKernel, GaussianProcess, GpHyperparameters, GpOptions, Nugget, fit_gaussian_process,
     log_marginal_likelihood,
@@ -81,11 +82,20 @@ fn check(name: &str) {
     let d = c.x[0].len();
     // The likelihood surface itself.
     let (lml, grad) = log_marginal_likelihood(&c.x, &ys, c.kernel, &c.trial, c.nugget).unwrap();
+    record_value(file!(), &format!("GP {name} log likelihood at trial"), lml, c.trial_lml, 1e-8 * (1.0 + lml.abs()));
     assert!((lml - c.trial_lml).abs() < 1e-8 * (1.0 + lml.abs()), "{name}: {lml} vs {}", c.trial_lml);
     for (a, b) in grad.iter().zip(&c.trial_gradient) {
+        record_value(file!(), &format!("GP {name} gradient at trial"), *a, *b, 1e-7 * (1.0 + b.abs()));
         assert!((a - b).abs() < 1e-7 * (1.0 + b.abs()), "{name}: gradient {grad:?} vs {:?}", c.trial_gradient);
     }
     let (at_optimum, _) = log_marginal_likelihood(&c.x, &ys, c.kernel, &c.theta, c.nugget).unwrap();
+    record_value(
+        file!(),
+        &format!("GP {name} log likelihood at optimum"),
+        at_optimum,
+        c.lml,
+        1e-8 * (1.0 + c.lml.abs()),
+    );
     assert!((at_optimum - c.lml).abs() < 1e-8 * (1.0 + c.lml.abs()), "{name}: {at_optimum} vs {}", c.lml);
     // The maximum: at least scikit-learn's, and the same hyperparameters.
     let nugget = c.nugget.map_or(Nugget::Estimated, Nugget::Fixed);
@@ -105,6 +115,8 @@ fn check(name: &str) {
         let (pm, ps) = at.predict(x);
         // scikit-learn's standard deviation includes the white-noise term.
         let ps = if c.nugget.is_none() { (ps * ps + at.noise_sd().powi(2)).sqrt() } else { ps };
+        record_value(file!(), &format!("GP {name} predicted mean"), pm, *mean, 1e-8 * (1.0 + mean.abs()));
+        record_value(file!(), &format!("GP {name} predicted sd"), ps, *sd, 1e-6 * (1.0 + sd));
         assert!((pm - mean).abs() < 1e-8 * (1.0 + mean.abs()), "{name}: mean {pm} vs {mean}");
         assert!((ps - sd).abs() < 1e-6 * (1.0 + sd), "{name}: sd {ps} vs {sd}");
         // And at our own optimum, close to them.

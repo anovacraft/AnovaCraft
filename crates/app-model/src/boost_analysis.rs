@@ -417,11 +417,10 @@ impl BoostAnalysis {
             }
         }
         let best = self.model.best_rounds as f64;
-        if lines.len() > 1 {
-            if let Some(&[x, y]) = lines[1].iter().find(|p| p[0] == best) {
+        if lines.len() > 1
+            && let Some(&[x, y]) = lines[1].iter().find(|p| p[0] == best) {
                 items.push((x, y, format!("kept: {} rounds", self.model.best_rounds), 1));
             }
-        }
         let spec = PlotSpec {
             x_label: "Round".to_owned(),
             y_label: self.loss_label().to_owned(),
@@ -505,6 +504,38 @@ impl SurfaceModel for BoostAnalysis {
             Response::Continuous(y) => y[r],
             Response::Categorical { codes, .. } => f64::from(u8::from(codes[r] == Some(self.profile_class))),
         })
+    }
+
+    /// Boosted classifiers are explained on the score scale (TreeSHAP adds
+    /// up the trees' scores, not the probabilities): the log-odds of the
+    /// shown class for two classes, the class's score for more.
+    fn tree_shapley(&self, points: &[Vec<TermValue>]) -> Option<crate::model_explanation::TreeShapley> {
+        let p = self.predictors.len();
+        let (score, sign, scale) = match (&self.response, self.model.loss) {
+            (Response::Categorical { classes, .. }, BoostLoss::Logistic) => {
+                let class = &classes[self.profile_class];
+                (0, if self.profile_class == 1 { 1.0 } else { -1.0 }, Some(format!("log-odds of {class}")))
+            }
+            (Response::Categorical { classes, .. }, _) => {
+                (self.profile_class, 1.0, Some(format!("score of {} (before the softmax)", classes[self.profile_class])))
+            }
+            _ => (0, 1.0, None),
+        };
+        let mut expected = f64::NAN;
+        let values = points
+            .iter()
+            .map(|s| {
+                let (phi, e) = stat_predictive::explain::boosted_tree_shap(
+                    &self.model,
+                    score,
+                    &|j| s.get(j).map_or(stat_predictive::Value::Missing, |v| setting_value(&self.features[j], v)),
+                    p,
+                );
+                expected = sign * e;
+                phi.into_iter().map(|v| sign * v).collect()
+            })
+            .collect();
+        Some(crate::model_explanation::TreeShapley { values, expected, scale })
     }
 
     fn profile_note(&self) -> Option<String> {

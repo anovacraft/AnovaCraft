@@ -29,8 +29,12 @@ Every time series dialog asks for:
 - **Observations per seasonal cycle** — the period of the seasonal pattern.
   By default it follows the time column's spacing: monthly dates give 12,
   quarterly 4, weekly 52, daily 7 and hourly 24 (a numeric column in steps
-  of 1/12 or 1/4 gives 12 or 4); anything else gives 1, no seasonality. Set
-  it yourself for other cycles, such as 5 for working days.
+  of 1/12 or 1/4 gives 12 or 4); anything else gives 1, no seasonality. Dates
+  on the same day of each month (the 30th falling back to the 28th or 29th
+  in February) are monthly, in either order. When the steps are mostly but
+  not all equal (a missing month, say), the default is 1 and the summary
+  says where the first uneven step is. Set it
+  yourself for other cycles, such as 5 for working days.
 
 Rows that are excluded or missing at the start or end of the series are
 left out (the report's summary says how many). An excluded or missing row
@@ -41,7 +45,7 @@ the row again.
 
 ## Series description
 
-Series and Signals ▸ Series description… is the place to start with a new series.
+Series and Signals ▸ Explore ▸ Series description… is the place to start with a new series.
 
 Under the series choices you can transform it first:
 
@@ -104,7 +108,7 @@ rising trend and winter and summer peaks.
 
 ## Decomposition
 
-Series and Signals ▸ Decomposition… splits a seasonal series (at least two
+Series and Signals ▸ Explore ▸ Decomposition… splits a seasonal series (at least two
 observations per cycle and two full cycles) into a **trend**, a **seasonal**
 pattern and a **remainder**:
 
@@ -140,7 +144,7 @@ January about 18% above the trend.
 
 ## Trend models
 
-Series and Signals ▸ Trend models… fits one curve against time, with t = 1 at the
+Series and Signals ▸ Explore ▸ Trend models… fits one curve against time, with t = 1 at the
 first observation:
 
 - **Linear** `y = β₀ + β₁t` and **quadratic** `y = β₀ + β₁t + β₂t²`, by
@@ -176,7 +180,7 @@ growth.
 
 ## Cross-correlation
 
-Series and Signals ▸ Cross-correlation… relates an **input** series (one that may
+Series and Signals ▸ Explore ▸ Cross-correlation… relates an **input** series (one that may
 lead, such as advertising) to one or more **output** series (such as
 sales; one report each). The two series use the same rows.
 
@@ -228,7 +232,7 @@ save it; it does not update when the data change — save it again.
 
 ### Exponential smoothing
 
-Series and Signals ▸ Exponential smoothing… forecasts from a level, an optional
+Series and Signals ▸ Forecasting models ▸ Exponential smoothing… forecasts from a level, an optional
 trend and optional seasonal effects, each updated as observations arrive.
 Choose the model:
 
@@ -275,11 +279,15 @@ multiplicative seasonality.
 *Verified:* the engine against published and independently computed
 exponential smoothing fits (see the validation record).
 
+A series that a model fits exactly (a straight line, say) has no error to
+estimate, so exponential smoothing and ARIMA stop with a message rather
+than report an infinite likelihood.
+
 ![Hotel occupancy: the forecast plot with 80% and 95% limits under the model selection table](../images/exponential-smoothing.png)
 
 ### ARIMA
 
-Series and Signals ▸ ARIMA… fits a seasonal ARIMA model by exact maximum
+Series and Signals ▸ Forecasting models ▸ ARIMA… fits a seasonal ARIMA model by exact maximum
 likelihood: the series is differenced d times (and D times at the seasonal
 lag) and modelled with p autoregressive and q moving-average terms (P and Q
 at the seasonal lag).

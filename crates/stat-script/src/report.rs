@@ -37,8 +37,11 @@ struct Inner {
     graph_data: Option<(DataTable, RowStateManager)>,
     /// The table the report was run on, for `save_columns`.
     owner: Option<Table>,
-    /// Row states when the report ran, so figures mark excluded rows.
+    /// Row states when the report ran (HTML page headings count them).
     rows: RowStateManager,
+    /// Those narrowed by the report's own filter, so figures mark excluded
+    /// rows and leave out filtered ones, as on screen.
+    figure_rows: RowStateManager,
     /// Name of the table the report was run on (HTML page headings).
     table_name: String,
 }
@@ -54,7 +57,8 @@ impl Report {
         let request = report_to_json(&computed.saved, table);
         let graph_data = matches!(computed.saved, SavedReport::Graph { .. }).then(|| (table.clone(), rows.clone()));
         let table_name = table.name().to_owned();
-        Self(Rc::new(Inner { computed, key, request, graph_data, owner, rows: rows.clone(), table_name }))
+        let figure_rows = computed.saved.plot_rows(table, rows).into_owned();
+        Self(Rc::new(Inner { computed, key, request, graph_data, owner, rows: rows.clone(), figure_rows, table_name }))
     }
 
     /// The columns the report offers, computed on its table as it is now
@@ -102,6 +106,66 @@ impl Report {
             names.push(name.into());
         }
         Ok(names)
+    }
+
+    /// A report computed outside a script (by a program embedding the
+    /// engine, such as the agent tools), not attached to a table: everything
+    /// but `save_columns` works on it.
+    #[must_use]
+    pub fn detached(computed: ComputedReport, table: &DataTable, rows: &RowStateManager) -> Self {
+        Self::new(computed, table, rows, None)
+    }
+
+    /// The analysis settings in the project-file form (columns by name), as
+    /// `r.request()` gives them.
+    #[must_use]
+    pub fn request_json(&self) -> &stat_data::JsonValue {
+        &self.0.request
+    }
+
+    /// The analysis identifier, e.g. `"linear-model"`.
+    #[must_use]
+    pub fn analysis(&self) -> &str {
+        &self.0.key
+    }
+
+    /// One section's content as data, in the form `r.section(title)` gives
+    /// it to scripts (tables as lists of row objects, plots as their points),
+    /// found by title as `r.section` finds it.
+    ///
+    /// # Errors
+    /// No section has that title.
+    pub fn section_json(&self, title: &str) -> Result<stat_data::JsonValue, String> {
+        let section = self.find(title).map_err(|e| e.to_string())?;
+        crate::value::to_json(&section_value(&section.content)).map_err(|e| e.to_string())
+    }
+
+    /// One plot section drawn as a figure (`format`: PNG at 300 ppi, SVG,
+    /// PDF or EPS), excluded rows hollow and gray, as `r.save_section` draws
+    /// it. `None` for a table section.
+    ///
+    /// # Errors
+    /// No section has that title.
+    pub fn section_figure(&self, title: &str, format: VectorFormat) -> Result<Option<Vec<u8>>, String> {
+        let section = self.find(title).map_err(|e| e.to_string())?;
+        Ok(section_figure(section, Some(&self.0.figure_rows), format))
+    }
+
+    /// Write the report to `path` as `r.save(path, #{ paper })` does.
+    ///
+    /// # Errors
+    /// An unsupported extension, or the file cannot be written.
+    pub fn save_to(&self, path: &Path, paper: PaperSize) -> Result<(), String> {
+        self.save(path, paper).map_err(|e| e.to_string())
+    }
+
+    /// Write one section to `path` as `r.save_section(title, path)` does.
+    ///
+    /// # Errors
+    /// No such section, an unsupported extension, or the file cannot be
+    /// written.
+    pub fn save_section_to(&self, title: &str, path: &Path) -> Result<(), String> {
+        self.save_section(title, path).map_err(|e| e.to_string())
     }
 
     /// The computed title and sections.
@@ -270,7 +334,7 @@ impl Report {
                 }
             },
         };
-        let Some(bytes) = section_figure(section, Some(&self.0.rows), format) else {
+        let Some(bytes) = section_figure(section, Some(&self.0.figure_rows), format) else {
             return fail(format!("section {title:?} is a table, not a plot; save it as .csv or .tsv"));
         };
         write_file(path, &bytes)
@@ -296,7 +360,7 @@ fn figure_format(ext: &str) -> Option<VectorFormat> {
 }
 
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> ScriptResult<()> {
-    std::fs::write(path, bytes).map_err(|e| script_err(format!("could not write {}: {e}", path.display())))
+    app_model::safe_write::write_file(path, bytes).map_err(|e| script_err(format!("could not write {}: {e}", path.display())))
 }
 
 /// A section's content as a table of text cells (plots: one row per point).

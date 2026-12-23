@@ -113,6 +113,7 @@ fn decomposition_dialog_runs_stl_and_saves_the_trend() {
     let active = gui.app().active;
     let before = gui.app().documents[active].table.n_cols();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save trend component");
     let table = &gui.app().documents[active].table;
     assert_eq!(table.n_cols(), before + 1);

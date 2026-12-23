@@ -1,0 +1,2545 @@
+{
+ "tools": {
+  "lifelines": "0.30.3",
+  "mpmath": "1.4.1",
+  "numpy": "2.5.3",
+  "pandas": "2.3.3",
+  "python": "3.13.18",
+  "scikit-learn": "1.10.0",
+  "scipy": "1.18.1",
+  "statsmodels": "0.15.0"
+ },
+ "values": {
+  "direct": {
+   "01": {
+    "beta_2_3_cdf_0.4": {
+     "value": 0.5247999999999999,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "beta_2_3_cdf_0.4@mpmath": {
+     "value": 0.5248,
+     "via": "mpmath 50 digits"
+    },
+    "beta_2_3_pdf_0.4": {
+     "value": 1.7279999999999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "beta_2_3_pdf_0.4@mpmath": {
+     "value": 1.728,
+     "via": "mpmath 50 digits"
+    },
+    "binom_10_0.3_cdf_3": {
+     "value": 0.6496107184000002,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "binom_10_0.3_cdf_3@mpmath": {
+     "value": 0.6496107184000001,
+     "via": "mpmath 50 digits"
+    },
+    "binom_10_0.3_pmf_3": {
+     "value": 0.2668279319999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "binom_10_0.3_pmf_3@mpmath": {
+     "value": 0.2668279319999999,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_10_q_0.95": {
+     "value": 18.307038053275146,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_10_q_0.95@mpmath": {
+     "value": 18.307038053275146,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_1_q_0.95": {
+     "value": 3.841458820694124,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_1_q_0.95@mpmath": {
+     "value": 3.8414588206941245,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_2_cdf_4": {
+     "value": 0.8646647167633873,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_2_cdf_4@mpmath": {
+     "value": 0.8646647167633873,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_2_q_0.95": {
+     "value": 5.991464547107979,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_2_q_0.95@mpmath": {
+     "value": 5.99146454710798,
+     "via": "mpmath 50 digits"
+    },
+    "f_2_2_cdf_3": {
+     "value": 0.75,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_2_2_cdf_3@mpmath": {
+     "value": 0.75,
+     "via": "mpmath 50 digits"
+    },
+    "f_2_2_q_0.95": {
+     "value": 18.999999999999982,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_2_2_q_0.95@mpmath": {
+     "value": 18.999999999999982,
+     "via": "mpmath 50 digits"
+    },
+    "f_4_12_cdf_3.259": {
+     "value": 0.9499999999999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_4_12_cdf_3.259@mpmath": {
+     "value": 0.9499999999999998,
+     "via": "mpmath 50 digits"
+    },
+    "f_4_12_q_0.95": {
+     "value": 3.2591667269012494,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_4_12_q_0.95@mpmath": {
+     "value": 3.259166726901249,
+     "via": "mpmath 50 digits"
+    },
+    "hyper_20_7_5_cdf_2": {
+     "value": 0.7932146542827657,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "hyper_20_7_5_cdf_2@mpmath": {
+     "value": 0.7932146542827657,
+     "via": "mpmath 50 digits"
+    },
+    "hyper_20_7_5_pmf_2": {
+     "value": 0.38738390092879255,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "hyper_20_7_5_pmf_2@mpmath": {
+     "value": 0.38738390092879255,
+     "via": "mpmath 50 digits"
+    },
+    "logistic_2_3_cdf_5": {
+     "value": 0.7310585786300049,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "logistic_2_3_cdf_5@mpmath": {
+     "value": 0.7310585786300049,
+     "via": "mpmath 50 digits"
+    },
+    "lognormal_1_0.5_cdf_3": {
+     "value": 0.5781741008028732,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "lognormal_1_0.5_cdf_3@mpmath": {
+     "value": 0.5781741008028731,
+     "via": "mpmath 50 digits"
+    },
+    "lognormal_1_0.5_q_0.5": {
+     "value": 2.718281828459045,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "lognormal_1_0.5_q_0.5@mpmath": {
+     "value": 2.718281828459045,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_cdf_-6": {
+     "value": 9.865876450376946e-10,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_cdf_-6@mpmath": {
+     "value": 9.86587645037698e-10,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_cdf_1.96": {
+     "value": 0.9750021048517795,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_cdf_1.96@mpmath": {
+     "value": 0.9750021048517795,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_pdf_0": {
+     "value": 0.3989422804014327,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_pdf_0@mpmath": {
+     "value": 0.3989422804014327,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_pdf_1.96": {
+     "value": 0.058440944333451476,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_pdf_1.96@mpmath": {
+     "value": 0.05844094433345146,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_q_0.975": {
+     "value": 1.959963984540054,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_q_0.975@mpmath": {
+     "value": 1.9599639845400538,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_q_1e-12": {
+     "value": -7.034483825301131,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_q_1e-12@mpmath": {
+     "value": -7.034483825301132,
+     "via": "mpmath 50 digits"
+    },
+    "normal_100_15_cdf_130": {
+     "value": 0.9772498680518208,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_100_15_cdf_130@mpmath": {
+     "value": 0.9772498680518208,
+     "via": "mpmath 50 digits"
+    },
+    "normal_100_15_q_0.975": {
+     "value": 129.39945976810083,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_100_15_q_0.975@mpmath": {
+     "value": 129.3994597681008,
+     "via": "mpmath 50 digits"
+    },
+    "pois_4.5_cdf_4": {
+     "value": 0.5321035763747151,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "pois_4.5_cdf_4@mpmath": {
+     "value": 0.5321035763747155,
+     "via": "mpmath 50 digits"
+    },
+    "pois_4.5_pmf_4": {
+     "value": 0.18980762054012446,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "pois_4.5_pmf_4@mpmath": {
+     "value": 0.1898076205401244,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_cdf_2.228": {
+     "value": 0.975,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_cdf_2.228@mpmath": {
+     "value": 0.975,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_pdf_1.5": {
+     "value": 0.1274447942870917,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_pdf_1.5@mpmath": {
+     "value": 0.12744479428709168,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_q_0.975": {
+     "value": 2.228138851986274,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_q_0.975@mpmath": {
+     "value": 2.2281388519862744,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_cdf_1": {
+     "value": 0.75,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_cdf_1@mpmath": {
+     "value": 0.75,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_pdf_2": {
+     "value": 0.06366197723675814,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_pdf_2@mpmath": {
+     "value": 0.06366197723675814,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_q_1e-12": {
+     "value": -318309886183.7907,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_q_1e-12@mpmath": {
+     "value": -318309886183.7907,
+     "via": "mpmath 50 digits"
+    },
+    "t_2_cdf_2": {
+     "value": 0.908248290463863,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_2_cdf_2@mpmath": {
+     "value": 0.908248290463863,
+     "via": "mpmath 50 digits"
+    },
+    "t_2_q_0.975": {
+     "value": 4.302652729749462,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_2_q_0.975@mpmath": {
+     "value": 4.302652729749462,
+     "via": "mpmath 50 digits"
+    },
+    "weibull_2_10_cdf_5": {
+     "value": 0.22119921692859515,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "weibull_2_10_cdf_5@mpmath": {
+     "value": 0.22119921692859512,
+     "via": "mpmath 50 digits"
+    },
+    "weibull_2_10_q_0.5": {
+     "value": 8.325546111576976,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "weibull_2_10_q_0.5@mpmath": {
+     "value": 8.325546111576978,
+     "via": "mpmath 50 digits"
+    }
+   },
+   "07": {
+    "best_test_df": {
+     "value": 12.0,
+     "via": "N - k"
+    },
+    "best_test_mse": {
+     "value": 2.0833333333333335,
+     "via": "statsmodels 0.15.0 anova_lm"
+    },
+    "combine_fisher_p": {
+     "value": 0.00010053968188052053,
+     "via": "SciPy 1.18.1 combine_pvalues(fisher)"
+    },
+    "combine_fisher_stat": {
+     "value": 39.12023005428146,
+     "via": "SciPy 1.18.1 combine_pvalues(fisher)"
+    },
+    "combine_stouffer_p": {
+     "value": 0.0002717435777377428,
+     "via": "SciPy 1.18.1 combine_pvalues(stouffer, weighted)"
+    },
+    "combine_stouffer_z": {
+     "value": 3.458353800498906,
+     "via": "SciPy 1.18.1 combine_pvalues(stouffer, weighted)"
+    },
+    "dixon_r10": {
+     "value": 0.911111111111111,
+     "via": "NumPy"
+    },
+    "dunnett_df": {
+     "value": 12.0,
+     "via": "N - k"
+    },
+    "dunnett_mse": {
+     "value": 2.0833333333333335,
+     "via": "statsmodels 0.15.0 anova_lm"
+    },
+    "dunnett_t0": {
+     "value": 5.6803755744375435,
+     "via": "SciPy 1.18.1 dunnett"
+    },
+    "grubbs_G": {
+     "value": 2.835843478296883,
+     "via": "NumPy"
+    },
+    "grubbs_idx": {
+     "value": 9.0,
+     "via": "NumPy"
+    },
+    "grubbs_p": {
+     "value": 7.204948544541444e-09,
+     "via": "SciPy 1.18.1 t.sf (Bonferroni form of the Grubbs p-value)"
+    },
+    "grubbs_p@mpmath": {
+     "value": 7.204948544541446e-09,
+     "via": "mpmath 50 digits Bonferroni form 2n P(T > t)"
+    },
+    "median_test_chi2": {
+     "value": 9.642857142857142,
+     "via": "SciPy 1.18.1 median_test"
+    },
+    "median_test_med": {
+     "value": 15.0,
+     "via": "SciPy 1.18.1 median_test"
+    },
+    "padj_bh_2": {
+     "value": 0.07500000000000001,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_bonf_0": {
+     "value": 0.006,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_bonf_4": {
+     "value": 1.0,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_by_0": {
+     "value": 0.0147,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_hoch_2": {
+     "value": 0.15000000000000002,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_holm_1": {
+     "value": 0.05,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "padj_sidak_0": {
+     "value": 0.005985019985005999,
+     "via": "statsmodels 0.15.0 multipletests"
+    },
+    "runs_count": {
+     "value": 2.0,
+     "via": "enumeration"
+    },
+    "runs_expected": {
+     "value": 6.0,
+     "via": "enumeration"
+    },
+    "runs_p_exact": {
+     "value": 0.015873015873015872,
+     "via": "enumeration"
+    },
+    "runs_p_fewer": {
+     "value": 0.007936507936507936,
+     "via": "enumeration"
+    },
+    "tol_df_conf": {
+     "value": 0.8163049808073963,
+     "via": "SciPy 1.18.1 beta.cdf (Wilks)"
+    },
+    "tol_norm_k": {
+     "value": 2.1451110919449863,
+     "via": "SciPy 1.18.1 quadrature of the exact coverage (Odeh-Owen)"
+    }
+   },
+   "11": {
+    "fft_cos_k2_im": {
+     "value": -9.797174393178826e-16,
+     "via": "NumPy fft"
+    },
+    "fft_cos_k2_re": {
+     "value": 4.0,
+     "via": "NumPy fft"
+    }
+   },
+   "12": {
+    "gamma_2_3_cdf_6": {
+     "value": 0.5939941502901616,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "gamma_2_3_cdf_6@mpmath": {
+     "value": 0.5939941502901619,
+     "via": "mpmath 50 digits"
+    },
+    "ncchi2_4_5_cdf_10": {
+     "value": 0.6382288595823113,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "ncchi2_4_5_cdf_10@mpmath": {
+     "value": 0.6382288595823109,
+     "via": "mpmath 50 digits"
+    },
+    "ncf_3_12_6_cdf_3": {
+     "value": 0.5321116779914874,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "ncf_3_12_6_cdf_3@mpmath": {
+     "value": 0.5321116779914872,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_0_cdf_2": {
+     "value": 0.9633059826146299,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_0_cdf_2@mpmath": {
+     "value": 0.9633059826146299,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_1.5_cdf_0": {
+     "value": 0.06680720126885809,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_1.5_cdf_0@mpmath": {
+     "value": 0.06680720126885807,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_1.5_cdf_2": {
+     "value": 0.6591540724421909,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_1.5_cdf_2@mpmath": {
+     "value": 0.6591540724421908,
+     "via": "mpmath 50 digits"
+    },
+    "q_2_10_cdf_3": {
+     "value": 0.9401096755744426,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_2_10_cdf_3@mpmath": {
+     "value": 0.9401096755744406,
+     "via": "mpmath 50 digits"
+    },
+    "q_2_10_q_0.95": {
+     "value": 3.151064183329372,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_2_10_q_0.95@mpmath": {
+     "value": 3.151064183329407,
+     "via": "mpmath 50 digits"
+    },
+    "q_4_12_cdf_4.19866": {
+     "value": 0.9499999858824681,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_4_12_cdf_4.19866@mpmath": {
+     "value": 0.9499999858824661,
+     "via": "mpmath 50 digits"
+    },
+    "tri_0_10_4_cdf_4": {
+     "value": 0.4,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "tri_0_10_4_cdf_4@mpmath": {
+     "value": 0.4,
+     "via": "mpmath 50 digits"
+    },
+    "uniform_2_10_cdf_5": {
+     "value": 0.375,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "uniform_2_10_cdf_5@mpmath": {
+     "value": 0.375,
+     "via": "mpmath 50 digits"
+    }
+   },
+   "25": {
+    "fn_noise_level": {
+     "value": 3.145074247522592,
+     "via": "SciPy 1.18.1 median_abs_deviation(scale=normal)"
+    },
+    "fn_q_values_0": {
+     "value": 0.008,
+     "via": "statsmodels 0.15.0 multipletests(fdr_bh)"
+    },
+    "fn_up_down_runs": {
+     "value": 4.0,
+     "via": "NumPy sign changes"
+    }
+   }
+  },
+  "reference_oracle": {
+   "contingency_2x2": {
+    "fisher_p": {
+     "value": 0.006709548451580661,
+     "via": "SciPy 1.18.1 fisher_exact"
+    },
+    "lr_g2": {
+     "value": 8.596305839527322,
+     "via": "SciPy 1.18.1 chi2_contingency(lambda_=log-likelihood)"
+    },
+    "lr_p": {
+     "value": 0.003368455903337035,
+     "via": "SciPy 1.18.1 chi2_contingency(lambda_=log-likelihood)"
+    },
+    "odds_ratio": {
+     "value": 8.4,
+     "via": "SciPy 1.18.1 odds_ratio(kind=sample)"
+    },
+    "pearson_chi2": {
+     "value": 8.241314069487442,
+     "via": "SciPy 1.18.1 chi2_contingency"
+    },
+    "pearson_p": {
+     "value": 0.004094747651176815,
+     "via": "SciPy 1.18.1 chi2_contingency"
+    }
+   },
+   "distributions": {
+    "beta_2_3_cdf_0.4": {
+     "value": 0.5247999999999999,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "beta_2_3_cdf_0.4@mpmath": {
+     "value": 0.5248,
+     "via": "mpmath 50 digits"
+    },
+    "beta_2_3_pdf_0.4": {
+     "value": 1.7279999999999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "beta_2_3_pdf_0.4@mpmath": {
+     "value": 1.728,
+     "via": "mpmath 50 digits"
+    },
+    "binom_10_0.3_cdf_3": {
+     "value": 0.6496107184000002,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "binom_10_0.3_cdf_3@mpmath": {
+     "value": 0.6496107184000001,
+     "via": "mpmath 50 digits"
+    },
+    "binom_10_0.3_pmf_3": {
+     "value": 0.2668279319999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "binom_10_0.3_pmf_3@mpmath": {
+     "value": 0.2668279319999999,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_10_q_0.95": {
+     "value": 18.307038053275146,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_10_q_0.95@mpmath": {
+     "value": 18.307038053275146,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_1_q_0.95": {
+     "value": 3.841458820694124,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_1_q_0.95@mpmath": {
+     "value": 3.8414588206941245,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_2_cdf_4": {
+     "value": 0.8646647167633873,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_2_cdf_4@mpmath": {
+     "value": 0.8646647167633873,
+     "via": "mpmath 50 digits"
+    },
+    "chi2_2_q_0.95": {
+     "value": 5.991464547107979,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "chi2_2_q_0.95@mpmath": {
+     "value": 5.99146454710798,
+     "via": "mpmath 50 digits"
+    },
+    "f_2_2_cdf_3": {
+     "value": 0.75,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_2_2_cdf_3@mpmath": {
+     "value": 0.75,
+     "via": "mpmath 50 digits"
+    },
+    "f_2_2_q_0.95": {
+     "value": 18.999999999999982,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_2_2_q_0.95@mpmath": {
+     "value": 18.999999999999982,
+     "via": "mpmath 50 digits"
+    },
+    "f_4_12_cdf_3.2591667269012454": {
+     "value": 0.9499999999999998,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_4_12_cdf_3.2591667269012454@mpmath": {
+     "value": 0.9499999999999998,
+     "via": "mpmath 50 digits"
+    },
+    "f_4_12_q_0.95": {
+     "value": 3.2591667269012494,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "f_4_12_q_0.95@mpmath": {
+     "value": 3.259166726901249,
+     "via": "mpmath 50 digits"
+    },
+    "hyper_20_7_5_cdf_2": {
+     "value": 0.7932146542827657,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "hyper_20_7_5_cdf_2@mpmath": {
+     "value": 0.7932146542827657,
+     "via": "mpmath 50 digits"
+    },
+    "hyper_20_7_5_pmf_2": {
+     "value": 0.38738390092879255,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "hyper_20_7_5_pmf_2@mpmath": {
+     "value": 0.38738390092879255,
+     "via": "mpmath 50 digits"
+    },
+    "logistic_2_3_cdf_5": {
+     "value": 0.7310585786300049,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "logistic_2_3_cdf_5@mpmath": {
+     "value": 0.7310585786300049,
+     "via": "mpmath 50 digits"
+    },
+    "lognormal_1_0.5_cdf_3": {
+     "value": 0.5781741008028732,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "lognormal_1_0.5_cdf_3@mpmath": {
+     "value": 0.5781741008028731,
+     "via": "mpmath 50 digits"
+    },
+    "lognormal_1_0.5_q_0.5": {
+     "value": 2.718281828459045,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "lognormal_1_0.5_q_0.5@mpmath": {
+     "value": 2.718281828459045,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_cdf_-6": {
+     "value": 9.865876450376946e-10,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_cdf_-6@mpmath": {
+     "value": 9.86587645037698e-10,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_cdf_1.96": {
+     "value": 0.9750021048517795,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_cdf_1.96@mpmath": {
+     "value": 0.9750021048517795,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_pdf_0": {
+     "value": 0.3989422804014327,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_pdf_0@mpmath": {
+     "value": 0.3989422804014327,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_pdf_1.96": {
+     "value": 0.058440944333451476,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_pdf_1.96@mpmath": {
+     "value": 0.05844094433345146,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_q_0.975": {
+     "value": 1.959963984540054,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_q_0.975@mpmath": {
+     "value": 1.9599639845400538,
+     "via": "mpmath 50 digits"
+    },
+    "normal_0_1_q_1e-12": {
+     "value": -7.034483825301131,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_0_1_q_1e-12@mpmath": {
+     "value": -7.034483825301132,
+     "via": "mpmath 50 digits"
+    },
+    "normal_100_15_cdf_130": {
+     "value": 0.9772498680518208,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_100_15_cdf_130@mpmath": {
+     "value": 0.9772498680518208,
+     "via": "mpmath 50 digits"
+    },
+    "normal_100_15_q_0.975": {
+     "value": 129.39945976810083,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "normal_100_15_q_0.975@mpmath": {
+     "value": 129.3994597681008,
+     "via": "mpmath 50 digits"
+    },
+    "pois_4.5_cdf_4": {
+     "value": 0.5321035763747151,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "pois_4.5_cdf_4@mpmath": {
+     "value": 0.5321035763747155,
+     "via": "mpmath 50 digits"
+    },
+    "pois_4.5_pmf_4": {
+     "value": 0.18980762054012446,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "pois_4.5_pmf_4@mpmath": {
+     "value": 0.1898076205401244,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_cdf_2.228138851986274": {
+     "value": 0.975,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_cdf_2.228138851986274@mpmath": {
+     "value": 0.975,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_pdf_1.5": {
+     "value": 0.1274447942870917,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_pdf_1.5@mpmath": {
+     "value": 0.12744479428709168,
+     "via": "mpmath 50 digits"
+    },
+    "t_10_q_0.975": {
+     "value": 2.228138851986274,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_10_q_0.975@mpmath": {
+     "value": 2.2281388519862744,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_cdf_1": {
+     "value": 0.75,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_cdf_1@mpmath": {
+     "value": 0.75,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_pdf_2": {
+     "value": 0.06366197723675814,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_pdf_2@mpmath": {
+     "value": 0.06366197723675814,
+     "via": "mpmath 50 digits"
+    },
+    "t_1_q_1e-12": {
+     "value": -318309886183.7907,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_1_q_1e-12@mpmath": {
+     "value": -318309886183.7907,
+     "via": "mpmath 50 digits"
+    },
+    "t_2_cdf_2": {
+     "value": 0.908248290463863,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_2_cdf_2@mpmath": {
+     "value": 0.908248290463863,
+     "via": "mpmath 50 digits"
+    },
+    "t_2_q_0.975": {
+     "value": 4.302652729749462,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "t_2_q_0.975@mpmath": {
+     "value": 4.302652729749462,
+     "via": "mpmath 50 digits"
+    },
+    "weibull_2_10_cdf_5": {
+     "value": 0.22119921692859515,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "weibull_2_10_cdf_5@mpmath": {
+     "value": 0.22119921692859512,
+     "via": "mpmath 50 digits"
+    },
+    "weibull_2_10_q_0.5": {
+     "value": 8.325546111576976,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "weibull_2_10_q_0.5@mpmath": {
+     "value": 8.325546111576978,
+     "via": "mpmath 50 digits"
+    }
+   },
+   "glm_logistic": {
+    "aic": {
+     "value": 20.136147414421245,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "beta0": {
+     "value": 0.30646190457264577,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "beta1": {
+     "value": 1.6786576965859057,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "deviance": {
+     "value": 16.136147414421245,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "loglik": {
+     "value": -8.068073707210623,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "se0": {
+     "value": 0.6241621832321013,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    },
+    "se1": {
+     "value": 0.7411674278226544,
+     "via": "statsmodels 0.15.0 GLM Binomial logit (IRLS)"
+    }
+   },
+   "glm_poisson": {
+    "aic": {
+     "value": 62.21268164097262,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "beta0": {
+     "value": 0.23076755604654275,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "beta1": {
+     "value": 0.475079617831513,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "deviance": {
+     "value": 2.0679828671744125,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "loglik": {
+     "value": -29.10634082048631,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "se0": {
+     "value": 0.26768034389817963,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    },
+    "se1": {
+     "value": 0.047779931140875656,
+     "via": "statsmodels 0.15.0 GLM Poisson log (IRLS)"
+    }
+   },
+   "goodness_of_fit": {
+    "chi2": {
+     "value": 0.4700239808153477,
+     "via": "SciPy 1.18.1 chisquare"
+    },
+    "df": {
+     "value": 3.0,
+     "via": "categories - 1"
+    },
+    "p": {
+     "value": 0.925425895103616,
+     "via": "SciPy 1.18.1 chisquare"
+    }
+   },
+   "hald_best_subsets": {
+    "full_r2": {
+     "value": 0.9823756204076801,
+     "via": "mpmath 50 digits least squares"
+    },
+    "full_rss": {
+     "value": 47.863639350499035,
+     "via": "mpmath 50 digits least squares"
+    },
+    "x1_x2_adj_r2": {
+     "value": 0.9744140494427583,
+     "via": "mpmath 50 digits least squares"
+    },
+    "x1_x2_cp": {
+     "value": 2.678241598318415,
+     "via": "mpmath 50 digits least squares"
+    },
+    "x1_x2_r2": {
+     "value": 0.9786783745356319,
+     "via": "mpmath 50 digits least squares"
+    },
+    "x1_x2_rss": {
+     "value": 57.90448317611374,
+     "via": "mpmath 50 digits least squares"
+    }
+   },
+   "item_analysis": {
+    "cronbach_alpha": {
+     "value": 0.9599463717110774,
+     "via": "NumPy covariance-matrix form"
+    }
+   },
+   "manova": {
+    "hotelling_lawley": {
+     "value": 32.57575757578001,
+     "via": "statsmodels 0.15.0 MANOVA"
+    },
+    "pillai": {
+     "value": 1.8543156281920972,
+     "via": "statsmodels 0.15.0 MANOVA"
+    },
+    "roy": {
+     "value": 24.132457785591857,
+     "via": "statsmodels 0.15.0 MANOVA"
+    },
+    "wilks": {
+     "value": 0.00421348314606282,
+     "via": "statsmodels 0.15.0 MANOVA"
+    }
+   },
+   "multivariate": {
+    "partial_xy_given_z": {
+     "value": 0.9950519160103319,
+     "via": "NumPy: from the inverse correlation matrix"
+    },
+    "pca_cor_eig[0]": {
+     "value": 2.9510878796700744,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "pca_cor_eig[1]": {
+     "value": 0.04857023822550417,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "pca_cor_eig[2]": {
+     "value": 0.0003418821044211655,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "pca_cov_eig[0]": {
+     "value": 72.57908539483796,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "pca_cov_eig[1]": {
+     "value": 0.501794014997386,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "pca_cov_eig[2]": {
+     "value": 0.007605438649511448,
+     "via": "NumPy 2.5.3 eigvalsh (LAPACK)"
+    },
+    "r_xy": {
+     "value": 0.9989380697219615,
+     "via": "SciPy 1.18.1 pearsonr"
+    },
+    "r_xz": {
+     "value": 0.958746167548281,
+     "via": "SciPy 1.18.1 pearsonr"
+    },
+    "r_yz": {
+     "value": 0.9687971657172518,
+     "via": "SciPy 1.18.1 pearsonr"
+    }
+   },
+   "nist_longley": {
+    "adj_r2": {
+     "value": 0.9924650076288261,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[0]": {
+     "value": -3482258.6345958184,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[1]": {
+     "value": 15.061872271373323,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[2]": {
+     "value": -0.03581917929259102,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[3]": {
+     "value": -2.020229803816825,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[4]": {
+     "value": -1.033226867173592,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[5]": {
+     "value": -0.05110410565358071,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[6]": {
+     "value": 1829.151464613552,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "df_res": {
+     "value": 9.0,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "r2": {
+     "value": 0.9954790045772957,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "rmse": {
+     "value": 304.8540735619648,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "rss": {
+     "value": 836424.0555059146,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[0]": {
+     "value": 890420.3836073726,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[1]": {
+     "value": 84.91492577476696,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[2]": {
+     "value": 0.03349100777224318,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[3]": {
+     "value": 0.4883996816516994,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[4]": {
+     "value": 0.21427416316167527,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[5]": {
+     "value": 0.2260732000693702,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[6]": {
+     "value": 455.478499142212,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "tss": {
+     "value": 185008826.0,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    }
+   },
+   "nist_norris": {
+    "adj_r2": {
+     "value": 0.999993561939115,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[0]": {
+     "value": -0.26232307377402675,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "beta[1]": {
+     "value": 1.0021168180204545,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "df_res": {
+     "value": 34.0,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "r2": {
+     "value": 0.9999937458837117,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "rmse": {
+     "value": 0.8847963961443813,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "rss": {
+     "value": 26.61739852942289,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[0]": {
+     "value": 0.2328182343011548,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "se[1]": {
+     "value": 0.0004297968481999412,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    },
+    "tss": {
+     "value": 4255980.749722222,
+     "via": "mpmath 50 digits Householder QR (qr_solve)"
+    }
+   },
+   "nist_wampler1": {
+    "beta[0]": {
+     "value": 1.0000000002052296,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "beta[1]": {
+     "value": 0.9999999998820733,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "beta[2]": {
+     "value": 1.0000000000189067,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "beta[3]": {
+     "value": 0.9999999999945706,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "beta[4]": {
+     "value": 1.0000000000002007,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "beta[5]": {
+     "value": 1.0000000000000022,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "r2": {
+     "value": 1.0,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    },
+    "rss": {
+     "value": 1.0116421036943725e-16,
+     "via": "statsmodels 0.15.0 OLS (pinv)"
+    }
+   },
+   "numacc": {
+    "mean": {
+     "value": 10000000.2,
+     "via": "mpmath 50 digits on the decimal data"
+    },
+    "n": {
+     "value": 101.0,
+     "via": "count"
+    },
+    "sd": {
+     "value": 0.1,
+     "via": "mpmath 50 digits on the decimal data"
+    }
+   },
+   "one_sample": {
+    "ci_high": {
+     "value": 10.70722430004569,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "ci_low": {
+     "value": 10.092775699954311,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "df": {
+     "value": 9.0,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "mean": {
+     "value": 10.4,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "n": {
+     "value": 10.0,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "p_two_sided": {
+     "value": 0.01634572808928552,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "sd": {
+     "value": 0.429469957557504,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "se": {
+     "value": 0.1358103252497557,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "t": {
+     "value": 2.9452841620428996,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    }
+   },
+   "oneway_anova": {
+    "F": {
+     "value": 18.223999999999982,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "df_between": {
+     "value": 2.0,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "df_within": {
+     "value": 12.0,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "eta_sq": {
+     "value": 0.7523117569352706,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "kw_H": {
+     "value": 10.211392405063293,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "kw_p": {
+     "value": 0.006062116984482566,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "ms_between": {
+     "value": 37.96666666666663,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "ms_within": {
+     "value": 2.0833333333333335,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "omega_sq": {
+     "value": 0.6966510273418539,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "p": {
+     "value": 0.00023090447798916304,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "ss_between": {
+     "value": 75.93333333333327,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    },
+    "ss_within": {
+     "value": 25.0,
+     "via": "statsmodels 0.15.0 anova_lm; SciPy kruskal"
+    }
+   },
+   "paired": {
+    "ci_high": {
+     "value": 2.459885763276983,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "ci_low": {
+     "value": 0.7001142367230175,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "df": {
+     "value": 9.0,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "mean_diff": {
+     "value": 1.58,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "n": {
+     "value": 10.0,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "p_two_sided": {
+     "value": 0.002832890197384273,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "sd_diff": {
+     "value": 1.2299954832798732,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "se_diff": {
+     "value": 0.3889587238883952,
+     "via": "SciPy 1.18.1 ttest_rel"
+    },
+    "t": {
+     "value": 4.062127683382037,
+     "via": "SciPy 1.18.1 ttest_rel"
+    }
+   },
+   "phase2_adversarial": {
+    "n2_df": {
+     "value": 1.0,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "n2_p": {
+     "value": 0.5000000000000001,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "n2_t": {
+     "value": 1.0,
+     "via": "SciPy 1.18.1 ttest_1samp"
+    },
+    "scale_1e100_mean": {
+     "value": 3.0000000000000002e+100,
+     "via": "mpmath 50 digits"
+    },
+    "scale_1e100_sd": {
+     "value": 1.5811388300841897e+100,
+     "via": "mpmath 50 digits"
+    },
+    "scale_1e_100_mean": {
+     "value": 3e-100,
+     "via": "mpmath 50 digits"
+    },
+    "scale_1e_100_sd": {
+     "value": 1.5811388300841897e-100,
+     "via": "mpmath 50 digits"
+    }
+   },
+   "phase2_bayesian": {
+    "bf10_onesample": {
+     "value": 4.192401607244571,
+     "via": "SciPy 1.18.1 quad over g"
+    },
+    "log_bf10_onesample": {
+     "value": 1.4332737456848095,
+     "via": "SciPy 1.18.1 quad over g"
+    },
+    "mean_jeffreys_ci_hi": {
+     "value": 10.70722430004569,
+     "via": "SciPy 1.18.1 t posterior"
+    },
+    "mean_jeffreys_ci_lo": {
+     "value": 10.092775699954311,
+     "via": "SciPy 1.18.1 t posterior"
+    },
+    "mean_jeffreys_mean": {
+     "value": 10.4,
+     "via": "SciPy 1.18.1 t posterior"
+    },
+    "prop_flat_ci_hi": {
+     "value": 0.8541230576569032,
+     "via": "SciPy 1.18.1 beta.ppf"
+    },
+    "prop_flat_ci_lo": {
+     "value": 0.47824888175288627,
+     "via": "SciPy 1.18.1 beta.ppf"
+    },
+    "prop_flat_mean": {
+     "value": 0.6818181818181818,
+     "via": "SciPy 1.18.1 beta"
+    },
+    "prop_flat_sd": {
+     "value": 0.09711986067435269,
+     "via": "SciPy 1.18.1 beta"
+    },
+    "prop_jeffreys_mean": {
+     "value": 0.6904761904761905,
+     "via": "SciPy 1.18.1 beta"
+    },
+    "rate_jeffreys_mean": {
+     "value": 2.5500000000000003,
+     "via": "SciPy 1.18.1 gamma"
+    },
+    "rate_jeffreys_sd": {
+     "value": 0.5049752469181039,
+     "via": "SciPy 1.18.1 gamma"
+    }
+   },
+   "phase2_distributions": {
+    "gamma_2_3_cdf_6": {
+     "value": 0.5939941502901616,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "gamma_2_3_cdf_6@mpmath": {
+     "value": 0.5939941502901619,
+     "via": "mpmath 50 digits"
+    },
+    "ncchi2_4_5_cdf_10": {
+     "value": 0.6382288595823113,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "ncchi2_4_5_cdf_10@mpmath": {
+     "value": 0.6382288595823109,
+     "via": "mpmath 50 digits"
+    },
+    "ncf_3_12_6_cdf_3": {
+     "value": 0.5321116779914874,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "ncf_3_12_6_cdf_3@mpmath": {
+     "value": 0.5321116779914872,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_0_cdf_2": {
+     "value": 0.9633059826146299,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_0_cdf_2@mpmath": {
+     "value": 0.9633059826146299,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_1.5_cdf_0": {
+     "value": 0.06680720126885809,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_1.5_cdf_0@mpmath": {
+     "value": 0.06680720126885807,
+     "via": "mpmath 50 digits"
+    },
+    "nct_10_1.5_cdf_2": {
+     "value": 0.6591540724421909,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "nct_10_1.5_cdf_2@mpmath": {
+     "value": 0.6591540724421908,
+     "via": "mpmath 50 digits"
+    },
+    "q_2_10_cdf_3": {
+     "value": 0.9401096755744426,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_2_10_cdf_3@mpmath": {
+     "value": 0.9401096755744406,
+     "via": "mpmath 50 digits"
+    },
+    "q_2_10_q_0.95": {
+     "value": 3.151064183329372,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_2_10_q_0.95@mpmath": {
+     "value": 3.151064183329407,
+     "via": "mpmath 50 digits"
+    },
+    "q_4_12_cdf_4.19866": {
+     "value": 0.9499999858824681,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "q_4_12_cdf_4.19866@mpmath": {
+     "value": 0.9499999858824661,
+     "via": "mpmath 50 digits"
+    },
+    "triangular_0_10_4_cdf_4": {
+     "value": 0.4,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "triangular_0_10_4_cdf_4@mpmath": {
+     "value": 0.4,
+     "via": "mpmath 50 digits"
+    },
+    "uniform_2_10_cdf_5": {
+     "value": 0.375,
+     "via": "SciPy 1.18.1 scipy.stats"
+    },
+    "uniform_2_10_cdf_5@mpmath": {
+     "value": 0.375,
+     "via": "mpmath 50 digits"
+    }
+   },
+   "phase2_mixed": {
+    "oneway_icc": {
+     "value": 0.8907103831065389,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_intercept": {
+     "value": 13.000000000000009,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_sd_group": {
+     "value": 2.3309511705407084,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_sd_resid": {
+     "value": 0.8164965804032872,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_se_intercept": {
+     "value": 0.9660917853131833,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_var_group": {
+     "value": 5.4333333594451,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "oneway_var_resid": {
+     "value": 0.6666666658102616,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_F_trt": {
+     "value": 789.302927029707,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_beta_trt": {
+     "value": 3.049999999999999,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_se_trt": {
+     "value": 0.10856203677055344,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_t_trt": {
+     "value": 28.09453553682116,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_var_resid": {
+     "value": 0.047142863311084006,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    },
+    "paired_var_subj": {
+     "value": 5.857142084619144,
+     "via": "statsmodels 0.15.0 MixedLM REML"
+    }
+   },
+   "phase2_nonlinear": {
+    "exp_a": {
+     "value": 1.9844038691268513,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "exp_b": {
+     "value": 0.4066975046789616,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "exp_rss": {
+     "value": 0.029521469693301192,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "mm_km": {
+     "value": 3.1276328722583027,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "mm_rss": {
+     "value": 2.0900588015613115,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "mm_se_km": {
+     "value": 0.039914621516319936,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "mm_se_vmax": {
+     "value": 0.4413540421645942,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    },
+    "mm_vmax": {
+     "value": 128.90982368794255,
+     "via": "SciPy 1.18.1 curve_fit (Levenberg-Marquardt)"
+    }
+   },
+   "phase2_ordinal_nominal": {
+    "nom_aic": {
+     "value": 34.34729720752991,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_b0_B": {
+     "value": 0.9310703550989972,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_b0_C": {
+     "value": -2.020458408644753,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_b1_B": {
+     "value": 1.604201321242351,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_b1_C": {
+     "value": 4.0276943081730865,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_loglik": {
+     "value": -13.173648603764956,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_se_b1_B": {
+     "value": 0.7450864570771647,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "nom_se_b1_C": {
+     "value": 1.4117758423943054,
+     "via": "statsmodels 0.15.0 MNLogit"
+    },
+    "ord_aic": {
+     "value": 32.819744529320005,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_alpha0": {
+     "value": -1.2379053021509356,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_alpha1": {
+     "value": 2.592864403522719,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_beta": {
+     "value": 2.0371190449518566,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_beta@mpmath": {
+     "value": 2.037119044986012,
+     "via": "mpmath 40 digits: Newton on the exact likelihood, Hessian by mp.diff"
+    },
+    "ord_loglik": {
+     "value": -13.409872264660002,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_loglik@mpmath": {
+     "value": -13.409872264660004,
+     "via": "mpmath 40 digits"
+    },
+    "ord_se_beta": {
+     "value": 0.6211798489007937,
+     "via": "statsmodels 0.15.0 OrderedModel (logit)"
+    },
+    "ord_se_beta@mpmath": {
+     "value": 0.6211798723785261,
+     "via": "mpmath 40 digits: Hessian by mp.diff"
+    }
+   },
+   "phase2_timeseries": {
+    "acf1": {
+     "value": 0.703692812692334,
+     "via": "statsmodels 0.15.0 acf"
+    },
+    "acf2": {
+     "value": 0.07701566026123227,
+     "via": "statsmodels 0.15.0 acf"
+    },
+    "acf3": {
+     "value": -0.5357108664432739,
+     "via": "statsmodels 0.15.0 acf"
+    },
+    "ar1_forecast_1": {
+     "value": 10.431358340998836,
+     "via": "statsmodels 0.15.0 ARIMA(1,0,0) exact likelihood (Kalman)"
+    },
+    "ar1_loglik": {
+     "value": -21.736252454649566,
+     "via": "statsmodels 0.15.0 ARIMA(1,0,0) exact likelihood (Kalman)"
+    },
+    "ar1_mu": {
+     "value": 10.50051778734799,
+     "via": "statsmodels 0.15.0 ARIMA(1,0,0) exact likelihood (Kalman)"
+    },
+    "ar1_phi": {
+     "value": 0.6880319212531609,
+     "via": "statsmodels 0.15.0 ARIMA(1,0,0) exact likelihood (Kalman)"
+    },
+    "ar1_sigma2": {
+     "value": 0.24410179273578042,
+     "via": "statsmodels 0.15.0 ARIMA(1,0,0) exact likelihood (Kalman)"
+    },
+    "decomp_seasonal": {
+     "value": [
+      -2.0,
+      1.0,
+      3.0,
+      -2.0
+     ],
+     "via": "statsmodels 0.15.0 seasonal_decompose (classical additive)"
+    },
+    "ljung_box_q4": {
+     "value": 53.95533256998516,
+     "via": "statsmodels 0.15.0 acorr_ljungbox"
+    }
+   },
+   "power": {
+    "one_sample_z_n_for_80pct": {
+     "value": 32.0,
+     "via": "statsmodels 0.15.0 NormalIndPower.solve_power"
+    },
+    "one_sample_z_power_n32": {
+     "value": 0.807430419432557,
+     "via": "statsmodels 0.15.0 NormalIndPower(ratio=0)"
+    }
+   },
+   "quality": {
+    "cpk_rbar": {
+     "value": 1.1108914375073542,
+     "via": "NumPy; d2 by SciPy quadrature"
+    },
+    "pp": {
+     "value": 1.2962962962963098,
+     "via": "NumPy"
+    },
+    "ppk": {
+     "value": 1.2444444444444354,
+     "via": "NumPy"
+    },
+    "xbar_center": {
+     "value": 10.004000000000001,
+     "via": "NumPy"
+    },
+    "xbar_ucl": {
+     "value": 10.042646895383701,
+     "via": "NumPy; d2 by SciPy quadrature"
+    }
+   },
+   "quantiles": {
+    "type_1.q25": {
+     "value": 2.0,
+     "via": "NumPy 2.5.3 quantile method=inverted_cdf"
+    },
+    "type_1.q50": {
+     "value": 7.0,
+     "via": "NumPy 2.5.3 quantile method=inverted_cdf"
+    },
+    "type_1.q75": {
+     "value": 16.0,
+     "via": "NumPy 2.5.3 quantile method=inverted_cdf"
+    },
+    "type_2.q25": {
+     "value": 3.0,
+     "via": "NumPy 2.5.3 quantile method=averaged_inverted_cdf"
+    },
+    "type_2.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=averaged_inverted_cdf"
+    },
+    "type_2.q75": {
+     "value": 19.0,
+     "via": "NumPy 2.5.3 quantile method=averaged_inverted_cdf"
+    },
+    "type_3.q25": {
+     "value": 2.0,
+     "via": "NumPy 2.5.3 quantile method=closest_observation"
+    },
+    "type_3.q50": {
+     "value": 7.0,
+     "via": "NumPy 2.5.3 quantile method=closest_observation"
+    },
+    "type_3.q75": {
+     "value": 16.0,
+     "via": "NumPy 2.5.3 quantile method=closest_observation"
+    },
+    "type_4.q25": {
+     "value": 2.0,
+     "via": "NumPy 2.5.3 quantile method=interpolated_inverted_cdf"
+    },
+    "type_4.q50": {
+     "value": 7.0,
+     "via": "NumPy 2.5.3 quantile method=interpolated_inverted_cdf"
+    },
+    "type_4.q75": {
+     "value": 16.0,
+     "via": "NumPy 2.5.3 quantile method=interpolated_inverted_cdf"
+    },
+    "type_5.q25": {
+     "value": 3.0,
+     "via": "NumPy 2.5.3 quantile method=hazen"
+    },
+    "type_5.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=hazen"
+    },
+    "type_5.q75": {
+     "value": 19.0,
+     "via": "NumPy 2.5.3 quantile method=hazen"
+    },
+    "type_6.q25": {
+     "value": 2.5,
+     "via": "NumPy 2.5.3 quantile method=weibull"
+    },
+    "type_6.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=weibull"
+    },
+    "type_6.q75": {
+     "value": 20.5,
+     "via": "NumPy 2.5.3 quantile method=weibull"
+    },
+    "type_7.q25": {
+     "value": 3.5,
+     "via": "NumPy 2.5.3 quantile method=linear"
+    },
+    "type_7.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=linear"
+    },
+    "type_7.q75": {
+     "value": 17.5,
+     "via": "NumPy 2.5.3 quantile method=linear"
+    },
+    "type_8.q25": {
+     "value": 2.833333333333333,
+     "via": "NumPy 2.5.3 quantile method=median_unbiased"
+    },
+    "type_8.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=median_unbiased"
+    },
+    "type_8.q75": {
+     "value": 19.5,
+     "via": "NumPy 2.5.3 quantile method=median_unbiased"
+    },
+    "type_9.q25": {
+     "value": 2.875,
+     "via": "NumPy 2.5.3 quantile method=normal_unbiased"
+    },
+    "type_9.q50": {
+     "value": 9.0,
+     "via": "NumPy 2.5.3 quantile method=normal_unbiased"
+    },
+    "type_9.q75": {
+     "value": 19.375,
+     "via": "NumPy 2.5.3 quantile method=normal_unbiased"
+    }
+   },
+   "runs": {
+    "expected": {
+     "value": 6.0,
+     "via": "enumeration of all 252 arrangements"
+    },
+    "p_fewer_exact": {
+     "value": 0.007936507936507936,
+     "via": "enumeration of all 252 arrangements"
+    },
+    "p_two_sided_exact": {
+     "value": 0.015873015873015872,
+     "via": "enumeration of all 252 arrangements"
+    },
+    "runs": {
+     "value": 2.0,
+     "via": "enumeration of all 252 arrangements"
+    }
+   },
+   "stratified_cmh": {
+    "cmh_chi2_corr": {
+     "value": 8.020091594031614,
+     "via": "statsmodels 0.15.0 StratifiedTable"
+    },
+    "cmh_chi2_nocorr": {
+     "value": 9.412468606884325,
+     "via": "statsmodels 0.15.0 StratifiedTable"
+    },
+    "mh_odds_ratio": {
+     "value": 4.786407766990291,
+     "via": "statsmodels 0.15.0 StratifiedTable"
+    }
+   },
+   "survival": {
+    "cox_breslow_beta": {
+     "value": -1.5091914125858785,
+     "via": "statsmodels 0.15.0 PHReg ties=breslow"
+    },
+    "cox_breslow_hr": {
+     "value": 0.2210886752236532,
+     "via": "statsmodels 0.15.0 PHReg ties=breslow"
+    },
+    "cox_breslow_se": {
+     "value": 0.4095644063667413,
+     "via": "statsmodels 0.15.0 PHReg ties=breslow"
+    },
+    "cox_efron_beta": {
+     "value": -1.5721251488290668,
+     "via": "statsmodels 0.15.0 PHReg ties=efron"
+    },
+    "cox_efron_beta@lifelines": {
+     "value": -1.5721248778883834,
+     "via": "lifelines 0.30.3 CoxPHFitter (Efron)"
+    },
+    "cox_efron_hr": {
+     "value": 0.2076035248415373,
+     "via": "statsmodels 0.15.0 PHReg ties=efron"
+    },
+    "cox_efron_se": {
+     "value": 0.41239671770945563,
+     "via": "statsmodels 0.15.0 PHReg ties=efron"
+    },
+    "cox_efron_se@lifelines": {
+     "value": 0.4123966970500348,
+     "via": "lifelines 0.30.3 CoxPHFitter (Efron)"
+    },
+    "km_placebo_median": {
+     "value": 8.0,
+     "via": "lifelines 0.30.3 KaplanMeierFitter"
+    },
+    "logrank_chi2": {
+     "value": 16.792940989216547,
+     "via": "lifelines 0.30.3 logrank_test"
+    },
+    "logrank_p": {
+     "value": 4.168809109334511e-05,
+     "via": "lifelines 0.30.3 logrank_test"
+    },
+    "weibull_placebo_scale": {
+     "needed": 5,
+     "value": 9.482132893717964,
+     "via": "SciPy 1.18.1 weibull_min.fit(floc=0) (optimizer stops near 1e-6)"
+    },
+    "weibull_placebo_scale@lifelines": {
+     "needed": 5,
+     "value": 9.482097253833828,
+     "via": "lifelines 0.30.3 WeibullFitter (optimizer stops near 1e-6)"
+    },
+    "weibull_placebo_scale@mpmath": {
+     "value": 9.482141255536671,
+     "via": "mpmath 50 digits"
+    },
+    "weibull_placebo_shape": {
+     "needed": 5,
+     "value": 1.3705072289661873,
+     "via": "SciPy 1.18.1 weibull_min.fit(floc=0) (optimizer stops near 1e-6)"
+    },
+    "weibull_placebo_shape@lifelines": {
+     "needed": 5,
+     "value": 1.3705042767084619,
+     "via": "lifelines 0.30.3 WeibullFitter (optimizer stops near 1e-6)"
+    },
+    "weibull_placebo_shape@mpmath": {
+     "value": 1.3704998592829438,
+     "via": "mpmath 50 digits root of the Weibull shape likelihood equation"
+    }
+   },
+   "two_sample": {
+    "diff_a_minus_b": {
+     "value": -3.875,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "mean_a": {
+     "value": 10.625,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "mean_b": {
+     "value": 14.5,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "sd_a": {
+     "value": 0.3732100136460893,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "sd_b": {
+     "value": 2.755160447398498,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "student_df": {
+     "value": 18.0,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "student_p": {
+     "value": 0.001006131205034669,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "student_t": {
+     "value": -3.918902673598519,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "welch_df": {
+     "value": 11.600041523161158,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "welch_p": {
+     "value": 0.00047165582381236053,
+     "via": "SciPy 1.18.1 ttest_ind"
+    },
+    "welch_t": {
+     "value": -4.8063959822002795,
+     "via": "SciPy 1.18.1 ttest_ind"
+    }
+   }
+  },
+  "reference_oracle_complete": {
+   "anom": {
+    "df": {
+     "value": 16.0,
+     "via": "statsmodels 0.15.0 OLS"
+    },
+    "overall_mean": {
+     "value": 11.540000000000001,
+     "via": "pandas"
+    },
+    "rmse": {
+     "value": 0.7120393247567159,
+     "via": "statsmodels 0.15.0 OLS"
+    }
+   },
+   "attr_c_chart": {
+    "center": {
+     "value": 4.0,
+     "via": "NumPy"
+    },
+    "lcl": {
+     "value": 0.0,
+     "via": "NumPy"
+    },
+    "ucl": {
+     "value": 10.0,
+     "via": "NumPy"
+    }
+   },
+   "attribute_capability": {
+    "cp_hi_pct": {
+     "value": 5.407269681936848,
+     "via": "statsmodels 0.15.0 proportion_confint(beta)"
+    },
+    "cp_lo_pct": {
+     "value": 2.872762528589079,
+     "via": "statsmodels 0.15.0 proportion_confint(beta)"
+    },
+    "pct_defective": {
+     "value": 4.0,
+     "via": "count"
+    }
+   },
+   "bayes_two_prop": {
+    "diff_flat_mean": {
+     "value": 0.3333333333333333,
+     "via": "SciPy 1.18.1 beta"
+    }
+   },
+   "clustering": {
+    "cluster1_n": {
+     "value": 8.0,
+     "via": "count"
+    },
+    "cluster1_wss": {
+     "value": 0.8399999999999999,
+     "via": "scikit-learn 1.10.0 KMeans(1)"
+    }
+   },
+   "curve_calculus": {
+    "max_central_slope": {
+     "value": 22.62741699796952,
+     "via": "NumPy gradient"
+    }
+   },
+   "ewma_cusum": {
+    "cusum_H": {
+     "value": 1.1894098210023831,
+     "via": "NumPy; d2(2) by SciPy quadrature"
+    },
+    "cusum_K": {
+     "value": 0.1189409821002383,
+     "via": "NumPy; d2(2) by SciPy quadrature"
+    },
+    "mean": {
+     "value": 10.0,
+     "via": "NumPy"
+    },
+    "sigma_mr": {
+     "value": 0.2378819642004766,
+     "via": "NumPy; d2(2) by SciPy quadrature"
+    }
+   },
+   "fieller": {
+    "ratio_a_over_b": {
+     "value": 0.7327586206896551,
+     "via": "NumPy"
+    },
+    "ratio_b_over_a": {
+     "value": 1.3647058823529412,
+     "via": "NumPy"
+    }
+   },
+   "glm_gamma_log": {
+    "beta0": {
+     "value": 0.9956237581946737,
+     "via": "statsmodels 0.15.0 GLM Gamma log"
+    },
+    "beta1": {
+     "value": 0.5037657730261547,
+     "via": "statsmodels 0.15.0 GLM Gamma log"
+    }
+   },
+   "glm_probit": {
+    "beta0": {
+     "value": 0.16749139009316782,
+     "via": "statsmodels 0.15.0 GLM Binomial probit"
+    },
+    "beta1": {
+     "value": 0.9882600252250833,
+     "via": "statsmodels 0.15.0 GLM Binomial probit"
+    }
+   },
+   "power_t1": {
+    "power_n20": {
+     "value": 0.5645044184390203,
+     "via": "statsmodels 0.15.0 TTestPower (noncentral t)"
+    }
+   },
+   "suite27": {
+    "euclid_0_34": {
+     "value": 5.0,
+     "via": "SciPy 1.18.1 spatial.distance"
+    },
+    "manhattan_0_34": {
+     "value": 7.0,
+     "via": "SciPy 1.18.1 spatial.distance"
+    }
+   },
+   "surv_reg_exp": {
+    "beta0": {
+     "value": 2.9636032123557334,
+     "via": "SciPy 1.18.1 minimize exponential log-likelihood"
+    },
+    "beta1": {
+     "value": -0.5333303454309606,
+     "via": "SciPy 1.18.1 minimize exponential log-likelihood"
+    },
+    "time_ratio": {
+     "value": 0.5866479723542817,
+     "via": "SciPy 1.18.1 minimize exponential log-likelihood"
+    }
+   }
+  },
+  "reference_oracle_p3": {
+   "acceptance_sampling": {
+    "pa_at_0.02": {
+     "value": 0.921572251649031,
+     "via": "SciPy 1.18.1 binom.cdf"
+    }
+   },
+   "attribute_agreement": {
+    "kappa": {
+     "value": 0.7,
+     "via": "scikit-learn 1.10.0 cohen_kappa_score"
+    },
+    "po": {
+     "value": 0.85,
+     "via": "NumPy"
+    }
+   },
+   "attribute_chart": {
+    "p_ucl": {
+     "value": 0.09878775382679628,
+     "via": "NumPy"
+    },
+    "pbar": {
+     "value": 0.04,
+     "via": "NumPy"
+    }
+   },
+   "auc": {
+    "net_area": {
+     "value": 18.0,
+     "via": "SciPy 1.18.1 trapezoid"
+    }
+   },
+   "competing_risks": {
+    "cif1_at_14": {
+     "value": 0.4722222222222221,
+     "via": "lifelines 0.30.3 AalenJohansenFitter"
+    }
+   },
+   "correspondence": {
+    "chi2": {
+     "value": 65.3493265993266,
+     "via": "SciPy 1.18.1 chi2_contingency"
+    },
+    "total_inertia": {
+     "value": 0.43566217732884394,
+     "via": "NumPy SVD of standardized residuals"
+    }
+   },
+   "crossover": {
+    "ci90_hi": {
+     "value": 1.02380199471726,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    },
+    "ci90_lo": {
+     "value": 0.9943494607966046,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    },
+    "df": {
+     "value": 10.0,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    },
+    "diff_log": {
+     "value": 0.00892828974603982,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    },
+    "gmr": {
+     "value": 1.0089682658089876,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    },
+    "se_diff": {
+     "value": 0.008052505764856206,
+     "via": "statsmodels 0.15.0 OLS log y ~ subject + period + treatment"
+    }
+   },
+   "direct_p3": {
+    "noise_level_mad3": {
+     "value": 3.145074247522592,
+     "via": "SciPy 1.18.1 median_abs_deviation(scale=normal)"
+    },
+    "perm_p_exact": {
+     "value": 0.1,
+     "via": "SciPy 1.18.1 permutation_test (exact)"
+    },
+    "q_pi0": {
+     "value": 1.0,
+     "via": "NumPy (Storey lambda = 0.5)"
+    },
+    "q_val_0": {
+     "value": 0.008,
+     "via": "statsmodels 0.15.0 multipletests(fdr_bh) times pi0"
+    },
+    "up_down_runs": {
+     "value": 4.0,
+     "via": "NumPy sign changes"
+    }
+   },
+   "doe": {
+    "fact_eff_A": {
+     "value": 4.000000000000007,
+     "via": "statsmodels 0.15.0 OLS, effect = 2 x coefficient"
+    },
+    "fact_eff_AB": {
+     "value": 2.999999999999999,
+     "via": "statsmodels 0.15.0 OLS, effect = 2 x coefficient"
+    },
+    "fact_eff_B": {
+     "value": -5.9999999999999964,
+     "via": "statsmodels 0.15.0 OLS, effect = 2 x coefficient"
+    },
+    "fact_eff_C": {
+     "value": 2.0000000000000018,
+     "via": "statsmodels 0.15.0 OLS, effect = 2 x coefficient"
+    },
+    "mix_b1": {
+     "value": 10.000000000000005,
+     "via": "statsmodels 0.15.0 OLS Scheffe quadratic (no intercept)"
+    },
+    "mix_b12": {
+     "value": 11.999999999999979,
+     "via": "statsmodels 0.15.0 OLS Scheffe quadratic (no intercept)"
+    },
+    "mix_b2": {
+     "value": 20.000000000000007,
+     "via": "statsmodels 0.15.0 OLS Scheffe quadratic (no intercept)"
+    },
+    "mix_b3": {
+     "value": 29.999999999999996,
+     "via": "statsmodels 0.15.0 OLS Scheffe quadratic (no intercept)"
+    },
+    "rsm_opt_x1": {
+     "value": 1.0000000000000018,
+     "via": "statsmodels 0.15.0 OLS quadratic, stationary point"
+    },
+    "rsm_opt_x2": {
+     "value": -0.5000000000000003,
+     "via": "statsmodels 0.15.0 OLS quadratic, stationary point"
+    },
+    "rsm_opt_y": {
+     "value": 10.000000000000004,
+     "via": "statsmodels 0.15.0 OLS quadratic"
+    },
+    "taguchi_sn_larger": {
+     "value": 20.755672342588632,
+     "via": "NumPy"
+    }
+   },
+   "dose_response": {
+    "ed50": {
+     "value": 3.999999999999999,
+     "via": "statsmodels 0.15.0 GLM Binomial probit"
+    },
+    "probit_intercept": {
+     "value": -1.6585102185146563,
+     "via": "statsmodels 0.15.0 GLM Binomial probit"
+    },
+    "probit_slope": {
+     "value": 2.754725845270808,
+     "via": "statsmodels 0.15.0 GLM Binomial probit"
+    }
+   },
+   "fatigue": {
+    "basquin_intercept": {
+     "value": 67.32645503919218,
+     "via": "SciPy 1.18.1 linregress on logs"
+    },
+    "basquin_slope": {
+     "value": -9.658611567642676,
+     "via": "SciPy 1.18.1 linregress on logs"
+    }
+   },
+   "gauge_linearity": {
+    "avg_bias": {
+     "value": 0.2,
+     "via": "NumPy"
+    },
+    "intercept": {
+     "value": -0.09999999999999992,
+     "via": "SciPy 1.18.1 linregress"
+    },
+    "slope": {
+     "value": 0.04999999999999999,
+     "via": "SciPy 1.18.1 linregress"
+    }
+   },
+   "gauge_repeatability": {
+    "cg": {
+     "value": 3.6514837167011853,
+     "via": "NumPy"
+    },
+    "cgk": {
+     "value": 3.4689095308661297,
+     "via": "NumPy"
+    },
+    "mean": {
+     "value": 10.01,
+     "via": "NumPy"
+    },
+    "sd": {
+     "value": 0.018257418583505148,
+     "via": "NumPy"
+    }
+   },
+   "gauge_rr": {
+    "var_op_pooled": {
+     "value": 0.09514285714286001,
+     "via": "statsmodels 0.15.0 anova_lm, additive model"
+    },
+    "var_op_unpooled": {
+     "value": 0.0960000000000036,
+     "via": "statsmodels 0.15.0 anova_lm, expected mean squares"
+    },
+    "var_part_pooled": {
+     "value": 62.24885714285717,
+     "via": "statsmodels 0.15.0 anova_lm, additive model"
+    },
+    "var_part_unpooled": {
+     "value": 62.25100000000002,
+     "via": "statsmodels 0.15.0 anova_lm, expected mean squares"
+    },
+    "var_repeat_pooled": {
+     "value": 0.016571428571428546,
+     "via": "statsmodels 0.15.0 anova_lm, additive model"
+    },
+    "var_repeat_unpooled": {
+     "value": 0.019999999999999966,
+     "via": "statsmodels 0.15.0 anova_lm, expected mean squares"
+    }
+   },
+   "icc": {
+    "icc_21": {
+     "value": 0.9929884763546677,
+     "via": "statsmodels 0.15.0 anova_lm; Shrout-Fleiss ICC(2,1)"
+    },
+    "icc_31": {
+     "value": 0.9992860996970074,
+     "via": "statsmodels 0.15.0 anova_lm; Shrout-Fleiss ICC(3,1)"
+    }
+   },
+   "method_comparison": {
+    "deming_intercept": {
+     "value": 0.849314128730416,
+     "via": "SciPy 1.18.1 odr (orthogonal regression = Deming, lambda 1)"
+    },
+    "deming_slope": {
+     "value": 1.0900124698708265,
+     "via": "SciPy 1.18.1 odr (orthogonal regression = Deming, lambda 1)"
+    }
+   },
+   "nested": {
+    "F_group": {
+     "value": 54.00000000000001,
+     "via": "statsmodels 0.15.0 anova_lm of nested models, subject within group as error"
+    },
+    "F_subj": {
+     "value": 3.0,
+     "via": "statsmodels 0.15.0 anova_lm of nested models"
+    },
+    "p_group": {
+     "value": 0.0018262606682599824,
+     "via": "statsmodels 0.15.0 anova_lm of nested models"
+    }
+   },
+   "outlier_distances": {
+    "mahal_row10": {
+     "value": 2.8459616979192615,
+     "via": "SciPy 1.18.1 spatial.distance.mahalanobis"
+    }
+   },
+   "pk": {
+    "auc_inf_lin": {
+     "value": 76.63785171962844,
+     "via": "SciPy 1.18.1 trapezoid + NumPy polyfit"
+    },
+    "auc_last_lin": {
+     "value": 73.7,
+     "via": "SciPy 1.18.1 trapezoid"
+    },
+    "cl_lin": {
+     "value": 1.3048382458036472,
+     "via": "SciPy 1.18.1 trapezoid + NumPy polyfit"
+    },
+    "cmax": {
+     "value": 12.0,
+     "via": "NumPy"
+    },
+    "lambda_z": {
+     "value": 0.1361539104671321,
+     "via": "NumPy polyfit of log concentration, last 4 points"
+    },
+    "t_half": {
+     "value": 5.090909090909092,
+     "via": "NumPy polyfit"
+    },
+    "tmax": {
+     "value": 1.0,
+     "via": "NumPy"
+    }
+   },
+   "proportions": {
+    "binom_p_2s": {
+     "value": 0.11531829833984375,
+     "via": "SciPy 1.18.1 binomtest"
+    },
+    "cp_hi": {
+     "value": 0.8810684095942724,
+     "via": "statsmodels 0.15.0 proportion_confint(beta)"
+    },
+    "cp_lo": {
+     "value": 0.45721081772371086,
+     "via": "statsmodels 0.15.0 proportion_confint(beta)"
+    },
+    "p_hat": {
+     "value": 0.7,
+     "via": "ratio"
+    },
+    "wilson_hi": {
+     "value": 0.8545227551323957,
+     "via": "statsmodels 0.15.0 proportion_confint(wilson)"
+    },
+    "wilson_lo": {
+     "value": 0.48102718164647645,
+     "via": "statsmodels 0.15.0 proportion_confint(wilson)"
+    }
+   },
+   "rates": {
+    "garwood_hi": {
+     "value": 3.6904931697530365,
+     "via": "SciPy 1.18.1 gamma.ppf (exact Poisson limits)"
+    },
+    "garwood_lo": {
+     "value": 1.6178681847829328,
+     "via": "SciPy 1.18.1 gamma.ppf (exact Poisson limits)"
+    },
+    "rate_hat": {
+     "value": 2.5,
+     "via": "ratio"
+    }
+   },
+   "reliability_growth": {
+    "beta_mle": {
+     "value": 0.8718126469560425,
+     "via": "mpmath 50 digits root of the power-law profile score (start from SciPy minimize_scalar)"
+    },
+    "beta_unbiased": {
+     "value": 0.653859485217032,
+     "via": "(n-2)/n times the mpmath MLE"
+    },
+    "lambda_mle": {
+     "value": 0.14436592340837093,
+     "via": "mpmath 50 digits"
+    },
+    "lambda_unbiased": {
+     "value": 0.3938864278334897,
+     "via": "(n-2)/n times the mpmath MLE"
+    }
+   },
+   "reliability_test_plan": {
+    "demo_units_c0": {
+     "value": 29.0,
+     "via": "SciPy 1.18.1 binom.cdf search"
+    }
+   },
+   "repeated_measures": {
+    "F": {
+     "value": 159.52631578947387,
+     "via": "statsmodels 0.15.0 AnovaRM"
+    },
+    "gg_eps": {
+     "value": 0.7680851063829787,
+     "via": "NumPy orthonormal-contrast form"
+    },
+    "p": {
+     "value": 2.3190289111683364e-10,
+     "via": "statsmodels 0.15.0 AnovaRM"
+    }
+   },
+   "survival_regression": {
+    "b0": {
+     "value": 3.0811952610328444,
+     "via": "lifelines 0.30.3 WeibullAFTFitter"
+    },
+    "b1": {
+     "value": -0.5303378284240593,
+     "via": "lifelines 0.30.3 WeibullAFTFitter"
+    },
+    "sigma": {
+     "value": 0.35739441735831956,
+     "via": "lifelines 0.30.3 WeibullAFTFitter"
+    },
+    "time_ratio": {
+     "value": 0.5884061557734402,
+     "via": "lifelines 0.30.3 WeibullAFTFitter"
+    }
+   }
+  }
+ }
+}

@@ -244,9 +244,95 @@ fn gower_eigen(n: usize, sq: impl Fn(usize, usize) -> f64) -> Result<GowerEigen>
     })
 }
 
-/// Cailliez's additive constant: the largest real part among the
-/// eigenvalues of `[[0, 2Δ₁], [−I, −4Δ₂]]`.
+/// Cailliez's additive constant: the largest real eigenvalue of
+/// `[[0, 2Δ₁], [−I, −4Δ₂]]`.
+///
+/// Those eigenvalues are the `c` at which `A(c) = Δ₁ + 2cΔ₂ + ½c²I` is
+/// singular (`A(c)` is the Gower matrix of `dᵢⱼ + c`, with `½c²` added on the
+/// constant vector), and the largest is the smallest `c > 0` beyond which
+/// `A(c)` stays positive definite (Cailliez 1983). It is found from the
+/// right: Newton steps on the smallest eigenvalue of `A(c)` (by inverse
+/// iteration on its Cholesky factor, its slope `vᵀ(2Δ₂ + cI)v` by
+/// Hellmann–Feynman), kept inside a bracket whose upper end factors and
+/// whose lower end does not, with bisection when a step leaves it. Each step
+/// costs one `n × n` factorization, where the `2n × 2n` QR algorithm took
+/// minutes at a few hundred objects and hours at the allowed 3000.
 fn cailliez_constant(d: &DistanceMatrix) -> Result<f64> {
+    let n = d.n();
+    let half = |p: i32| -> Vec<Vec<f64>> {
+        centre(&(0..n).map(|i| (0..n).map(|j| -0.5 * d.get(i, j).powi(p)).collect()).collect::<Vec<_>>())
+    };
+    let (d1, d2) = (half(2), half(1));
+    let a_at = |c: f64| -> Vec<f64> {
+        let mut a = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                a[i * n + j] = d1[i][j] + 2.0 * c * d2[i][j];
+            }
+            a[i * n + i] += 0.5 * c * c;
+        }
+        a
+    };
+    // An upper end from Gershgorin's discs: λₘᵢₙ(A(c)) ≥ ½c² + 2c·g₂ + g₁.
+    let disc = |m: &[Vec<f64>]| {
+        (0..n)
+            .map(|i| m[i][i] - (0..n).filter(|&j| j != i).map(|j| m[i][j].abs()).sum::<f64>())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (g1, g2) = (disc(&d1), disc(&d2));
+    let scale = d1.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs())).sqrt().max(f64::MIN_POSITIVE);
+    let mut good = (-2.0 * g2 + (4.0 * g2 * g2 - 2.0 * g1).max(0.0).sqrt()).max(scale) * 1.01;
+    let mut factor = None;
+    for _ in 0..200 {
+        factor = cholesky_flat(&a_at(good), n);
+        if factor.is_some() {
+            break;
+        }
+        good *= 2.0;
+    }
+    let Some(mut l) = factor else {
+        return Err(StatError::ConvergenceFailure { routine: "Cailliez constant", iterations: 200 });
+    };
+    let mut bad = 0.0_f64;
+    let newton = |c: f64, l: &[f64]| -> f64 {
+        let (lambda, v) = smallest_eigen(&a_at(c), l, n);
+        let slope: f64 = (0..n)
+            .map(|i| v[i] * ((0..n).map(|j| 2.0 * d2[i][j] * v[j]).sum::<f64>() + c * v[i]))
+            .sum();
+        if slope > 0.0 { c - lambda / slope } else { f64::NAN }
+    };
+    // λₘᵢₙ(A(c)) is the minimum of quadratics in c, so the positive
+    // definite set can have pockets below the largest root. A root c₀ is the
+    // largest when A(c₀ + s) = A(c₀) + s(2Δ₂ + c₀I) + ½s²I is positive
+    // definite for every s > 0, which holds when 2Δ₂ + c₀I is positive
+    // semidefinite; otherwise the eigenvalues of the 2n × 2n matrix decide.
+    let lowest_d2 = stat_core::eigen::symmetric_eigenvalues(&d2)?.into_iter().fold(f64::INFINITY, f64::min);
+    let certified = |c: f64| -> Result<f64> {
+        if c + 2.0 * lowest_d2 >= -1e-12 * c.abs().max(1.0) { Ok(c) } else { cailliez_by_qr(d) }
+    };
+    for _ in 0..200 {
+        stat_core::interrupt::check()?;
+        let step = newton(good, &l);
+        if (good - step).abs() <= 1e-13 * good || good - bad <= 1e-13 * good {
+            return certified(step.clamp(bad, good));
+        }
+        let c = if step > bad && step < good { step } else { 0.5 * (bad + good) };
+        match cholesky_flat(&a_at(c), n) {
+            Some(f) => {
+                good = c;
+                l = f;
+            }
+            None => bad = c,
+        }
+    }
+    certified(newton(good, &l).clamp(bad, good))
+}
+
+/// The Cailliez constant as the largest real eigenvalue of the 2n × 2n
+/// matrix [[0, 2Δ₁], [−I, −4Δ₂]] (Cailliez 1983), by Hessenberg QR: the
+/// fallback when the Newton search cannot certify its root, and the tests'
+/// independent check.
+fn cailliez_by_qr(d: &DistanceMatrix) -> Result<f64> {
     let n = d.n();
     let half = |p: i32| -> Vec<Vec<f64>> {
         centre(&(0..n).map(|i| (0..n).map(|j| -0.5 * d.get(i, j).powi(p)).collect()).collect::<Vec<_>>())
@@ -260,8 +346,62 @@ fn cailliez_constant(d: &DistanceMatrix) -> Result<f64> {
         }
         m[n + i][i] = -1.0;
     }
-    let eig = real_eigenvalues(m)?;
-    Ok(eig.iter().map(|e| e.0).fold(f64::NEG_INFINITY, f64::max))
+    Ok(real_eigenvalues(m)?.iter().map(|e| e.0).fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// Lower Cholesky factor (row-major) of a symmetric matrix, or `None` at the
+/// first pivot that is not positive.
+fn cholesky_flat(a: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut l = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let (li, lj) = (&l[i * n..i * n + j], &l[j * n..j * n + j]);
+            let s = a[i * n + j] - li.iter().zip(lj).map(|(x, y)| x * y).sum::<f64>();
+            if i == j {
+                if s.is_nan() || s <= 0.0 {
+                    return None;
+                }
+                l[i * n + i] = s.sqrt();
+            } else {
+                l[i * n + j] = s / l[j * n + j];
+            }
+        }
+    }
+    Some(l)
+}
+
+/// The smallest eigenvalue (as a Rayleigh quotient) and its unit vector of
+/// the positive definite `a`, by inverse iteration with its Cholesky factor.
+fn smallest_eigen(a: &[f64], l: &[f64], n: usize) -> (f64, Vec<f64>) {
+    let mut x: Vec<f64> = (0..n).map(|i| 1.0 + ((i * 7919) % 101) as f64 / 101.0).collect();
+    let norm = |v: &[f64]| v.iter().map(|t| t * t).sum::<f64>().sqrt();
+    let nx = norm(&x);
+    x.iter_mut().for_each(|t| *t /= nx);
+    let rayleigh = |x: &[f64]| -> f64 { (0..n).map(|i| x[i] * (0..n).map(|j| a[i * n + j] * x[j]).sum::<f64>()).sum() };
+    let mut last = f64::INFINITY;
+    for _ in 0..100 {
+        // Solve L Lᵀ y = x.
+        let mut y = x.clone();
+        for i in 0..n {
+            let s: f64 = (0..i).map(|k| l[i * n + k] * y[k]).sum();
+            y[i] = (y[i] - s) / l[i * n + i];
+        }
+        for i in (0..n).rev() {
+            let s: f64 = (i + 1..n).map(|k| l[k * n + i] * y[k]).sum();
+            y[i] = (y[i] - s) / l[i * n + i];
+        }
+        let ny = norm(&y);
+        if !(ny.is_finite() && ny > 0.0) {
+            break;
+        }
+        x = y.into_iter().map(|t| t / ny).collect();
+        let estimate = 1.0 / ny;
+        if (last - estimate).abs() <= 1e-14 * estimate.abs().max(f64::MIN_POSITIVE) {
+            break;
+        }
+        last = estimate;
+    }
+    (rayleigh(&x), x)
 }
 
 /// Eigenvalues `(real, imaginary)` of a general real square matrix, by
@@ -581,6 +721,35 @@ mod tests {
                 principal_coordinates(&DistanceMatrix::new(n, shrunk).unwrap(), NegativeCorrection::None, 1).unwrap();
             assert!(s.has_negative_eigenvalues(), "{corr:?}");
         }
+    }
+
+    /// The Newton search from the right finds the largest real eigenvalue,
+    /// for several metrics and sizes.
+    #[test]
+    fn cailliez_search_equals_the_largest_real_eigenvalue() {
+        let mut rng = stat_core::rng::Rng::new(12);
+        let mut checked = 0;
+        for (n, metric) in [
+            (12, DistanceMetric::BrayCurtis),
+            (40, DistanceMetric::BrayCurtis),
+            (60, DistanceMetric::Manhattan),
+            (25, DistanceMetric::Manhattan),
+            (30, DistanceMetric::BrayCurtis),
+            (80, DistanceMetric::BrayCurtis),
+            (18, DistanceMetric::Manhattan),
+            (50, DistanceMetric::Manhattan),
+        ] {
+            let pts: Vec<Vec<f64>> = (0..n).map(|_| (0..4).map(|_| rng.next_f64() * 5.0 + 0.1).collect()).collect();
+            let d = distance_matrix(&columns(&pts), metric).unwrap();
+            let none = principal_coordinates(&d, NegativeCorrection::None, 1).unwrap();
+            if !none.has_negative_eigenvalues() {
+                continue;
+            }
+            let (fast, qr) = (cailliez_constant(&d).unwrap(), cailliez_by_qr(&d).unwrap());
+            assert!((fast - qr).abs() <= 1e-9 * qr, "n {n}: {fast} vs {qr}");
+            checked += 1;
+        }
+        assert!(checked >= 5, "{checked} non-Euclidean cases");
     }
 
     /// The general eigenvalue routine on a companion matrix with known

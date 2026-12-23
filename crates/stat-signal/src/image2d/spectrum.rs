@@ -414,12 +414,23 @@ pub fn dominant_frequencies(spectrum: &Spectrum2, max_peaks: usize, min_frequenc
     let (rows, cols) = (p.rows, p.cols);
     let (cr, cc) = spectrum.centre();
     let total: f64 = p.data.iter().sum::<f64>() - p.get(cr, cc);
+    // A frequency that is its own conjugate along an axis: 0, or the
+    // Nyquist frequency of an even size (stored as −Nyquist, with no +Nyquist).
+    let own = |f: f64, all: &[f64], step: f64| f == 0.0 || !all.iter().any(|&g| (g + f).abs() <= 1e-9 * step);
+    let own_x: Vec<bool> = spectrum.fx.iter().map(|&f| own(f, &spectrum.fx, p.dx)).collect();
+    let own_y: Vec<bool> = spectrum.fy.iter().map(|&f| own(f, &spectrum.fy, p.dy)).collect();
     let mut found = Vec::new();
     for r in 0..rows {
         for c in 0..cols {
             let (fx, fy) = (spectrum.fx[c], spectrum.fy[r]);
-            // One of each conjugate pair: the upper half-plane on screen.
-            if !(-fy > 0.0 || (fy == 0.0 && fx > 0.0)) {
+            if r == cr && c == cc {
+                continue;
+            }
+            // One of each conjugate pair: the upper half-plane on screen;
+            // on a row that is its own conjugate, the right half (and the
+            // self-conjugate Nyquist cell).
+            let keep = if own_y[r] { fx > 0.0 || own_x[c] } else { -fy > 0.0 };
+            if !keep {
                 continue;
             }
             let rho = spectrum.radius(r, c);
@@ -469,6 +480,8 @@ pub fn dominant_frequencies(spectrum: &Spectrum2, max_peaks: usize, min_frequenc
             let fx = spectrum.fx[c] + dc * p.dx;
             let fy = spectrum.fy[r] + dr * p.dy;
             let rho = fx.hypot(fy);
+            // A self-conjugate cell holds the whole of its cosine.
+            let pair = if own_x[c] && own_y[r] { 1.0 } else { 2.0 };
             FrequencyPeak {
                 row: r,
                 col: c,
@@ -478,8 +491,8 @@ pub fn dominant_frequencies(spectrum: &Spectrum2, max_peaks: usize, min_frequenc
                 period: 1.0 / rho,
                 direction: direction_deg(fx, fy),
                 power: v,
-                share: if total > 0.0 { 2.0 * v / total } else { 0.0 },
-                amplitude: 2.0 * spectrum.magnitude.get(r, c),
+                share: if total > 0.0 { pair * v / total } else { 0.0 },
+                amplitude: pair * spectrum.magnitude.get(r, c),
             }
         })
         .collect()
@@ -513,6 +526,28 @@ mod tests {
         // Power sums to the variance (a²/2).
         let total: f64 = s.power.data.iter().sum();
         assert!((total - 4.5).abs() < 1e-10);
+    }
+
+    /// Period-2 stripes in either direction and a checkerboard sit at
+    /// Nyquist cells, each its own conjugate: listed once, with their whole
+    /// amplitude and share (vertical stripes were skipped; the others were
+    /// shown at 200%).
+    #[test]
+    fn nyquist_stripes_are_listed_once_with_their_amplitude() {
+        for (kx, ky) in [(16.0, 0.0), (0.0, 8.0), (16.0, 8.0)] {
+            let g = stripes(16, 32, kx, ky, 2.0);
+            let s = spectrum2(&g, &SpectrumOptions2::default()).unwrap();
+            let peaks: Vec<_> = dominant_frequencies(&s, 5, 0.0).into_iter().filter(|p| p.share > 1e-9).collect();
+            assert_eq!(peaks.len(), 1, "{kx},{ky}: {peaks:?}");
+            assert!((peaks[0].amplitude - 2.0).abs() < 1e-10, "{kx},{ky}: {}", peaks[0].amplitude);
+            assert!((peaks[0].share - 1.0).abs() < 1e-10, "{kx},{ky}: {}", peaks[0].share);
+        }
+        // A cosine on the Nyquist row but off the Nyquist column: one of the pair.
+        let g = stripes(16, 32, 4.0, 8.0, 1.0);
+        let s = spectrum2(&g, &SpectrumOptions2::default()).unwrap();
+        let peaks: Vec<_> = dominant_frequencies(&s, 5, 0.0).into_iter().filter(|p| p.share > 1e-9).collect();
+        assert_eq!(peaks.len(), 1, "{peaks:?}");
+        assert!((peaks[0].share - 1.0).abs() < 1e-10);
     }
 
     #[test]

@@ -31,7 +31,9 @@ column per group).
   each group, with Pearson's χ² test and the smallest expected count (with a
   warning below 1). Choose how values equal to the median count: as not
   above (the default), as above, or left out.
-- **Equal variances:** variance ratio, Levene, Brown–Forsythe, Bartlett.
+- **Equal variances:** variance ratio, Levene, Brown–Forsythe, Bartlett
+  (Bartlett is not available when a group has no spread; the others are
+  still given).
 - **Effect sizes:** Cohen's d, Hedges' g and Glass's Δ (the difference
   divided by the second group's standard deviation, for when one group is a
   control whose spread is the yardstick). For the one-way ANOVA, the
@@ -234,6 +236,12 @@ Exact binomial test; two-proportion score z test; Pearson and G² tests of
 equal proportions across groups; Fisher's exact test; McNemar's test for
 paired outcomes.
 
+For two groups, the Fisher row's p-value is exact (conditional on the
+margins). Its estimate is the sample odds ratio and its limits are Woolf's
+log-scale limits, as the section's title says; they are not the conditional
+maximum-likelihood estimate and exact limits that some software prints
+beside Fisher's test, which are a little wider.
+
 ## Event rates
 
 Exact Poisson tests of a rate and of a ratio of two rates.
@@ -301,7 +309,11 @@ stratum columns, such as the centres of a multi-centre trial. One row per
 observation, or a **Frequency column** of whole-number counts. The levels
 and strata are those of the rows counted (not excluded, with every label
 and a frequency above zero), so a label found only in excluded rows adds no
-empty row, column or stratum. The report gives:
+empty row, column or stratum. Levels with value labels are ordered, and
+scored in the trend tests, by their codes. The rows and the columns may have
+at most 500 levels each, and the tables of all strata at most 20 million
+cells together, so an ID column chosen by mistake is refused at once. The
+report gives:
 
 - **Counts by Stratum**, and **Tests by Stratum**: each stratum's size,
   odds ratio (2 × 2 tables), Pearson χ² with its p-value, and **Fisher's
@@ -378,9 +390,12 @@ out, and the number of tests m counts the others.
 - **Combined Tests:** one test of the overall null hypothesis that no test
   has an effect. Fisher's method refers −2 Σ ln p to χ² with 2k degrees of
   freedom; Stouffer's method sums the normal scores Φ⁻¹(1 − p), divided by
-  √k, or weighted by a column you choose under **More options** (such as
-  each test's sample size). Both assume independent, one-sided p-values in
-  the same direction.
+  √k (a p-value of 0 or 1 counts as an infinite score), or weighted by a column you choose under **More options**:
+  Z = Σ wᵢzᵢ / √Σ wᵢ². The usual choice of weight is the square root of each
+  test's sample size (Lipták 1958; Zaykin 2011), which weights each test by
+  the precision of its estimate; the sample size itself gives the largest
+  tests more say than that. Both methods assume independent, one-sided
+  p-values in the same direction.
 - **Ordered p-values:** the sorted p-values against their rank with the
   Benjamini–Hochberg line α·i/m.
 
@@ -403,7 +418,12 @@ the other two. Designs:
   each condition and their correlation), two-sample t, one-way ANOVA, one and
   two proportions, one and two Poisson rates (with the exposure per unit),
   one standard deviation, two variances, and equivalence for one or two
-  samples.
+  samples. Power for proportions and rates is that of the large-sample z
+  test (normal approximation), which the **Assumptions** table names in its
+  *Calculated for* row. The exact tests that Compare ▸ Proportions and
+  Event rates also report have somewhat lower power in small samples (for
+  p₀ = 0.5, p₁ = 0.65 and n = 50: 0.57 for the z test, 0.51 for the exact
+  binomial test), so allow a margin when the exact test will be used.
 - **Margins of error** for a mean, a proportion (Wilson interval), a
   standard deviation, or a rate: the probability that the interval's margin
   (half-width) is at most E. Solving for the sample size gives the n that

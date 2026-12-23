@@ -9,7 +9,7 @@ use app_model::SavedReport;
 use app_model::curve_templates::{CurveTemplate, DataSets, Extra, SecondKind, TemplateGroup, TemplateSettings};
 use app_model::nonlinear_analysis::{NonlinearRequest, Weighting};
 use eframe::egui;
-use stat_data::DataTable;
+use stat_data::{DataTable, RowStateManager};
 
 use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
 use crate::tree_dialog::heading;
@@ -91,8 +91,15 @@ impl WeightChoice {
     }
 }
 
+/// What a template's request depends on beyond the dialog's own boxes.
+type TemplateKey = (TemplateSettings, usize, Option<usize>, u64, u64);
+
 #[derive(Clone)]
 pub struct CurveTemplateDialog {
+    /// The request the template makes from the data (starting values come
+    /// from it), for the settings, response, data-set column and table and
+    /// row-state revisions it was made for: the dialog asks every frame.
+    made: std::cell::RefCell<Option<(TemplateKey, Result<NonlinearRequest, String>)>>,
     edit: Option<u64>,
     group: TemplateGroup,
     template: CurveTemplate,
@@ -128,6 +135,7 @@ impl CurveTemplateDialog {
         let template = CurveTemplate::FourPl;
         let defaults = TemplateSettings::new(template, 0);
         Self {
+            made: std::cell::RefCell::new(None),
             edit: None,
             group: template.group(),
             template,
@@ -206,9 +214,9 @@ impl CurveTemplateDialog {
         Some(d)
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, table: &DataTable) -> Outcome<NonlinearRequest> {
+    pub fn show(&mut self, ctx: &egui::Context, table: &DataTable, rows: &RowStateManager) -> Outcome<NonlinearRequest> {
         let dialog = Dialog::new(TITLE).editing(self.edit);
-        match dialog.show(ctx, |ui| self.contents(ui, table)) {
+        match dialog.show(ctx, |ui| self.contents(ui, table, rows)) {
             Outcome::Reset => {
                 *self = Self { edit: self.edit, ..Self::new() };
                 Outcome::Open
@@ -217,7 +225,7 @@ impl CurveTemplateDialog {
         }
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, table: &DataTable) -> Readiness<NonlinearRequest> {
+    fn contents(&mut self, ui: &mut egui::Ui, table: &DataTable, rows: &RowStateManager) -> Readiness<NonlinearRequest> {
         let numeric = |i: usize| kit::is_numeric(table, i);
         let em = kit::em(ui);
         egui::Grid::new("template_choice").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -359,7 +367,7 @@ impl CurveTemplateDialog {
                     }
                     if grouped {
                         let shared = row.shared;
-                        ui.checkbox(&mut row.shared, "").widget_info(|| {
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut row.shared, "")).widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::WidgetType::Checkbox,
                                 true,
@@ -411,9 +419,9 @@ impl CurveTemplateDialog {
                     ui.end_row();
                 }
             });
-            ui.checkbox(&mut self.profile, "Profile intervals (refits the model along each parameter)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.profile, "Profile intervals (refits the model along each parameter)"));
         });
-        let request = self.request(table)?;
+        let request = self.request(table, rows)?;
         let mut summary = format!(
             "{} of {} on {}",
             t.label(),
@@ -427,7 +435,7 @@ impl CurveTemplateDialog {
     }
 
     /// The request the settings describe, or the first thing missing.
-    fn request(&self, table: &DataTable) -> Result<NonlinearRequest, String> {
+    fn request(&self, table: &DataTable, rows: &RowStateManager) -> Result<NonlinearRequest, String> {
         let t = self.template;
         let Some(response) = self.response else { return Err("Choose a response".into()) };
         let Some(x) = self.x else { return Err(format!("Choose the {} column", t.x_label().to_lowercase())) };
@@ -467,7 +475,16 @@ impl CurveTemplateDialog {
         settings.acceptance.end_tolerance_percent = self.end_tolerance;
         settings.acceptance.min_fraction = self.min_percent / 100.0;
         settings.acceptance.min_levels = self.min_levels;
-        let mut request = settings.request(table, response, self.data_sets).map_err(|e| capitalise(&e.to_string()))?;
+        let key = (settings.clone(), response, self.data_sets, table.revision(), rows.revision());
+        let mut made = self.made.borrow_mut();
+        if made.as_ref().is_none_or(|(k, _)| *k != key) {
+            let request = settings
+                .request_for_rows(table, Some(rows), response, self.data_sets)
+                .map_err(|e| capitalise(&e.to_string()));
+            *made = Some((key, request));
+        }
+        let mut request = made.as_ref().map_or_else(|| Err(String::new()), |(_, r)| r.clone())?;
+        drop(made);
         for row in &self.rows {
             let (Ok(start), Ok(lower), Ok(upper)) = (parse(&row.start), parse(&row.lower), parse(&row.upper)) else {
                 return Err(format!("Enter numbers for the values of {}", row.name));
@@ -507,15 +524,7 @@ impl CurveTemplateDialog {
 
 /// The distinct non-empty values of column `j`, in order of appearance.
 fn distinct(table: &DataTable, j: usize) -> Vec<String> {
-    let Some(col) = table.column(j) else { return Vec::new() };
-    let mut out: Vec<String> = Vec::new();
-    for r in 0..table.n_rows() {
-        let v = col.level_text(r);
-        if !v.is_empty() && !out.contains(&v) {
-            out.push(v);
-        }
-    }
-    out
+    app_model::counts::levels_in_order_of_appearance(table, j)
 }
 
 fn capitalise(s: &str) -> String {

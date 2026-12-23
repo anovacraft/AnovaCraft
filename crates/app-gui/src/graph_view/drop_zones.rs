@@ -4,6 +4,8 @@
 //! down, and the centre for colour. The zone under the pointer is
 //! highlighted and named; letting go there assigns the column. The shelves
 //! stay the precise (and keyboard-reachable) way to do the same.
+//! (A new, empty graph's blank plot area has drop targets of its own; see
+//! `blank`.)
 
 use eframe::egui;
 use stat_viz::{EncodingPlan, Role};
@@ -48,11 +50,11 @@ pub(super) fn zone_at(rect: egui::Rect, pos: egui::Pos2) -> Option<Role> {
 /// the graph shows it at once; on the other zones it is assigned as from
 /// the shelf. A column dragged from a shelf leaves that shelf (a move); one
 /// from the variables list stays wherever else it is used.
-pub(super) fn apply_drop(plan: &mut EncodingPlan, role: Role, drag: &ColumnDrag) {
+pub(super) fn apply_drop(plan: &mut EncodingPlan, role: Role, drag: &ColumnDrag, id: u64) {
     if plan.get(role).first() == Some(&drag.name.as_str()) {
         return;
     }
-    if let Some(from) = drag.from.filter(|&f| f != role) {
+    if let Some(from) = drag.shelf_in(id).filter(|&f| f != role) {
         plan.unassign(from, &drag.name);
     }
     if matches!(role, Role::X | Role::Y) && !plan.get(role).is_empty() {
@@ -82,8 +84,9 @@ pub(super) fn drop_zones(ui: &egui::Ui, rect: egui::Rect, id: u64) -> Option<(Ro
     let accent = theme::DIVIDER_ACTIVE;
     let text_color = ui.visuals().strong_text_color();
     let backdrop = ui.visuals().panel_fill.gamma_multiply(0.9);
-    for role in ZONES {
-        let zone = zone_rect(rect, role).shrink(2.0);
+    let zones: Vec<(Role, egui::Rect)> = ZONES.into_iter().map(|role| (role, zone_rect(rect, role))).collect();
+    for (role, zone) in zones {
+        let zone = zone.shrink(2.0);
         let on = hovered == Some(role);
         let (fill, width) =
             if on { (accent.gamma_multiply(0.30), 2.0_f32) } else { (accent.gamma_multiply(0.08), 1.0_f32) };
@@ -144,31 +147,35 @@ mod tests {
 
     #[test]
     fn drops_replace_an_axis_and_move_from_shelves() {
-        let drag = |name: &str, from: Option<Role>| ColumnDrag { name: name.into(), from };
+        let drag = |name: &str, from: Option<Role>| ColumnDrag { name: name.into(), from, graph: 7 };
         let mut plan = EncodingPlan { x: vec!["a".into(), "b".into()], y: vec!["c".into()], ..EncodingPlan::default() };
         // From the variables list: replaces the first horizontal column.
-        apply_drop(&mut plan, Role::X, &drag("d", None));
+        apply_drop(&mut plan, Role::X, &drag("d", None), 7);
         assert_eq!(plan.x, ["d", "b"]);
         // Already along the axis: it takes the first place.
-        apply_drop(&mut plan, Role::X, &drag("b", None));
+        apply_drop(&mut plan, Role::X, &drag("b", None), 7);
         assert_eq!(plan.x, ["b"]);
         // From a shelf: moved (the vertical axis loses it).
-        apply_drop(&mut plan, Role::X, &drag("c", Some(Role::Y)));
+        apply_drop(&mut plan, Role::X, &drag("c", Some(Role::Y)), 7);
         assert_eq!(plan.x, ["c"]);
         assert!(plan.y.is_empty());
+        // A chip from another graph's shelf is a copy here, not a move.
+        let mut other = EncodingPlan { y: vec!["c".into()], ..EncodingPlan::default() };
+        apply_drop(&mut other, Role::X, &drag("c", Some(Role::Y)), 8);
+        assert_eq!((other.x.as_slice(), other.y.as_slice()), (&["c".to_owned()][..], &["c".to_owned()][..]));
         // An empty axis takes the column.
-        apply_drop(&mut plan, Role::Y, &drag("a", None));
+        apply_drop(&mut plan, Role::Y, &drag("a", None), 7);
         assert_eq!(plan.y, ["a"]);
         // The other zones assign as their shelves do.
-        apply_drop(&mut plan, Role::Color, &drag("g", None));
-        apply_drop(&mut plan, Role::GroupX, &drag("h", None));
-        apply_drop(&mut plan, Role::GroupY, &drag("k", None));
+        apply_drop(&mut plan, Role::Color, &drag("g", None), 7);
+        apply_drop(&mut plan, Role::GroupX, &drag("h", None), 7);
+        apply_drop(&mut plan, Role::GroupY, &drag("k", None), 7);
         assert_eq!(plan.color.as_deref(), Some("g"));
         assert_eq!(plan.group_x.as_deref(), Some("h"));
         assert_eq!(plan.group_y.as_deref(), Some("k"));
         // Dropping the column already first is no change.
         let before = plan.clone();
-        apply_drop(&mut plan, Role::Y, &drag("a", None));
+        apply_drop(&mut plan, Role::Y, &drag("a", None), 7);
         assert_eq!(plan, before);
     }
 }

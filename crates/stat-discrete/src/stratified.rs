@@ -364,27 +364,11 @@ fn contrast_statistic(tables: &[Vec<Vec<f64>>], ar: &[Vec<f64>], ac: &[Vec<f64>]
 }
 
 /// `gᵀ V⁻¹ g` by Cholesky factorization; `None` when `V` is not positive
-/// definite (relative to its largest diagonal entry).
+/// definite (a pivot at or below `1e-10` of its own diagonal entry, so the
+/// covariates' units do not matter).
 fn quadratic_form(v: &[Vec<f64>], g: &[f64]) -> Option<f64> {
     let n = g.len();
-    let scale = (0..n).map(|i| v[i][i].abs()).fold(0.0, f64::max);
-    if scale <= 0.0 {
-        return None;
-    }
-    let mut l = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..=i {
-            let s: f64 = v[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
-            if i == j {
-                if s <= 1e-10 * scale {
-                    return None;
-                }
-                l[i][i] = s.sqrt();
-            } else {
-                l[i][j] = s / l[j][j];
-            }
-        }
-    }
+    let l = stat_core::eigen::cholesky_relative(v, 1e-10)?;
     // Solve L y = g; the form is |y|².
     let mut y = vec![0.0; n];
     for i in 0..n {

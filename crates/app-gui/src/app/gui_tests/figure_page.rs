@@ -21,11 +21,17 @@ pub(super) fn right_click(gui: &mut Gui, label: &str) {
     gui.run();
 }
 
-/// Scroll the results until the control labelled `label` is in view.
+/// Scroll the results until the control labelled `label` is in view. A
+/// report far below the visible part of the pane is not drawn (it only
+/// keeps its place), so until the control turns up the results scroll on
+/// down.
 pub(super) fn scroll_into_view(gui: &mut Gui, label: &str) {
+    let control = |n: &Node<'_>| n.role() != Role::Label && n.label().as_deref() == Some(label);
     for _ in 0..40 {
-        let b = gui.widget(label).raw_bounds().expect("the control has a position");
-        let step = b.y0 - 300.0;
+        let step = match gui.harness.query_by(control) {
+            Some(n) => n.raw_bounds().expect("the control has a position").y0 - 300.0,
+            None => 300.0,
+        };
         if step.abs() < 200.0 {
             return;
         }

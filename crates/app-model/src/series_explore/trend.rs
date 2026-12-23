@@ -121,8 +121,10 @@ pub(super) fn run(
     s: &TrendSettings,
     n_rows: usize,
 ) -> Result<(Vec<ReportSection>, Vec<ReportColumn>)> {
-    if s.horizon == 0 {
-        return Err(invalid("forecast at least one period"));
+    // Bounded like the forecasting report's horizon: a project file or a
+    // script could otherwise ask for vectors of any length.
+    if s.horizon == 0 || s.horizon > 10_000 {
+        return Err(invalid("forecast between 1 and 10 000 periods ahead"));
     }
     let f = fit(series, s)?;
     let future = series.future_x(s.horizon);

@@ -285,7 +285,7 @@ fn unit_root_table(w: &[f64], det: AdfDeterministic) -> ReportSection {
                 } else if k.p_value <= 0.01 {
                     "≤ 0.01".to_owned()
                 } else {
-                    format!("{:.3}", k.p_value)
+                    crate::format::format_fixed(k.p_value, 3)
                 };
                 let conclusion = if k.p_value < ALPHA {
                     format!("{what} rejected: the series may need differencing")

@@ -110,6 +110,20 @@ fn default_size(view: View) -> [f32; 2] {
     }
 }
 
+/// The full view's header (touch layout): "‹ Back" (setting `back`) and
+/// the view's title.
+fn full_view_header(ui: &mut egui::Ui, title: &str, back: &mut bool) {
+    egui::TopBottomPanel::top(egui::Id::new("full_view_header")).show_inside(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::TOUCH_CONTROL_HEIGHT);
+            if ui.button("‹ Back").on_hover_text("Show this in the main window again").clicked() {
+                *back = true;
+            }
+            ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+        });
+    });
+}
+
 /// Where a press started this frame, if one did.
 fn press_position(ctx: &egui::Context) -> Option<egui::Pos2> {
     ctx.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None })
@@ -126,21 +140,17 @@ pub(super) fn shortcut_pressed(ctx: &egui::Context) -> bool {
     })
 }
 
-/// The "New window" button beside the main window's view tabs: the window
-/// glyph and its label.
+/// The "Open in window" button at the right of the main window's toolbar: the
+/// window glyph and its label, as a toolbar button.
 pub(super) fn new_window_button(ui: &mut egui::Ui) -> egui::Response {
-    // Room for the glyph before the text (an em space), painted over below.
-    let response = ui.add(egui::Button::new("\u{2003} New window"));
-    let size = 13.0 * theme::text_scale(ui);
-    let padding = ui.spacing().button_padding.x;
-    let glyph = egui::Rect::from_min_size(
-        egui::pos2(response.rect.left() + padding, response.rect.center().y - size / 2.0),
-        egui::vec2(size, size),
-    );
-    let color = ui.style().interact(&response).text_color();
-    theme::paint_window_glyph(ui.painter(), glyph, color);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New window"));
-    response
+    // A compact window (an iPad app beside another) shows just the glyph,
+    // so the view tabs keep their room.
+    if super::is_compact(ui.ctx()) {
+        let response = crate::dialog_kit::toolbar_button(ui, "", theme::paint_window_glyph);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open in window"));
+        return response.on_hover_text("Open in window");
+    }
+    crate::dialog_kit::toolbar_button(ui, "Open in window", theme::paint_window_glyph)
 }
 
 /// Shown in the main window where a view in its own window would be: what
@@ -223,7 +233,7 @@ fn column_list(ui: &mut egui::Ui, table: &DataTable, doc: u64) {
     ui.label(RichText::new("Drag onto a shelf").weak().small());
     egui::ScrollArea::vertical().id_salt(("window_columns", doc)).auto_shrink([false, false]).show(ui, |ui| {
         for col in table.columns() {
-            let payload = ColumnDrag { name: col.name.clone(), from: None };
+            let payload = ColumnDrag { name: col.name.clone(), from: None, graph: 0 };
             ui.dnd_drag_source(egui::Id::new(("window_column", doc, col.name.as_str())), payload, |ui| {
                 ui.horizontal(|ui| {
                     table_view::level_badge(ui, col.level);
@@ -396,6 +406,23 @@ impl StatsApp {
         for request in requested {
             self.add_report_to(index, request);
         }
+        // A model search's best model opens below the search once ranked.
+        let Some(doc) = self.documents.get_mut(index) else { return queued };
+        let best: Vec<(u64, ReportRequest)> =
+            doc.reports.iter_mut().filter_map(|r| Some((r.id(), r.take_best_model_report()?))).collect();
+        for (search, request) in best {
+            let id = self.next_report_id;
+            let Some(doc) = self.documents.get_mut(index) else { break };
+            let at = doc.reports.iter().position(|r| r.id() == search).map_or(0, |p| p + 1);
+            let saved = pooled_on_imputations(request.into(), &doc.table);
+            let report = if self.report_jobs.is_some() {
+                Report::new_waiting(id, saved)
+            } else {
+                Report::new(id, saved, &doc.table, &doc.rows)
+            };
+            doc.reports.insert(at, report);
+            self.next_report_id += 1;
+        }
         let Some(doc) = self.documents.get_mut(index) else { return queued };
         let tables: Vec<(DataTable, bool)> =
             doc.reports.iter_mut().flat_map(|r| std::mem::take(&mut r.new_tables)).collect();
@@ -529,92 +556,22 @@ impl StatsApp {
         }
     }
 
-    /// Bring the main window to the front when a dialog opens (dialogs open
-    /// there, even when asked for from another window).
-    pub(super) fn raise_main_for_new_dialog(&mut self, ctx: &egui::Context) {
-        let n = self.dialog_count();
-        if n > self.open_dialogs && !ctx.embed_viewports() && !self.windows.is_empty() {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
-        }
-        self.open_dialogs = n;
-    }
-
-    /// How many dialogs are open.
-    fn dialog_count(&self) -> usize {
-        macro_rules! open {
-            ($($slot:ident),* $(,)?) => {
-                0 $(+ usize::from(self.$slot.is_some()))*
+    /// The title of view `view` of document `index`'s window.
+    /// `touch`: the shorter title of a window drawn in the touch layout
+    /// (iPad), which has little room: the report's own title, or the view
+    /// and its table, without the app's name.
+    fn window_title(&self, index: usize, view: View, touch: bool) -> String {
+        let doc = &self.documents[index];
+        if touch {
+            return match view {
+                View::Data => format!("{} · Data", doc.name()),
+                View::Results => format!("{} · Results", doc.name()),
+                View::Report(id) => {
+                    doc.reports.iter().find(|r| r.id() == id).map_or_else(|| "Report".to_owned(), Report::title)
+                }
+                View::Dashboard(id) => self.dashboard(id).map_or("Dashboard", |d| d.dashboard.name.as_str()).to_owned(),
             };
         }
-        open!(
-            table_op_dialog,
-            formula_dialog,
-            recode_dialog,
-            external_dialog,
-            design_dialog,
-            sheet_dialog,
-            mixture_design_dialog,
-            phase2_dialog,
-            method_dialog,
-            factor_dialog,
-            discriminant_dialog,
-            map_dialog,
-            text_dialog,
-            imputation_dialog,
-            mixed_dialog,
-            nonlinear_dialog,
-            curve_template_dialog,
-            tree_dialog,
-            forest_dialog,
-            boost_dialog,
-            pls_dialog,
-            svm_dialog,
-            mars_dialog,
-            neural_dialog,
-            gaussian_process_dialog,
-            search_dialog,
-            functional_dialog,
-            model_comparison_dialog,
-            survival_dialog,
-            reliability_dialog,
-            forecast_dialog,
-            compare_dialog,
-            dialog,
-            chart_dialog,
-            capability_dialog,
-            quality_tool_dialog,
-            study_dialog,
-            agreement_dialog,
-            bayes_dialog,
-            treatment_dialog,
-            evaluation_dialog,
-            tabulation_dialog,
-            factorial_dialog,
-            sequential_dialog,
-            plot3d_dialog,
-            permutation_dialog,
-            bootstrap_dialog,
-            mixture_dialog,
-            augment_dialog,
-            simulate_dialog,
-            attribute_dialog,
-            pareto_dialog,
-            cause_effect_dialog,
-            multi_vari_dialog,
-            multivariate_dialog,
-            anom_dialog,
-            regression_dialog,
-            time_weighted_dialog,
-            gauge_dialog,
-            distribution_dialog,
-            distribution_fit_dialog,
-            bivariate_dialog,
-        )
-    }
-
-    /// The title of view `view` of document `index`'s window.
-    fn window_title(&self, index: usize, view: View) -> String {
-        let doc = &self.documents[index];
         let what = match view {
             View::Data => "Data".to_owned(),
             View::Results => "Results".to_owned(),
@@ -664,6 +621,11 @@ impl StatsApp {
     /// Draw each view's window, and carry out what was asked for there on
     /// its document.
     pub(super) fn show_windows(&mut self, ctx: &egui::Context) {
+        // The touch layout (iPad) has no windows to float: a view opened
+        // "in a window of its own" fills the workspace instead.
+        if theme::is_touch(ctx) && ctx.embed_viewports() {
+            return self.show_full_view(ctx);
+        }
         let keys: Vec<(u64, View)> = self.windows.iter().map(|w| (w.document, w.view)).collect();
         for (doc_id, view) in keys {
             let Some(w) = self.windows.iter().position(|w| w.document == doc_id && w.view == view) else { continue };
@@ -673,7 +635,8 @@ impl StatsApp {
                 ctx.request_repaint();
                 continue;
             }
-            let title = self.window_title(index, view);
+            let touch = theme::is_touch(ctx);
+            let title = self.window_title(index, view, touch);
             let viewport = viewport_id(doc_id, view);
             let raise = std::mem::take(&mut self.windows[w].raise);
             let was_focused = self.windows[w].focused;
@@ -699,14 +662,32 @@ impl StatsApp {
                     let size = place.map_or(default_size(view), |r| [r.width(), r.height()]);
                     // Drawn inside the main window: each a little below and right of the last.
                     let pos = place.map_or(egui::pos2(250.0 + 70.0 * w as f32, 110.0 + 50.0 * w as f32), |r| r.min);
-                    let shown = egui::Window::new(&title)
+                    let mut window = egui::Window::new(&title)
                         .id(id)
-                        .open(&mut open)
                         .default_size(size)
                         .default_pos(pos)
                         .collapsible(false)
-                        .resizable(true)
-                        .show(ctx, |ui| self.window_contents(ui, index, view, &mut out));
+                        .resizable(true);
+                    // The touch layout (iPad) keeps the window on the screen,
+                    // however small, and draws its title bar with a close
+                    // button a finger can hit.
+                    if touch {
+                        let area = ctx.screen_rect().shrink(12.0);
+                        let fit = area.size();
+                        window = window
+                            .title_bar(false)
+                            .constrain_to(area)
+                            .max_size(fit)
+                            .default_size(egui::Vec2::from(size).min(fit));
+                    } else {
+                        window = window.open(&mut open);
+                    }
+                    let shown = window.show_dialog(ctx, |ui| {
+                        if touch && crate::dialog_window::touch_title_bar(ui, &title, true) {
+                            out.back = true;
+                        }
+                        self.window_contents(ui, index, view, &mut out);
+                    });
                     rect = shown.as_ref().map(|s| s.response.rect);
                     self.export_dialog_window(ctx, Some((doc_id, view)));
                     if raise {
@@ -721,6 +702,7 @@ impl StatsApp {
                     }
                 } else {
                     // A native window of its own, with its own keys.
+                    crate::dialog_window::forward_drop(ctx);
                     rect = ctx.input(|i| i.viewport().outer_rect);
                     let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
                     out.focused = focused;
@@ -770,6 +752,78 @@ impl StatsApp {
         }
     }
 
+    /// The touch layout's stand-in for windows: the view last opened (or
+    /// brought forward) "in a window of its own" fills the workspace, right
+    /// of the sidebar and between the menu row and the tabs, under a header
+    /// with "‹ Back" and its title. Back shows it in the main window again
+    /// (as "Back to main window" does), uncovering the view opened before
+    /// it, or the workspace.
+    fn show_full_view(&mut self, ctx: &egui::Context) {
+        // Brought forward: it becomes the one shown.
+        if let Some(i) = self.windows.iter().rposition(|w| w.raise) {
+            let mut w = self.windows.remove(i);
+            w.raise = false;
+            self.windows.push(w);
+        }
+        for w in &mut self.windows {
+            w.raise = false;
+        }
+        let Some((doc_id, view)) = self
+            .windows
+            .iter()
+            .rev()
+            .map(|w| (w.document, w.view))
+            .find(|(d, _)| self.documents.iter().any(|x| x.id == *d))
+        else {
+            return;
+        };
+        if matches!(view, View::Dashboard(d) if self.drawn_dashboard == Some(d)) {
+            // Popped out after the main window drew it this frame: drawn from the next one.
+            ctx.request_repaint();
+            return;
+        }
+        let Some(index) = self.documents.iter().position(|d| d.id == doc_id) else { return };
+        let title = self.window_title(index, view, true);
+        let area = self.workspace_rect.unwrap_or_else(|| ctx.screen_rect());
+        let mut out = WindowOutcome::default();
+        let shown = egui::Area::new(egui::Id::new("full_view"))
+            .order(egui::Order::Middle)
+            .fixed_pos(area.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(area.size());
+                ui.set_max_size(area.size());
+                let frame = egui::Frame::central_panel(ui.style()).inner_margin(0);
+                frame.show(ui, |ui| {
+                    ui.set_min_size(area.size());
+                    ui.set_max_size(area.size());
+                    full_view_header(ui, &title, &mut out.back);
+                    self.window_contents(ui, index, view, &mut out);
+                });
+            });
+        self.export_dialog_window(ctx, Some((doc_id, view)));
+        if let Some(pos) = press_position(ctx) {
+            out.used = shown.response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(shown.response.layer_id);
+        }
+        if out.used {
+            self.last_window = Some((doc_id, view));
+            self.set_target(index);
+        }
+        if !out.actions.is_empty() {
+            self.set_target(index);
+            self.acting_window = Some((doc_id, view));
+            for action in out.actions {
+                self.perform(ctx, action);
+            }
+            self.acting_window = None;
+        }
+        if out.back {
+            match view {
+                View::Dashboard(d) => self.bring_back_dashboard(d),
+                _ => self.bring_back(doc_id, view),
+            }
+        }
+    }
+
     /// The inside of view `view` of document `index`'s window: a bar with
     /// "Back to main window", the view, a column list beside a graph
     /// canvas, and the row counts along the bottom.
@@ -782,7 +836,9 @@ impl StatsApp {
         let stale = self.documents.get(index).and_then(|d| self.stale.get(&d.id)).cloned();
         let Some(doc) = self.documents.get_mut(index) else { return };
         let id = doc.id;
-        egui::TopBottomPanel::top(egui::Id::new(("view_window_bar", id, view))).show_inside(ui, |ui| {
+        // The touch layout's full view has "‹ Back" in its header instead.
+        let full_view = theme::is_touch(ui.ctx()) && ui.ctx().embed_viewports();
+        egui::TopBottomPanel::top(egui::Id::new(("view_window_bar", id, view))).show_animated_inside(ui, !full_view, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("Back to main window")
@@ -794,7 +850,7 @@ impl StatsApp {
             });
         });
         egui::TopBottomPanel::bottom(egui::Id::new(("view_window_status", id, view))).show_inside(ui, |ui| {
-            let c = doc.rows.counts();
+            let c = super::row_tallies(doc).0;
             let mut parts = vec![format!("{} selected", c.selected)];
             if c.excluded > 0 {
                 parts.push(format!("{} excluded", c.excluded));

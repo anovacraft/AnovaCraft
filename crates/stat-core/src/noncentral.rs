@@ -28,37 +28,84 @@ use crate::special::{
     regularized_incomplete_beta_pair,
 };
 
+/// Indices `j` of a Poisson(`mean`) mixture, outward from the mode, with the
+/// spacing between them.
+///
+/// With a standard deviation up to [`EXACT_SD`] every `j` is visited, as the
+/// series are usually summed: upward until the weight is negligible, then
+/// downward to 0. Beyond that, the weights form a smooth bell `√mean` wide and
+/// the terms change as slowly, so the mixture is a Riemann sum over every
+/// `s`-th index, `s = ⌊sd / EXACT_SD⌋` (error far below rounding for a bell
+/// sampled 50 times per standard deviation), normalized by its own weights.
+/// Either way at most [`SPAN_SD`] standard deviations either side are
+/// visited, so the work is bounded however large `mean` is: stepping by 1
+/// from a mode above 2⁵³ would never move, and summing every index near a
+/// mode of 10¹² would take millions of terms per probability.
+const EXACT_SD: f64 = 50.0;
+/// Standard deviations either side of the mode beyond which no term is
+/// visited (Poisson weights there are below e⁻⁸⁰⁰ of the peak).
+const SPAN_SD: f64 = 40.0;
+
+/// Sum over a Poisson(`mean`) mixture: `term(j)` gives `(value, stop, p)`,
+/// where `value` already carries the mixture weight, `stop` is the weight the
+/// stopping test compares, and `p` the Poisson probability of `j`, by whose
+/// sum a strided sum is normalized (the probabilities add to 1 over all
+/// `j`). See [`EXACT_SD`].
+///
+/// The sum stops once `stop` falls below 10⁻¹⁷ of the running total
+/// (`relative_to_total`, for terms that never cancel, so a far tail whose
+/// largest terms lie where the Poisson weight is tiny is still reached) or of
+/// the summed stopping weights (for terms that can cancel). Each step is
+/// exact (stride 1) up to `mean` = 2,500; past that the sum keeps within
+/// [`SPAN_SD`] standard deviations of the mode.
+fn mixture(
+    mean: f64,
+    relative_to_total: bool,
+    mut term: impl FnMut(f64) -> Result<(f64, f64, f64)>,
+) -> Result<f64> {
+    let mode = mean.floor();
+    let sd = mean.sqrt();
+    let stride = (sd / EXACT_SD).floor().max(1.0);
+    let reach = if stride > 1.0 { (SPAN_SD * sd / stride).ceil() + 6.0 } else { 1e6 };
+    let (mut total, mut weights, mut probability) = (0.0_f64, 0.0, 0.0);
+    let small = |w: f64, total: f64, weights: f64| {
+        let reference = if relative_to_total { total.abs() } else { weights };
+        w == 0.0 || w < 1e-17 * reference.max(f64::MIN_POSITIVE)
+    };
+    let mut k = 0.0;
+    loop {
+        let (v, w, p) = term(mode + k * stride)?;
+        total += v;
+        weights += w;
+        probability += p;
+        if (k > 5.0 && small(w, total, weights)) || k >= reach {
+            break;
+        }
+        k += 1.0;
+    }
+    let mut k = 1.0;
+    while mode - k * stride >= 0.0 && k <= reach {
+        let (v, w, p) = term(mode - k * stride)?;
+        total += v;
+        weights += w;
+        probability += p;
+        if small(w, total, weights) {
+            break;
+        }
+        k += 1.0;
+    }
+    Ok(if stride > 1.0 && probability > 0.0 { total / probability } else { total })
+}
+
 /// Sum `Σⱼ w(j) g(j)` over a Poisson(`mean`) weight `w`, outward from the mode.
 pub(crate) fn poisson_mixture(mean: f64, mut g: impl FnMut(f64) -> Result<f64>) -> Result<f64> {
     if mean == 0.0 {
         return g(0.0);
     }
-    let weight = |j: f64| poisson_probability(j, mean);
-    let mode = mean.floor();
-    let mut total = 0.0;
-    // Upward from the mode.
-    let mut j = mode;
-    loop {
-        let w = weight(j);
-        total += w * g(j)?;
-        // A weight of exactly 0 ends the sum even when the total is 0 too
-        // (every term underflowed), where the relative test never fires.
-        if (j > mode + 5.0 && (w == 0.0 || w < 1e-17 * total.max(f64::MIN_POSITIVE))) || j > mode + 1e6 {
-            break;
-        }
-        j += 1.0;
-    }
-    // Downward.
-    let mut j = mode - 1.0;
-    while j >= 0.0 {
-        let w = weight(j);
-        total += w * g(j)?;
-        if w == 0.0 || w < 1e-17 * total.max(f64::MIN_POSITIVE) {
-            break;
-        }
-        j -= 1.0;
-    }
-    Ok(total)
+    mixture(mean, true, |j| {
+        let w = poisson_probability(j, mean);
+        Ok((w * g(j)?, w, w))
+    })
 }
 
 fn check(name: &str, value: f64, allow_zero: bool) -> Result<()> {
@@ -306,37 +353,14 @@ fn lenth_series(delta: f64, beta: impl Fn(f64) -> Result<f64>) -> Result<f64> {
     let lambda = 0.5 * delta * delta;
     let ln_delta = delta.abs().ln() - 0.5 * std::f64::consts::LN_2;
     let sign = delta.signum();
-    let term = |j: f64| -> Result<(f64, f64)> {
+    let term = |j: f64| -> Result<(f64, f64, f64)> {
         let p = poisson_probability(j, lambda);
         // λʲe^{−λ}/Γ(j + 3/2) · δ/√2 = p · exp(ln(δ/√2) − [ln Γ(j + 3/2) − ln Γ(j + 1)]).
         let q = sign * p * (ln_delta - ln_gamma_difference(j + 1.0, 0.5)).exp();
         let v = p * beta(j + 0.5)? + q * beta(j + 1.0)?;
-        Ok((v, p + q.abs()))
+        Ok((v, p + q.abs(), p))
     };
-    let mode = lambda.floor();
-    let mut total = 0.0;
-    let mut weights = 0.0;
-    let mut j = mode;
-    loop {
-        let (v, w) = term(j)?;
-        total += v;
-        weights += w;
-        if (j > mode + 5.0 && (w == 0.0 || w < 1e-17 * weights)) || j > mode + 1e6 {
-            break;
-        }
-        j += 1.0;
-    }
-    let mut j = mode - 1.0;
-    while j >= 0.0 {
-        let (v, w) = term(j)?;
-        total += v;
-        weights += w;
-        if w == 0.0 || w < 1e-17 * weights {
-            break;
-        }
-        j -= 1.0;
-    }
-    Ok(total)
+    mixture(lambda, false, term)
 }
 
 #[cfg(test)]
@@ -399,5 +423,52 @@ mod tests {
         }
         assert!(NoncentralF::new(0.0, 1.0, 1.0).is_err());
         assert!(NoncentralChiSquared::new(1.0, -1.0).is_err());
+    }
+
+    /// Large noncentralities, against SciPy 1.18.1 `stats.ncf`, `stats.nct`
+    /// and `stats.ncx2`. The series are summed on a stride there; summing every
+    /// index took millions of terms per value, and above 2⁵³ the index stopped
+    /// moving and the sum never ended.
+    /// Far tails, whose largest terms lie where the Poisson weight is far
+    /// below 10⁻¹⁷: the sum must run on until the terms are small against the
+    /// tail itself (SciPy 1.18.1 `ncx2`, `ncf`).
+    #[test]
+    fn far_tails_keep_their_relative_accuracy() {
+        let rel = |got: f64, want: f64| assert!(((got - want) / want).abs() < 1e-8, "{got} vs {want}");
+        rel(NoncentralChiSquared::new(2.0, 10.0).unwrap().sf(400.0).unwrap(), 1.629_111_278_014_252_8e-63);
+        rel(NoncentralChiSquared::new(2.0, 10.0).unwrap().sf(1000.0).unwrap(), 5.723_390_150_218_83e-178);
+        rel(NoncentralChiSquared::new(3.0, 100.0).unwrap().sf(800.0).unwrap(), 1.564_711_797_970_257_2e-74);
+        rel(NoncentralChiSquared::new(3.0, 200.0).unwrap().cdf(20.0).unwrap(), 6.248_956_135_904_831e-23);
+        rel(NoncentralF::new(3.0, 20.0, 10.0).unwrap().sf(60.0).unwrap(), 1.216_066_436_713_195_7e-6);
+    }
+
+    #[test]
+    fn large_noncentralities_match_reference_and_finish() {
+        let f_cases = [
+            (3.0, 20.0, 1e4, 3000.0, 0.328_718_591_097_290_85),
+            (3.0, 20.0, 1e6, 3.0e5, 0.328_576_490_343_116_1),
+            (1.0, 4.0, 1e8, 3.0e7, 0.009_756_864_988_291_428),
+            (2.0, 10.0, 1e10, 5e9, 0.440_493_285_063_736_1),
+        ];
+        for (d1, d2, nc, f, want) in f_cases {
+            close(NoncentralF::new(d1, d2, nc).unwrap().cdf(f).unwrap(), want, 1e-8);
+        }
+        for (df, nc, t, want) in
+            [(10.0, 100.0, 110.0, 0.602_962_597_393_108_6), (10.0, 1000.0, 1080.0, 0.573_010_750_928_114_4), (
+                30.0, 3000.0, 3050.0, 0.516_312_204_899_859_6,
+            )]
+        {
+            close(NoncentralT::new(df, nc).unwrap().cdf(t).unwrap(), want, 1e-8);
+        }
+        for (k, nc, x, want) in [(3.0, 1e6, 1.001e6, 0.691_066_386_406_95), (5.0, 1e9, 1.000_03e9, 0.682_348_036_919_105_2)] {
+            close(NoncentralChiSquared::new(k, nc).unwrap().cdf(x).unwrap(), want, 1e-8);
+        }
+        // Beyond 2⁵³ the sums still end, with a probability.
+        for nc in [1e17, 1e32, 1e100] {
+            let p = NoncentralF::new(1.0, 4.0, nc).unwrap().cdf(7.8e31).unwrap();
+            assert!((0.0..=1.0).contains(&p), "{nc}: {p}");
+        }
+        let p = NoncentralT::new(4.0, 1e9).unwrap().cdf(1e9).unwrap();
+        assert!((0.0..=1.0).contains(&p));
     }
 }

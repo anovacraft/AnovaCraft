@@ -178,7 +178,14 @@ pub fn beta_quantile(a: f64, b: f64, p: f64) -> Result<f64> {
         if mid <= lo || mid >= hi {
             break;
         }
-        if regularized_incomplete_beta_pair(a, b, mid, 1.0 - mid)? < p {
+        // Above the median compare upper tails, I_{1−x}(b, a) with 1 − p
+        // (exact there), which keep their relative precision near x = 1.
+        let below = if p > 0.5 {
+            regularized_incomplete_beta_pair(b, a, 1.0 - mid, mid)? > 1.0 - p
+        } else {
+            regularized_incomplete_beta_pair(a, b, mid, 1.0 - mid)? < p
+        };
+        if below {
             lo = mid;
         } else {
             hi = mid;

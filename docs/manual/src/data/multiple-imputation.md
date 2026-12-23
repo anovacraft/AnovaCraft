@@ -119,7 +119,8 @@ the source with the imputed columns filled in (left missing in imputation
 kept in the source's project and listed under it; like other derived tables
 it shows **Update** when the source changes, which makes the imputations
 again with the same settings and seed. Saving and reopening the project
-reproduces it exactly.
+reproduces it exactly. A stacked table of more than 200 million cells
+(rows × columns × (*m* + 1)) is refused; use fewer imputations or columns.
 
 ## Pooled reports
 
@@ -166,7 +167,15 @@ The degrees of freedom are those of Barnard & Rubin (1999):
 *ν*_obs = (*ν*_com + 1)/(*ν*_com + 3) · *ν*_com(1 − λ), and the fraction of
 missing information is (*r* + 2/(*ν* + 3))/(1 + *r*). These follow R's
 `mice` package, whose pooled results the app reproduces (the validation
-record, `docs/validation.md` in the repository, lists the checks).
+record, `docs/validation.md` in the repository, lists the checks), with one
+exception: for an effect test with complete-data degrees of freedom and
+*k*(*m* − 1) ≤ 4 (one parameter and five copies or fewer), where Reiter's
+(2007) formula that `mice` uses does not apply (it gives 4 whatever the
+data), a one-parameter test takes the coefficient's Barnard–Rubin degrees
+of freedom, so its p-value equals the coefficient's. Generalized linear and
+mixed models, like linear models, build one design from all the copies
+(centres of powers and interactions, spline knots, category levels), so a
+coefficient means the same in every copy.
 
 ## Walkthrough: the air quality sample
 
@@ -182,7 +191,7 @@ missing at random given humidity.
    of ozone: the imputed values sit lower than the observed ones, as they
    should on humid, cooler days.
 3. The stacked table *20 imputations* opens under the Air quality table.
-   Choose **Model ▸ Linear model…** with ozone as the response and
+   Choose **Model ▸ Linear models ▸ Linear model…** with ozone as the response and
    temperature and humidity as predictors. The report is pooled: compare
    its pooled estimates and their fraction of missing information with the
    complete-case model below them.

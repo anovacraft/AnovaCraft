@@ -190,16 +190,16 @@ impl BetweenWithinAnalysis {
         let mut groups: Vec<Vec<(usize, f64)>> = Vec::new();
         match request.subgroup {
             SubgroupBy::Column(_) => {
+                let mut index = crate::level_index::LevelIndex::default();
                 for &r in &used {
                     let k = key(r).unwrap_or_default();
-                    match labels.iter().position(|l| *l == k) {
-                        Some(i) => groups[i].push((r, values[r])),
-                        None => {
-                            labels.push(k);
-                            groups.push(vec![(r, values[r])]);
-                        }
+                    let (i, new) = index.numbered(&k);
+                    if new {
+                        groups.push(Vec::new());
                     }
+                    groups[i].push((r, values[r]));
                 }
+                labels = index.into_names();
             }
             SubgroupBy::Size(m) => {
                 for (i, chunk) in used.chunks(m).enumerate() {

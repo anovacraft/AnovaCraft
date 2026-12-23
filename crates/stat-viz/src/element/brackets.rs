@@ -158,30 +158,6 @@ pub struct BracketComparison {
     pub p_value: f64,
 }
 
-/// The tier (0 = lowest) of each interval `(lo, hi)` so that intervals in
-/// one tier never overlap or touch: intervals are taken shortest first (ties
-/// left to right), each into the lowest tier where it meets no interval
-/// already there. Short brackets thus sit low, close to their data, and wide
-/// ones arch over them.
-#[must_use]
-pub fn bracket_tiers(intervals: &[(f64, f64)]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..intervals.len()).collect();
-    let span = |i: usize| (intervals[i].1 - intervals[i].0).abs();
-    order.sort_by(|&a, &b| span(a).total_cmp(&span(b)).then(intervals[a].0.total_cmp(&intervals[b].0)));
-    let mut tiers: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut out = vec![0; intervals.len()];
-    for i in order {
-        let (lo, hi) = (intervals[i].0.min(intervals[i].1), intervals[i].0.max(intervals[i].1));
-        let tier = tiers.iter().position(|t| t.iter().all(|&(a, b)| hi < a || lo > b)).unwrap_or(tiers.len());
-        if tier == tiers.len() {
-            tiers.push(Vec::new());
-        }
-        tiers[tier].push((lo, hi));
-        out[i] = tier;
-    }
-    out
-}
-
 /// Significance brackets: for categories across and a continuous column up,
 /// compares the categories' means with a multiple-comparison procedure
 /// ([`BracketTest`]: Tukey–Kramer by default, Games–Howell, Holm-adjusted t,
@@ -277,6 +253,15 @@ impl BracketElement {
             return Err("Significance brackets need categories across and a continuous column up.".to_owned());
         }
         let levels = panel.x.levels();
+        // Frequencies become repeated values: refuse a total that would not
+        // fit in memory (a count or ID column on the frequency shelf).
+        let total: f64 = panel.points.iter().filter(|p| p.in_analysis()).map(|p| p.freq.round().max(0.0)).sum();
+        if total > crate::MAX_EXPANDED_FREQUENCY {
+            return Err(format!(
+                "Significance brackets repeat each value by its frequency, and the frequencies add up to more than {}.",
+                crate::MAX_EXPANDED_FREQUENCY
+            ));
+        }
         let mut values: Vec<Vec<f64>> = vec![Vec::new(); levels.len()];
         for p in panel.points.iter().filter(|p| p.in_analysis()) {
             let k = p.x.round();
@@ -462,20 +447,7 @@ mod tests {
     use stat_data::{Column, DataTable};
 
     #[test]
-    fn tiers_never_overlap() {
-        let pairs = [(1.0, 2.0), (2.0, 3.0), (1.0, 3.0), (3.0, 4.0), (1.0, 4.0), (2.0, 4.0)];
-        let t = bracket_tiers(&pairs);
-        for i in 0..pairs.len() {
-            for j in i + 1..pairs.len() {
-                if t[i] == t[j] {
-                    let (a, b) = (pairs[i], pairs[j]);
-                    assert!(a.1 < b.0 || b.1 < a.0, "{a:?} and {b:?} share tier {}", t[i]);
-                }
-            }
-        }
-        // Neighbors first: 1–2 and 3–4 share the lowest tier.
-        assert_eq!((t[0], t[3]), (0, 0));
-        assert!(t[4] > t[2] && t[2] > t[0]);
+    fn stars_follow_the_thresholds() {
         assert_eq!(stars(0.00001), "****");
         assert_eq!(stars(0.0499), "*");
         assert_eq!(stars(0.05), "ns");
@@ -533,6 +505,16 @@ mod tests {
         let layer = d.layer(&p, &RowStateManager::new(15));
         assert!(layer.notes.iter().any(|n| n.contains("not compared")), "{:?}", layer.notes);
         assert!(!layer.marks.iter().any(|m| matches!(m, Mark::Line { .. })));
+    }
+
+    /// A huge frequency (a count or ID column on the frequency shelf) is
+    /// refused before the values are repeated, instead of exhausting memory.
+    #[test]
+    fn huge_frequencies_are_refused() {
+        let mut p = panel();
+        p.points[0].freq = 1e12;
+        let e = BracketElement::default().comparisons(&p).unwrap_err();
+        assert!(e.contains("frequencies add up"), "{e}");
     }
 
     /// SciPy's documentation data for `tukey_hsd`: three groups of five.

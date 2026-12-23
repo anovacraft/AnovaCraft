@@ -257,19 +257,28 @@ impl Signals {
             None => vec![String::new(); table.n_rows()],
         };
         let group_name = input.group.and_then(|g| table.column(g)).map(|c| c.name.clone());
-        let mut order: Vec<String> = Vec::new();
+        let mut order = crate::level_index::LevelIndex::new();
         for (r, g) in groups.iter().enumerate() {
-            if !states.is_excluded(r) && !order.contains(g) && !(input.group.is_some() && g.trim().is_empty()) {
-                order.push(g.clone());
+            if !states.is_excluded(r) && !(input.group.is_some() && g.trim().is_empty()) {
+                order.number(g);
             }
         }
         let mut left_out = 0;
-        let mut raw: Vec<(String, Vec<RowSample>)> = order.into_iter().map(|g| (g, Vec::new())).collect();
+        let group_of: Vec<Option<usize>> = groups.iter().map(|g| order.get(g)).collect();
+        let mut raw: Vec<(String, Vec<RowSample>)> = order.into_names().into_iter().map(|g| (g, Vec::new())).collect();
+        // Without an x column a sample's position is its row number within
+        // its group (excluded and missing rows of the group still count, so
+        // gaps are interpolated): channels interleaved row by row are each
+        // one sample apart, not as many rows apart as there are channels.
+        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for r in 0..table.n_rows() {
-            let x = x_col.as_ref().map_or(r as f64, |(_, v, _)| v[r]);
+            let within = seen.entry(groups[r].as_str()).or_insert(0);
+            let position = *within as f64;
+            *within += 1;
+            let x = x_col.as_ref().map_or(position, |(_, v, _)| v[r]);
             let usable = !states.is_excluded(r) && values[r].is_finite() && x.is_finite();
-            match raw.iter_mut().find(|(g, _)| *g == groups[r]) {
-                Some((_, pts)) if usable => pts.push((r, x, values[r])),
+            match group_of[r] {
+                Some(k) if usable => raw[k].1.push((r, x, values[r])),
                 _ => left_out += 1,
             }
         }
@@ -334,7 +343,23 @@ impl Signals {
                 let t0 = row_time[0];
                 let dt = 1.0 / rate;
                 let span = row_time[row_time.len() - 1] - t0;
-                let count = (span / dt + 1e-9).floor() as usize + 1;
+                let count = (span / dt + 1e-9).floor();
+                // One far-off x (a mistyped date) would ask for billions of
+                // samples, and a failed allocation ends the program.
+                let limit = (50 * pts.len()).clamp(1 << 16, 1 << 24).max(pts.len());
+                if count.is_nan() || count >= limit as f64 {
+                    let gap = row_time.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+                    let which = if label.is_empty() { String::new() } else { format!(" (group {label})") };
+                    return Err(invalid(format!(
+                        "the signal{which} is unevenly spaced and would need {} samples on an even grid at its \
+                         typical step {}, more than {limit}; its largest gap is {}. Check the x values for one far \
+                         from the rest",
+                        format_number(count + 1.0, 4),
+                        format_number(dt, 4),
+                        format_number(gap, 4)
+                    )));
+                }
+                let count = count as usize + 1;
                 let grid: Vec<f64> = (0..count).map(|k| t0 + k as f64 * dt).collect();
                 let v = grid.iter().map(|&t| interpolate(&row_time, &row_values, t)).collect();
                 (grid, v)
@@ -777,12 +802,12 @@ pub fn formula_transform(kind: &str, x: &[f64], groups: &[usize]) -> std::result
         other => return Err(format!("unknown signal function {other:?}")),
     };
     let n_groups = groups.iter().max().map_or(0, |m| m + 1);
+    let mut by_group: Vec<Vec<usize>> = vec![Vec::new(); n_groups];
+    for r in (0..x.len()).filter(|&r| x[r].is_finite()) {
+        by_group[groups[r]].push(r);
+    }
     let mut out = vec![f64::NAN; x.len()];
-    for g in 0..n_groups {
-        let rows: Vec<usize> = (0..x.len()).filter(|&r| groups[r] == g && x[r].is_finite()).collect();
-        if rows.is_empty() {
-            continue;
-        }
+    for rows in by_group.into_iter().filter(|rows| !rows.is_empty()) {
         let v: Vec<f64> = rows.iter().map(|&r| x[r]).collect();
         let y = transform(&v)?;
         for (&r, y) in rows.iter().zip(y) {

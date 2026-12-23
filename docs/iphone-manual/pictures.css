@@ -1,0 +1,11 @@
+/* iPhone screenshots: portrait, at their own proportions (never a forced
+   height), shown at about the size of a phone held in the hand, with a thin
+   rounded frame so a light screen stands out from the page. */
+.content img {
+  display: block;
+  max-width: min(100%, 300px);
+  height: auto;
+  margin: 1em auto;
+  border: 1px solid var(--table-border-color);
+  border-radius: 18px;
+}

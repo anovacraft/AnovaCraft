@@ -22,6 +22,17 @@ for the mean.
   **normal quantile plot**.
 - **Box–Cox transformation:** the estimated power, with an option to save the
   transformed column.
+- **Stem and leaf:** Tukey's stem-and-leaf display in a fixed-width font.
+  Each value is cut (not rounded) to a whole number of leaf units; its last
+  digit is the leaf, written after the stem. The display aims at about
+  10·log₁₀ n lines, so each stem takes one, two (marked `*` for leaves 0–4
+  and `.` for 5–9) or five lines (`*`, `t`, `f`, `s`, `.`). The first line
+  gives the leaf unit with a worked key such as *12|3 means 1.23*. Values
+  beyond 1.5 interquartile ranges outside the hinges are listed on `LO` and
+  `HI` lines rather than stretching the display. The left column is the
+  depth: the count of values from the nearer end up to that line, with the
+  line holding the median showing its own count in parentheses. Negative
+  values have their own stems, with `-0` just below `0`.
 - **Tolerance interval:** limits that contain a stated proportion of the
   population (90% by default) with stated confidence (95%). Choose two-sided
   limits or one limit only, and the normal-theory interval (mean ± k × SD,
@@ -33,7 +44,8 @@ for the mean.
   either end, the largest value or the smallest), or Rosner's generalized
   ESD test for up to a given number of outliers (a tenth of the values by
   default). Set the significance level, and for Dixon the ratio (chosen by
-  sample size unless you pick r10, r11, r21 or r22). The table gives the
+  sample size unless you pick r10, r11, r21 or r22; a one-sided Dixon test
+needs only its own end to be untied). The table gives the
   value and row tested, the statistic, critical value and p-value; the
   generalized ESD adds a table of its steps. **Select flagged rows** in the
   options menu selects the outliers in every view. These tests assume the
@@ -84,7 +96,7 @@ numeric. The report replaces the usual sections with:
   scale (Helsel 2012, ch. 6), and with any other mix Turnbull's (1976)
   self-consistent estimate, which reduces to it. A non-detect "< d" is a
   value strictly below d, so a value detected at d is not counted with it.
-  The table gives percentiles (5, 10, 25, 50, 75, 90, 95%) — shown as "< 1"
+  The table gives percentiles (10, 25, 50, 75 and 90%) — shown as "< 1"
   when the estimate only says the percentile is below the lowest limit —
   and the mean, restricted to the observed range when the estimate leaves
   mass below the lowest limit.
@@ -173,7 +185,7 @@ measurement levels:
 |---|---|
 | continuous × continuous | Pearson and Spearman correlations with tests and 95% intervals, covariance, scatter plot |
 | categorical × categorical | contingency table with margins and expected counts, Pearson and likelihood-ratio χ² tests, Cramér's V and φ (2×2) with 95% intervals from the noncentral χ² distribution, a warning when expected counts are small |
-| continuous × categorical | means by group with intervals, one-way ANOVA, pooled and Welch t (two groups) or Welch ANOVA, tests of equal variances, rank tests, pairwise comparisons of three or more groups, a values-by-group plot |
+| continuous × categorical | means by group with intervals, one-way ANOVA, pooled and Welch t (two groups) or Welch ANOVA, tests of equal variances, rank tests (the Wilcoxon rank-sum test is exact for two small groups without ties, as in Compare; Kruskal–Wallis), pairwise comparisons of three or more groups, a values-by-group plot |
 
 With three or more groups the report compares every pair of groups with
 95% intervals: Tukey–Kramer by default, or Games–Howell (no
@@ -239,7 +251,8 @@ person can pick any number of items. The answers can be kept two ways:
   separated by a delimiter (`;` unless you type another; leave it empty to
   treat each cell as one item). Spaces around items are ignored and an item
   listed twice in one cell counts once. An empty cell is a person who picked
-  nothing.
+  nothing. A column with more than 1000 different items (a comments column,
+  or the wrong delimiter) is refused.
 - **One column per item**: a column for each item, where a non-zero number,
   *yes*, *true*, *x* or *✓* means picked (anything else, or missing, means
   not). The column names are the items.

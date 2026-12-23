@@ -30,18 +30,27 @@ else
   exit 1
 fi
 
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$MINGW-gcc"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:-$MINGW-gcc}"
 export WINDRES="$MINGW-windres"
-cargo build --release -p app-gui --target "$TARGET"
+# The dist profile (whole-program optimization) without the symbol table,
+# which the MinGW linker otherwise keeps (tens of megabytes).
+CARGO_PROFILE_DIST_STRIP=symbols cargo build --profile dist -p app-gui --target "$TARGET"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp "target/$TARGET/release/app-gui.exe" "$OUT/$APP_NAME.exe"
+cp "${CARGO_TARGET_DIR:-target}/$TARGET/dist/app-gui.exe" "$OUT/$APP_NAME.exe"
+# No separate helper for AI agents: assistants start AnovaCraft.exe itself as
+# `AnovaCraft.exe mcp` (Settings ▸ AI agents shows the configuration).
 cp COPYRIGHT LICENSE-APACHE LICENSE-MIT THIRD-PARTY-NOTICES.txt "$OUT/"
+# The web viewer Publish as web app… copies (see build-web-viewer.sh); the
+# app finds it in web-viewer beside AnovaCraft.exe.
+if [[ -z "${ANOVACRAFT_NO_WEB_VIEWER:-}" ]]; then
+  ./scripts/build-web-viewer.sh --copy-to "$OUT/web-viewer"
+fi
 
 # Ship any MinGW runtime libraries the executable links to (usually none).
 if command -v "$MINGW-objdump" >/dev/null 2>&1; then
-  for dll in $("$MINGW-objdump" -p "$OUT/$APP_NAME.exe" | awk '/DLL Name:/ {print $3}'); do
+  for dll in $("$MINGW-objdump" -p "$OUT/$APP_NAME.exe" | awk '/DLL Name:/ {print $3}' | sort -u); do
     case "$dll" in
       libgcc_s_seh-1.dll | libwinpthread-1.dll | libstdc++-6.dll)
         src="$("$MINGW-gcc" -print-file-name="$dll")"

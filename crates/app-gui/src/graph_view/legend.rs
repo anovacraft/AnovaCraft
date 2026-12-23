@@ -6,6 +6,7 @@ use stat_viz::render::{color32, marker};
 use stat_viz::{ColorKey, Frame, GraphSpec, KeyGlyph, Layer, LinePattern, Ramp, RightAxis};
 
 use super::PlotKey;
+use crate::menus::ContextMenuExt as _;
 use crate::theme;
 
 /// The key below the panels: color (levels with their shapes, or a ramp),
@@ -53,7 +54,7 @@ pub(super) fn legend(
         })
         .response;
     let menu = ui.interact(shown.rect, ui.id().with("graph_key_menu"), egui::Sense::click());
-    menu.context_menu(|ui| {
+    menu.styled_context_menu(|ui| {
         if ui.button("Edit key…").clicked() {
             *editor = true;
             ui.close_menu();
@@ -119,7 +120,7 @@ pub(super) fn key_editor(
     let ordered = stat_viz::plot_style::reorder_slots(items, |e| look.order.iter().position(|o| *o == e.0));
     let ids: Vec<String> = ordered.iter().map(|e| e.0.clone()).collect();
     let mut done = false;
-    egui::Window::new("Edit key")
+    crate::dialog_window::DialogWindow::new("Edit key")
         .id(egui::Id::new(("graph_key_editor", id)))
         .collapsible(false)
         .resizable(false)
@@ -132,7 +133,7 @@ pub(super) fn key_editor(
             egui::Grid::new(("graph_key_editor_rows", id)).num_columns(4).show(ui, |ui| {
                 for (k, (entry, generated, ..)) in ordered.iter().enumerate() {
                     let mut shown = !look.is_hidden(entry);
-                    let check = ui.checkbox(&mut shown, "");
+                    let check = ui.add(crate::dialog_kit::CheckBox::new(&mut shown, ""));
                     check.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, shown, format!("Show {generated}"))
                     });

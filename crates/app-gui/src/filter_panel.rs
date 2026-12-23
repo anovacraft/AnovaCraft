@@ -17,6 +17,10 @@ use stat_viz::filter::column_levels;
 /// Seconds each step stays on screen unless changed.
 const DEFAULT_SECONDS: f32 = 1.5;
 
+/// A condition column's levels and range, for the table revision they were
+/// read at.
+type ColumnFacts = (u64, std::sync::Arc<Vec<String>>, (f64, f64));
+
 /// On-screen state of one filter panel (not saved).
 #[derive(Debug, Clone, Default)]
 pub struct FilterPanelState {
@@ -28,6 +32,10 @@ pub struct FilterPanelState {
     pub seconds: f32,
     /// Time of the last automatic step.
     last_step: f64,
+    /// Each condition column's levels and range, for the table revision
+    /// they were read at: reading them sorts every row, too much for every
+    /// frame.
+    columns: std::collections::HashMap<String, ColumnFacts>,
 }
 
 impl FilterPanelState {
@@ -54,10 +62,19 @@ pub fn filter_panel(
         state.playing = false;
     }
     let mut remove = None;
+    state.columns.retain(|name, _| conditions.iter().any(|c| c.column() == name));
     for (i, c) in conditions.iter_mut().enumerate() {
         let column = c.column().to_owned();
-        let levels = column_levels(table, &column);
-        let range = data_range(table, &column);
+        let revision = table.revision();
+        let (levels, range) = match state.columns.get(&column) {
+            Some((r, levels, range)) if *r == revision => (std::sync::Arc::clone(levels), *range),
+            _ => {
+                let levels = std::sync::Arc::new(column_levels(table, &column));
+                let range = data_range(table, &column);
+                state.columns.insert(column.clone(), (revision, std::sync::Arc::clone(&levels), range));
+                (levels, range)
+            }
+        };
         egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -141,18 +158,20 @@ fn condition_form(
     match c {
         FilterCondition::Levels { levels: chosen, .. } => {
             ui.horizontal(|ui| {
-                if ui.small_button("all").clicked() {
+                if ui.small_button("Select all").clicked() {
                     *chosen = levels.to_vec();
                 }
-                if ui.small_button("none").clicked() {
+                if ui.small_button("Clear").clicked() {
                     chosen.clear();
                 }
                 ui.label(RichText::new(format!("{} of {} levels", chosen.len(), levels.len())).weak().small());
             });
+            // The bulk buttons apart from the levels (which may themselves be "All" or "None").
+            ui.separator();
             egui::ScrollArea::vertical().id_salt(("filter_panel_levels", id)).max_height(160.0).show(ui, |ui| {
                 for level in levels {
                     let mut on = chosen.contains(level);
-                    if ui.checkbox(&mut on, level.as_str()).changed() {
+                    if ui.add(crate::dialog_kit::CheckBox::new(&mut on, level.as_str())).changed() {
                         if on {
                             chosen.push(level.clone());
                         } else {
@@ -170,7 +189,8 @@ fn condition_form(
                 ui.horizontal(|ui| {
                     ui.add_sized([32.0, 18.0], egui::Label::new(label));
                     ui.spacing_mut().slider_width = width - 70.0;
-                    ui.add(
+                    crate::dialog_kit::slider(
+                        ui,
                         egui::Slider::new(value, lo..=hi).drag_value_speed(speed).clamping(egui::SliderClamping::Never),
                     );
                 });

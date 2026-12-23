@@ -25,8 +25,11 @@ pub mod marginal;
 pub mod method_comparison;
 pub mod nonlinear;
 pub mod ols;
+pub mod quantile;
+pub mod robust;
 pub mod spline;
 pub mod stability;
+pub mod residual_tests;
 pub mod stepwise;
 
 pub use anova::{GroupSummary, OneWayAnova, one_way_anova};
@@ -36,7 +39,7 @@ pub use design::{
     TermKind, TermValue, effect_name, effect_tests, main_effects, natural_order, spline_effect_name,
 };
 pub use group_tests::{
-    ChiSquareTest, FTest, MeanDifference, RankSumTest, TwoSampleTests, VarianceTests, kruskal_wallis, rank_sum_test,
+    ChiSquareTest, FTest, MeanDifference, TwoSampleTests, VarianceTests, kruskal_wallis,
     two_sample_t_tests, variance_tests, welch_anova,
 };
 pub use hierarchy::{hierarchical_closure, hierarchy_violations, parent_indices};
@@ -51,10 +54,18 @@ pub use ols::{
     AnovaRow, AnovaTable, FitSummary, INTERCEPT_NAME, LinearModelFit, OlsOptions, ParameterEstimate, Prediction,
     ResidualDiagnostics, fit_linear_model,
 };
+pub use quantile::{
+    QuantileFit, QuantileRegressionOptions, RegressionCoefficient, fit_quantile_regression, hall_sheather_bandwidth,
+    regression_quantile,
+};
+pub use robust::{RobustFit, RobustLoss, RobustRegressionOptions, fit_robust_regression};
 pub use spline::{SplineBasis, SplineKind, SplineKnots, SplineSpec};
 pub use stability::{
     BatchLine, ExtrapolationRule, PoolingModel, PoolingTest, ShelfLifeOptions, ShelfLifeResult, StabilityTimeUnit,
     shelf_life,
+};
+pub use residual_tests::{
+    BreuschPagan, DurbinWatson, DurbinWatsonMethod, LackOfFit, breusch_pagan, durbin_watson, lack_of_fit,
 };
 pub use stepwise::{
     Heredity, StepAction, StepCriterion, StepDirection, StepRecord, StepwiseOptions, StepwiseResult,

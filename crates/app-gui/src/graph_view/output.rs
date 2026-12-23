@@ -7,6 +7,7 @@ use stat_viz::export::{Figure, GridRules, RightView, export_graph_full, panel_vi
 use stat_viz::{GraphSpec, LegendPlacement};
 
 use super::{GraphView, title};
+use crate::dialog_kit::switch;
 use crate::file_io;
 
 use app_model::report_run::graph_page_size as page_size;
@@ -22,23 +23,21 @@ pub(in super::super) fn options_menu(ui: &mut egui::Ui, spec: &mut GraphSpec, vi
     ui.horizontal(|ui| {
         ui.label("Key:");
         for p in LegendPlacement::ALL {
-            ui.radio_value(&mut spec.legend, p, p.label());
+            crate::dialog_kit::radio_value(ui, &mut spec.legend, p, p.label());
         }
     });
     if spec.encoding.label.is_some() {
         if let Some(p) = &mut spec.points {
-            ui.checkbox(&mut p.label_selected_only, "Label only the selected rows");
+            switch(ui, &mut p.label_selected_only, "Label only the selected rows");
         }
     } else {
         ui.label(RichText::new("Point labels: put a column on the Point labels shelf.").weak().small());
     }
     if let Some(f) = &mut spec.fit {
-        ui.horizontal(|ui| {
-            ui.label("Fit statistics on the graph:");
-            ui.checkbox(&mut f.labels.equation, "equation");
-            ui.checkbox(&mut f.labels.r_squared, "R²");
-            ui.checkbox(&mut f.labels.p_value, "p-value");
-        });
+        ui.label(RichText::new("Fit statistics on the graph").weak());
+        switch(ui, &mut f.labels.equation, "Equation");
+        switch(ui, &mut f.labels.r_squared, "R²");
+        switch(ui, &mut f.labels.p_value, "p-value");
     }
     if spec.fit.is_some() || spec.ellipse.is_some() {
         ui.label(RichText::new("Drag a statistics label on the graph to move it off the data.").weak().small());
@@ -51,7 +50,7 @@ pub(in super::super) fn options_menu(ui: &mut egui::Ui, spec: &mut GraphSpec, vi
             ui.close_menu();
         }
     }
-    ui.checkbox(&mut spec.axes.markup_labels, "Read math markup in column names, levels and labels")
+    switch(ui, &mut spec.axes.markup_labels, "Read math markup in column names, levels and labels")
         .on_hover_text(crate::plot_axes::MARKUP_HINT);
     ui.separator();
     let name = title(spec);
@@ -119,7 +118,7 @@ pub(in super::super) fn options_menu(ui: &mut egui::Ui, spec: &mut GraphSpec, vi
         if let Some(path) =
             file_io::pick_save_file("Save graph pipeline", "Graph pipeline", "json", &format!("{name}.graph"))
         {
-            view.status = Some(match std::fs::write(&path, app_model::graph_json::pipeline_text(spec)) {
+            view.status = Some(match app_model::safe_write::write_file(&path, app_model::graph_json::pipeline_text(spec)) {
                 Ok(()) => (true, format!("Saved {}", path.display())),
                 Err(e) => (false, format!("Could not write {}: {e}", path.display())),
             });
@@ -127,9 +126,12 @@ pub(in super::super) fn options_menu(ui: &mut egui::Ui, spec: &mut GraphSpec, vi
     }
 }
 
+/// The file request's title (the iPad runs the command again under it).
+pub const PIPELINE_TITLE: &str = "Open graph pipeline";
+
 /// Ask for a graph pipeline file and read it. `Err` carries a message.
 pub fn open_pipeline() -> Option<Result<GraphSpec, String>> {
-    let path = file_io::pick_open_file("Open graph pipeline", "Graph pipeline", &["json"])?;
+    let path = file_io::pick_open_file(PIPELINE_TITLE, "Graph pipeline", &["json"])?;
     Some(
         std::fs::read_to_string(&path)
             .map_err(|e| format!("Could not read {}: {e}", path.display()))

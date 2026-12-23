@@ -84,7 +84,6 @@ pub struct DistributionFitAnalysis {
     fits: Vec<(FitFamily, std::result::Result<FamilyFit, String>)>,
     johnson: Option<std::result::Result<JohnsonTransformation, String>>,
     box_cox: Option<std::result::Result<BoxCox, String>>,
-    exclusion_revision: u64,
 }
 
 impl DistributionFitAnalysis {
@@ -141,7 +140,6 @@ impl DistributionFitAnalysis {
             fits,
             johnson,
             box_cox,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -149,12 +147,6 @@ impl DistributionFitAnalysis {
     #[must_use]
     pub fn request(&self) -> &DistributionFitRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion changed since the fits.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.
@@ -545,7 +537,6 @@ mod tests {
         assert!(why.contains("Box–Cox transformation: "), "{why}");
         // Excluding the shifted rows makes the two-parameter Weibull fit, and marks the report stale.
         rows.set_excluded([0, 1, 2, 3, 4], true);
-        assert!(a.is_stale(&rows));
         let b = DistributionFitAnalysis::run(&t, &rows, &request).unwrap();
         assert!(b.fit(FitFamily::Weibull).is_some());
         // Without transformations their rows are left out.

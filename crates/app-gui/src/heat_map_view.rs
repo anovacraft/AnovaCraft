@@ -50,22 +50,32 @@ pub(crate) fn show(ui: &mut egui::Ui, h: &HeatMapSpec) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter_at(rect);
         let origin = Pos2::new(rect.left() + label_w, rect.top() + header_h);
+        // Only the rows and columns in view are painted: a matrix of many
+        // columns has tens of thousands of cells.
+        let clip = ui.clip_rect();
+        let in_view = |lo: f32, hi: f32, start: f32, n: usize| {
+            let first = ((lo - start) / cell).floor().max(0.0) as usize;
+            let last = (((hi - start) / cell).ceil().max(0.0) as usize).min(n);
+            first.min(last)..last
+        };
+        let cols = in_view(clip.left(), clip.right(), origin.x, h.columns.len());
+        let rows_shown = in_view(clip.top(), clip.bottom(), origin.y, h.values.len());
         // Column labels, turned to read upwards.
-        for (j, g) in col_labels.iter().enumerate() {
+        for (j, g) in col_labels.iter().enumerate().filter(|(j, _)| cols.contains(j)) {
             let x = origin.x + (j as f32 + 0.5) * cell - g.size().y / 2.0;
             let shape = egui::epaint::TextShape::new(Pos2::new(x, origin.y - 4.0), g.clone(), text_color)
                 .with_angle(-std::f32::consts::FRAC_PI_2);
             painter.add(shape);
         }
         let mut hovered = None;
-        for (i, (row, g)) in h.values.iter().zip(&row_labels).enumerate() {
+        for (i, (row, g)) in h.values.iter().zip(&row_labels).enumerate().filter(|(i, _)| rows_shown.contains(i)) {
             let y = origin.y + i as f32 * cell;
             painter.galley(
                 Pos2::new(origin.x - 6.0 - g.size().x, y + (cell - g.size().y) / 2.0),
                 g.clone(),
                 text_color,
             );
-            for (j, &v) in row.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate().filter(|(j, _)| cols.contains(j)) {
                 let r = Rect::from_min_size(Pos2::new(origin.x + j as f32 * cell, y), vec2(cell, cell));
                 let fill = pal.diverging(h.ramp_position(v));
                 painter.rect_filled(r.shrink(1.0), 2.0, fill);

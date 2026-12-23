@@ -31,7 +31,7 @@ fn color_button(ui: &mut egui::Ui, color: &mut Rgba) -> bool {
     job.append("■ ", 0.0, egui::TextFormat::simple(font.clone(), c));
     job.append(&color.hex(), 0.0, egui::TextFormat::simple(font, ui.visuals().text_color()));
     let mut changed = false;
-    ui.menu_button(job, |ui| {
+    crate::menus::submenu(ui, job, |ui| {
         changed = egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque);
     })
     .response
@@ -45,7 +45,7 @@ fn color_button(ui: &mut egui::Ui, color: &mut Rgba) -> bool {
 /// A shape chooser; `true` when changed.
 fn shape_choice(ui: &mut egui::Ui, shape: &mut MarkShape) -> bool {
     let before = *shape;
-    ui.menu_button(shape.label(), |ui| {
+    crate::menus::submenu(ui, shape.label(), |ui| {
         for s in MarkShape::ALL {
             ui.selectable_value(shape, s, s.label());
         }
@@ -95,7 +95,7 @@ pub(super) fn markers_menu(ui: &mut egui::Ui, spec: &mut GraphSpec, legend: Opti
         ui.horizontal(|ui| {
             ui.label("Size:");
             let mut r = style.radius();
-            if ui.add(egui::Slider::new(&mut r, 1.0..=20.0).step_by(0.5)).changed() {
+            if crate::dialog_kit::slider(ui, egui::Slider::new(&mut r, 1.0..=20.0).step_by(0.5)).changed() {
                 style.size = Some(r);
             }
         });
@@ -262,8 +262,8 @@ pub(super) fn marker_context_menu(
     if n_panels > 1 {
         ui.horizontal(|ui| {
             ui.label("Apply to:");
-            ui.radio_value(all_panels, false, format!("this plot only ({panel_name})"));
-            ui.radio_value(all_panels, true, "every plot");
+            crate::dialog_kit::radio_value(ui, all_panels, false, format!("this plot only ({panel_name})"));
+            crate::dialog_kit::radio_value(ui, all_panels, true, "every plot");
         });
     }
     let scope = (!*all_panels && n_panels > 1).then_some(target.panel);
@@ -316,7 +316,7 @@ pub(super) fn marker_context_menu(
             Some(key) => shown.level_sizes.get(key).copied().unwrap_or_else(|| shown.radius()),
             None => shown.radius(),
         };
-        if ui.add(egui::Slider::new(&mut r, 1.0..=20.0).step_by(0.5)).changed() {
+        if crate::dialog_kit::slider(ui, egui::Slider::new(&mut r, 1.0..=20.0).step_by(0.5)).changed() {
             let s = scoped(style, scope);
             match &k.size {
                 Some(key) => {

@@ -80,6 +80,7 @@ fn filter_needs_a_band_or_notch_and_saves_the_filtered_image() {
     gui.harness.set_size(egui::vec2(1500.0, 5200.0));
     gui.results();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save filtered image");
     let table = &gui.app().documents[active].table;
     assert_eq!(table.n_cols(), before + 1);

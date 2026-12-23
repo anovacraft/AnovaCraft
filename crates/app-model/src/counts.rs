@@ -76,18 +76,48 @@ impl ProportionRequest {
     }
 }
 
-/// Distinct non-empty labels of a column in natural order.
+/// Distinct non-empty labels of a column in natural order. Dialogs call
+/// this every frame, so the last few answers are kept by table revision
+/// (unique across the process) and column.
 #[must_use]
 pub fn column_levels(table: &DataTable, column: usize) -> Vec<String> {
+    cached_levels(table, column, true)
+}
+
+/// Distinct non-empty labels of a column in order of first appearance
+/// (cached like [`column_levels`]).
+#[must_use]
+pub fn levels_in_order_of_appearance(table: &DataTable, column: usize) -> Vec<String> {
+    cached_levels(table, column, false)
+}
+
+fn cached_levels(table: &DataTable, column: usize, sorted: bool) -> Vec<String> {
+    type Entry = ((u64, usize, bool), std::rc::Rc<Vec<String>>);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (table.revision(), column, sorted);
+    if let Some(hit) = CACHE.with_borrow(|c| c.iter().find(|e| e.0 == key).map(|e| e.1.clone())) {
+        return (*hit).clone();
+    }
     let Some(c) = table.column(column) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
     let mut levels: Vec<String> = Vec::new();
     for r in 0..table.n_rows() {
         let t = c.level_text(r);
-        if !t.is_empty() && !levels.contains(&t) {
+        if !t.is_empty() && seen.insert(t.clone()) {
             levels.push(t);
         }
     }
-    levels.sort_by(|a, b| natural_order(a, b));
+    if sorted {
+        levels.sort_by(|a, b| natural_order(a, b));
+    }
+    CACHE.with_borrow_mut(|c| {
+        if c.len() >= 8 {
+            c.remove(0);
+        }
+        c.push((key, std::rc::Rc::new(levels.clone())));
+    });
     levels
 }
 
@@ -112,12 +142,46 @@ impl ProportionAnalysis {
     pub fn run(table: &DataTable, states: &RowStateManager, request: &ProportionRequest) -> Result<Self> {
         let col = |i: usize| table.column(i).ok_or_else(|| invalid("no such column"));
         let outcome = col(request.outcome)?;
-        let levels = column_levels(table, request.outcome);
+        let usable = |r: usize| !states.is_excluded(r) && !outcome.level_text(r).is_empty();
+        // Levels of the rows the analysis uses (both columns when paired),
+        // so neither excluded rows nor a level that no longer occurs can
+        // become the event.
+        let mut seen = std::collections::HashSet::new();
+        let mut levels: Vec<String> = Vec::new();
+        let mut note = |t: String| {
+            if !t.is_empty() && seen.insert(t.clone()) {
+                levels.push(t);
+            }
+        };
+        for r in (0..table.n_rows()).filter(|&r| usable(r)) {
+            note(outcome.level_text(r));
+            if let ProportionComparison::Paired { second } = request.comparison {
+                note(col(second)?.level_text(r));
+            }
+        }
+        levels.sort_by(|a, b| natural_order(a, b));
+        // A chosen event found only in excluded rows is kept (0 of n): the
+        // rows were left out on purpose. One found in no row at all (a
+        // relabelled or mistyped value) is an error.
+        let in_column = |e: &str| {
+            let second = match request.comparison {
+                ProportionComparison::Paired { second } => table.column(second),
+                _ => None,
+            };
+            (0..table.n_rows()).any(|r| outcome.level_text(r) == e || second.is_some_and(|c| c.level_text(r) == e))
+        };
         let event = match &request.event {
-            Some(e) => e.clone(),
+            Some(e) if levels.contains(e) || in_column(e) => e.clone(),
+            Some(e) => {
+                return Err(invalid(format!(
+                    "the event \"{e}\" does not occur in {} (values: {}{})",
+                    outcome.name,
+                    levels.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
+                    if levels.len() > 6 { ", …" } else { "" }
+                )));
+            }
             None => levels.last().cloned().ok_or_else(|| invalid("the outcome column is empty"))?,
         };
-        let usable = |r: usize| !states.is_excluded(r) && !outcome.level_text(r).is_empty();
         let mut counts: Vec<(String, u64, u64)> = Vec::new();
         let mut group_name = None;
         let mut paired = None;
@@ -136,12 +200,13 @@ impl ProportionAnalysis {
                 }
                 let g = col(group)?;
                 group_name = Some(g.name.clone());
+                let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 for r in (0..table.n_rows()).filter(|&r| usable(r)) {
                     let label = g.level_text(r);
                     if label.is_empty() {
                         continue;
                     }
-                    let i = counts.iter().position(|c| c.0 == label).unwrap_or_else(|| {
+                    let i = *index.entry(label.clone()).or_insert_with(|| {
                         counts.push((label, 0, 0));
                         counts.len() - 1
                     });
@@ -272,7 +337,7 @@ impl ProportionAnalysis {
                 table.push(crate::compare::test_row(None, &t.fisher));
                 out.push(section(
                     SectionKind::ProportionTests,
-                    format!("Tests (H₁: p({l1}) − p({l2}) {} 0; Fisher estimate: odds ratio)", r.alternative.symbol()),
+                    format!("Tests (H₁: p({l1}) − p({l2}) {} 0; Fisher estimate: sample odds ratio with Woolf (log-scale) limits, not exact limits)", r.alternative.symbol()),
                     SectionContent::Table(table),
                 ));
                 let pct = format_number(100.0 * r.level, 4);
@@ -312,16 +377,27 @@ impl ProportionAnalysis {
     }
 
     fn homogeneity(&self) -> ReportSection {
-        let mut rows = Vec::new();
-        let mut cols = Vec::new();
-        for (label, x, n) in &self.counts {
-            for i in 0..*n {
-                rows.push(label.clone());
-                cols.push(if i < *x { "event" } else { "no event" }.to_owned());
+        // The groups × (event, no event) table, from the counts directly;
+        // groups with no rows and an outcome that never occurs are left
+        // out, as counting labelled pairs would.
+        let groups: Vec<&(String, u64, u64)> = self.counts.iter().filter(|c| c.2 > 0).collect();
+        let events: u64 = groups.iter().map(|c| c.1).sum();
+        let non_events: u64 = groups.iter().map(|c| c.2 - c.1).sum();
+        let mut column_labels = Vec::new();
+        let mut keep = Vec::new();
+        for (name, total, k) in [("event", events, 0), ("no event", non_events, 1)] {
+            if total > 0 {
+                column_labels.push(name.to_owned());
+                keep.push(k);
             }
         }
+        let table = ContingencyTable {
+            row_labels: groups.iter().map(|c| c.0.clone()).collect(),
+            column_labels,
+            counts: groups.iter().map(|c| keep.iter().map(|&k| if k == 0 { c.1 } else { c.2 - c.1 }).collect()).collect(),
+        };
         let mut t = TextTable::new(["Test", "χ²", "DF", "p-value"]);
-        match ContingencyTable::from_pairs(&rows, &cols).and_then(|c| test_independence(&c)) {
+        match test_independence(&table) {
             Ok(i) => {
                 t.push([
                     "Pearson χ² (equal proportions)".to_owned(),
@@ -465,6 +541,7 @@ impl RateAnalysis {
         let exposure = request.exposure.map(num).transpose()?;
         let group = request.group.map(|g| table.column(g).ok_or_else(|| invalid("no such column"))).transpose()?;
         let mut totals: Vec<(String, u64, f64)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for r in 0..table.n_rows() {
             let c = counts[r];
             let e = exposure.as_ref().map_or(1.0, |(v, _)| v[r]);
@@ -488,7 +565,7 @@ impl RateAnalysis {
             if group.is_some() && label.is_empty() {
                 continue;
             }
-            let i = totals.iter().position(|t| t.0 == label).unwrap_or_else(|| {
+            let i = *index.entry(label.clone()).or_insert_with(|| {
                 totals.push((label, 0, 0.0));
                 totals.len() - 1
             });
@@ -668,6 +745,29 @@ mod tests {
         let three =
             ProportionAnalysis::run(&t, &rows, &ProportionRequest::new(2, ProportionComparison::Groups { group: 0 }));
         assert!(three.is_ok());
+    }
+
+    /// An event that does not occur in the rows used is an error, and the
+    /// default event comes from the rows used, not excluded ones (fix-plan
+    /// D26, 234).
+    #[test]
+    fn event_must_occur_in_the_column() {
+        let mut t = table();
+        let mut labels: Vec<String> = (0..165).map(|r| t.columns()[0].level_text(r)).collect();
+        labels[0] = "zzz typo".to_owned();
+        t = DataTable::new("p", vec![Column::text("Improved", labels), t.columns()[1].clone()]).unwrap();
+        let mut rows = RowStateManager::new(165);
+        rows.set_excluded([0], true);
+        let one = ProportionRequest::new(0, ProportionComparison::OneSample { null: 0.5 });
+        let a = ProportionAnalysis::run(&t, &rows, &one).unwrap();
+        assert_eq!(a.title(), "Proportion: Improved = yes", "the excluded typo is not the default event");
+        let relabelled = ProportionRequest { event: Some("Yes".into()), ..one };
+        let e = ProportionAnalysis::run(&t, &rows, &relabelled).unwrap_err().to_string();
+        assert!(e.contains("\"Yes\" does not occur"), "{e}");
+        // An event only excluded rows have is kept: none of the rows used.
+        let typo = ProportionRequest { event: Some("zzz typo".into()), ..relabelled };
+        let a = ProportionAnalysis::run(&t, &rows, &typo).unwrap();
+        assert_eq!(a.title(), "Proportion: Improved = zzz typo");
     }
 
     #[test]

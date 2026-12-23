@@ -1,5 +1,7 @@
 # Compare
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Testing whether there is a real difference: between a group and a target,
 between groups, or before and after. Each report gives the size of the
 difference with a confidence interval and a p-value (see the

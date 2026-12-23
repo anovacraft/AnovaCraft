@@ -654,6 +654,7 @@ impl CurveTemplate {
             | T::Operational
             | T::RelativePotency => "Response",
             T::Boltzmann => "Activation",
+            T::OnePhaseDecay | T::TwoPhaseDecay | T::OnePhaseAssociation | T::PlateauDecay => "Response",
             _ => "Binding",
         }
     }
@@ -1800,7 +1801,8 @@ impl TemplateSettings {
                 Some(_) => format!("(if {reference} != 0.0 {{ 1.0 }} else {{ 0.0 }})"),
                 None => {
                     let total = total_label(col);
-                    format!("(if {reference} == {total:?} {{ 1.0 }} else {{ 0.0 }})")
+                    let total = crate::script_text::string(&total);
+                    format!("(if {reference} == {total} {{ 1.0 }} else {{ 0.0 }})")
                 }
             }),
         }
@@ -1854,6 +1856,21 @@ impl TemplateSettings {
     /// Missing or non-numeric columns, a required column or constant not
     /// given, or no rows with both x and the response.
     pub fn request(&self, table: &DataTable, response: usize, group: Option<usize>) -> Result<NonlinearRequest> {
+        self.request_for_rows(table, None, response, group)
+    }
+
+    /// [`Self::request`] with starting values from the rows `states` does
+    /// not exclude (the fit leaves excluded rows out too).
+    ///
+    /// # Errors
+    /// As [`Self::request`].
+    pub fn request_for_rows(
+        &self,
+        table: &DataTable,
+        states: Option<&stat_data::RowStateManager>,
+        response: usize,
+        group: Option<usize>,
+    ) -> Result<NonlinearRequest> {
         let t = self.template;
         let numeric = |j: usize| -> Result<&[f64]> {
             let c = table.column(j).ok_or_else(|| invalid(format!("no column {j}")))?;
@@ -1864,11 +1881,10 @@ impl TemplateSettings {
         if self.x == response {
             return Err(invalid("the response and x must be different columns"));
         }
-        if let DataSets::Required(label) = t.data_sets() {
-            if group.is_none() {
+        if let DataSets::Required(label) = t.data_sets()
+            && group.is_none() {
                 return Err(invalid(format!("choose the {} column", label.to_lowercase())));
             }
-        }
         let specs = t.all_constants();
         if self.constants.len() != specs.len() {
             return Err(invalid(format!("the {} template takes {} constants", t.label(), specs.len())));
@@ -1884,6 +1900,7 @@ impl TemplateSettings {
         let z = self.second_values(table);
         let rows: Vec<usize> = (0..table.n_rows())
             .filter(|&r| x[r].is_finite() && y[r].is_finite() && (t.second().is_none() || z[r].is_finite()))
+            .filter(|&r| states.is_none_or(|s| !s.is_excluded(r)))
             .collect();
         if rows.is_empty() {
             return Err(invalid("no rows with both x and the response"));
@@ -1965,6 +1982,95 @@ mod tests {
         }
         let grouped: usize = TemplateGroup::ALL.iter().map(|&g| CurveTemplate::of_group(g).count()).sum();
         assert_eq!(grouped, CurveTemplate::ALL.len());
+    }
+
+    /// Total and nonspecific saturation data: `(conc, binding, kind)`,
+    /// generated from Bmax 100, Kd 2 and a nonspecific slope of 3.
+    fn saturation_table(kinds: &[&str]) -> DataTable {
+        let conc = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+        let (mut x, mut y, mut k) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, kind) in kinds.iter().enumerate() {
+            let c = conc[i % conc.len()];
+            let total = kind.starts_with("Total") || kind.is_empty();
+            let wobble = 1.0 + 0.01 * ((i * 7 % 5) as f64 - 2.0);
+            x.push(c);
+            y.push((3.0 * c + if total { 100.0 * c / (2.0 + c) } else { 0.0 }) * wobble);
+            k.push((*kind).to_owned());
+        }
+        DataTable::new(
+            "Saturation",
+            vec![
+                stat_data::Column::numeric("conc", x),
+                stat_data::Column::numeric("binding", y),
+                stat_data::Column::text("kind", k),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// Rows with a blank total/nonspecific label are missing, not
+    /// nonspecific binding.
+    #[test]
+    fn blank_indicator_rows_are_left_out() {
+        let mut kinds = vec!["Total"; 6];
+        kinds.extend(["Nonspecific"; 6]);
+        kinds.extend([""; 3]);
+        let table = saturation_table(&kinds);
+        let mut settings = TemplateSettings::new(CurveTemplate::SaturationTotalNonspecific, 0);
+        settings.second = Some(2);
+        let request = settings.request(&table, 1, None).unwrap();
+        let fit = crate::nonlinear_analysis::NonlinearAnalysis::run(&table, &stat_data::RowStateManager::new(15), &request)
+            .unwrap();
+        assert_eq!(fit.rows_used().len(), 12, "the three blank rows are not fitted");
+    }
+
+    /// A label with characters Rust's debug format escapes (a non-breaking
+    /// space) is written as a Rhai string the formula can read.
+    #[test]
+    fn indicator_label_is_a_rhai_string() {
+        let mut kinds = vec!["Total\u{a0}binding"; 6];
+        kinds.extend(["Nonspecific"; 6]);
+        let table = saturation_table(&kinds);
+        let mut settings = TemplateSettings::new(CurveTemplate::SaturationTotalNonspecific, 0);
+        settings.second = Some(2);
+        let request = settings.request(&table, 1, None).unwrap();
+        crate::nonlinear_analysis::NonlinearAnalysis::run(&table, &stat_data::RowStateManager::new(12), &request)
+            .expect("the formula compiles and fits");
+    }
+
+    /// Decay and association templates call their response "Response".
+    #[test]
+    fn decay_templates_name_the_response() {
+        for t in [
+            CurveTemplate::OnePhaseDecay,
+            CurveTemplate::TwoPhaseDecay,
+            CurveTemplate::OnePhaseAssociation,
+            CurveTemplate::PlateauDecay,
+        ] {
+            assert_eq!(t.y_label(), "Response", "{}", t.label());
+        }
+    }
+
+    /// Starting values come from the rows that are not excluded: an
+    /// excluded wild point does not set the starting maximum.
+    #[test]
+    fn starting_values_skip_excluded_rows() {
+        let x = vec![0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 16.0];
+        let mut y: Vec<f64> = x.iter().map(|c| 100.0 * c / (2.0 + c)).collect();
+        y[6] = 10_000.0;
+        let table = DataTable::new(
+            "One site",
+            vec![stat_data::Column::numeric("conc", x), stat_data::Column::numeric("binding", y)],
+        )
+        .unwrap();
+        let settings = TemplateSettings::new(CurveTemplate::SaturationOneSite, 0);
+        let mut rows = stat_data::RowStateManager::new(7);
+        rows.set_excluded([6], true);
+        let all = settings.request(&table, 1, None).unwrap();
+        let kept = settings.request_for_rows(&table, Some(&rows), 1, None).unwrap();
+        let start = |r: &NonlinearRequest| r.parameters[0].start.unwrap();
+        assert!(start(&all) > 1000.0, "the wild point sets the start without row states");
+        assert!(start(&kept) < 200.0, "excluded, it does not: {}", start(&kept));
     }
 
     #[test]

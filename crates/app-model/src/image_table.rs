@@ -205,8 +205,11 @@ impl DecodedImage {
             _ => return Err(invalid("not a PNG, JPEG, TIFF or BMP image")),
         };
         let mut reader = reader;
-        // Large scans are allowed; the table size is limited separately.
-        reader.no_limits();
+        // Large scans are allowed (the table size is limited separately),
+        // but not a damaged header that declares a picture of many gigabytes.
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(MAX_DECODED_BYTES);
+        reader.limits(limits);
         let image = reader.decode().map_err(|e| invalid(format!("could not decode the {format} image: {e}")))?;
         Ok(Self { image, format: format.to_owned() })
     }
@@ -402,16 +405,20 @@ pub fn image_table(
     let mut values: Vec<Vec<f64>> = vec![Vec::with_capacity(n); channels];
     let (mut xs, mut ys) = (Vec::with_capacity(n), Vec::with_capacity(n));
     let s = options.pixel_size;
-    // A block's centre in original pixel units: first pixel + (k − 1) / 2.
-    let centre = |start: usize| start as f64 + (k as f64 - 1.0) / 2.0;
-    let area = (k * k) as f64;
+    // A block's centre in original pixel units: first pixel + (size − 1) / 2.
+    // A side shorter than the block (a long, thin image reduced) gives a
+    // block cut to the image, averaged over the pixels it holds.
+    let centre = |start: usize, size: usize| start as f64 + (size as f64 - 1.0) / 2.0;
     for r in 0..rows {
         let y0 = plan.origin.1 + r * k;
+        let y1 = (y0 + k).min(h);
         for c in 0..cols {
             let x0 = plan.origin.0 + c * k;
+            let x1 = (x0 + k).min(w);
+            let area = ((y1 - y0) * (x1 - x0)) as f64;
             let mut sum = [0.0; 3];
-            for yy in y0..y0 + k {
-                for xx in x0..x0 + k {
+            for yy in y0..y1 {
+                for xx in x0..x1 {
                     let p = image.rgb(xx as u32, yy as u32);
                     for (a, v) in sum.iter_mut().zip(p) {
                         *a += v;
@@ -420,8 +427,8 @@ pub fn image_table(
             }
             let [red, green, blue] = sum.map(|v| v / area);
             let luminance = LUMINANCE_WEIGHTS[0] * red + LUMINANCE_WEIGHTS[1] * green + LUMINANCE_WEIGHTS[2] * blue;
-            xs.push(centre(x0) * s);
-            ys.push(centre(y0) * s);
+            xs.push(centre(x0, x1 - x0) * s);
+            ys.push(centre(y0, y1 - y0) * s);
             if colour {
                 values[0].push(red);
                 values[1].push(green);
@@ -476,28 +483,40 @@ pub struct PixelGrid {
     pub row_index: Vec<usize>,
 }
 
+/// Most memory an image may take while it is decoded (2 GiB: a 16-bit
+/// colour scan of about 16,000 × 16,000 pixels).
+pub const MAX_DECODED_BYTES: u64 = 2 << 30;
+
 /// Largest grid [`PixelGrid::from_columns`] builds (cells).
 pub const MAX_GRID_CELLS: usize = MAX_FULL_SIDE * MAX_FULL_SIDE;
 
 impl PixelGrid {
-    /// The grid of `values` placed by `x` and `y`, over the table rows for
-    /// which `use_row` is true and all three are finite. The spacing on each
-    /// axis is the smallest gap between distinct values; every value must
-    /// lie on that grid (to within 10⁻⁶ of a spacing). Cells no row fills are
-    /// NaN.
+    /// The grid of `values` placed by `x` and `y`. The values come from the
+    /// rows for which `use_row` is true and the value is finite; the spacing
+    /// on each axis is the smallest gap between distinct positions of every
+    /// row with finite `x` and `y`, so a row left out (by `use_row` or a
+    /// missing value) leaves its cell blank rather than shrinking or
+    /// re-spacing the grid; when a row left out would break that grid (off
+    /// it, or making it too large), the grid comes from the rows drawn
+    /// alone. Every row drawn must lie on the grid (to within 10⁻⁶ of a
+    /// spacing). Cells no row fills are NaN.
     ///
     /// # Errors
     /// When there are no usable rows, a value is off the grid, two rows give
     /// the same cell, or the grid would exceed [`MAX_GRID_CELLS`].
     pub fn from_columns(x: &[f64], y: &[f64], values: &[f64], use_row: &dyn Fn(usize) -> bool) -> Result<Self> {
-        let rows: Vec<usize> = (0..values.len().min(x.len()).min(y.len()))
-            .filter(|&r| use_row(r) && x[r].is_finite() && y[r].is_finite() && values[r].is_finite())
-            .collect();
+        let placed: Vec<usize> =
+            (0..values.len().min(x.len()).min(y.len())).filter(|&r| x[r].is_finite() && y[r].is_finite()).collect();
+        let rows: Vec<usize> = placed.iter().copied().filter(|&r| use_row(r) && values[r].is_finite()).collect();
         if rows.is_empty() {
             return Err(invalid("no rows with x, y and a value"));
         }
-        let axis = |v: &[f64], name: &str| -> Result<(f64, f64, usize)> {
-            let mut u: Vec<f64> = rows.iter().map(|&r| v[r]).collect();
+        // The grid is laid out from every placed row, so leaving rows out
+        // keeps it; when a row left out would break that layout (off the
+        // grid, or so far away that the grid is too large), it is laid out
+        // from the rows drawn instead, so excluding a stray row removes it.
+        let axis = |basis: &[usize], v: &[f64], name: &str| -> Result<(f64, f64, usize)> {
+            let mut u: Vec<f64> = basis.iter().map(|&r| v[r]).collect();
             u.sort_by(f64::total_cmp);
             u.dedup();
             let (first, last) = (u[0], u[u.len() - 1]);
@@ -511,13 +530,29 @@ impl PixelGrid {
             }
             Ok((first, step, n as usize))
         };
-        let (x0, dx, cols) = axis(x, "x")?;
-        let (y0, dy, nrows) = axis(y, "y")?;
-        if cols.saturating_mul(nrows) > MAX_GRID_CELLS {
-            return Err(invalid(format!(
-                "the grid would be {cols} × {nrows} cells; at most {MAX_FULL_SIDE} × {MAX_FULL_SIDE} are drawn"
-            )));
-        }
+        // (start, spacing, cells) on each axis.
+        type Axis = (f64, f64, usize);
+        let layout = |basis: &[usize]| -> Result<(Axis, Axis)> {
+            let (xa, ya) = (axis(basis, x, "x")?, axis(basis, y, "y")?);
+            if xa.2.saturating_mul(ya.2) > MAX_GRID_CELLS {
+                return Err(invalid(format!(
+                    "the grid would be {} × {} cells; at most {MAX_FULL_SIDE} × {MAX_FULL_SIDE} are drawn",
+                    xa.2, ya.2
+                )));
+            }
+            Ok((xa, ya))
+        };
+        let on_grid = |v: f64, (start, step, n): Axis| {
+            let f = (v - start) / step;
+            (f - f.round()).abs() <= 1e-6 && f.round() >= 0.0 && (f.round() as usize) < n
+        };
+        let whole = layout(&placed).ok().filter(|&(xa, ya)| {
+            placed.iter().all(|&r| on_grid(x[r], xa) && on_grid(y[r], ya))
+        });
+        let ((x0, dx, cols), (y0, dy, nrows)) = match whole {
+            Some(l) => l,
+            None => layout(&rows)?,
+        };
         let no_row = stat_viz::image_plot::NO_ROW;
         let mut grid = vec![f64::NAN; cols * nrows];
         let mut index = vec![no_row; cols * nrows];
@@ -531,8 +566,16 @@ impl PixelGrid {
             }
             Ok(f.round() as usize)
         };
-        for &r in &rows {
-            let (c, rr) = (place(x[r], x0, dx, "x", r)?, place(y[r], y0, dy, "y", r)?);
+        for &r in &placed {
+            let used = use_row(r) && values[r].is_finite();
+            let (c, rr) = match (place(x[r], x0, dx, "x", r), place(y[r], y0, dy, "y", r)) {
+                (Ok(c), Ok(rr)) => (c, rr),
+                (Err(e), _) | (_, Err(e)) if used => return Err(e),
+                _ => continue,
+            };
+            if !used {
+                continue;
+            }
             let k = rr * cols + c;
             if index[k] != no_row {
                 return Err(invalid(format!("rows {} and {} fall in the same cell", index[k] + 1, r + 1)));

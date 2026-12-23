@@ -36,6 +36,7 @@ fn intercept_model(y: Vec<f64>, codes: Vec<usize>, g: usize, family: MixedFamily
 }
 
 fn close(a: f64, b: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, rel * b.abs().max(1e-12));
     assert!((a - b).abs() <= rel * b.abs().max(1e-12), "{what}: {a} vs {b}");
 }
 

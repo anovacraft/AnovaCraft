@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Warranty returns…: shipment and return counts in
+//! Dialog for Reliability ▸ Field and repair data ▸ Warranty returns…: shipment and return counts in
 //! a triangular (one row per shipment period) or long layout, the
 //! distributions to compare and the forecast settings.
 
@@ -103,7 +103,7 @@ impl WarrantyDialog {
     /// Selected numeric columns: the first is the units shipped, the rest
     /// the return columns.
     pub fn prefill(&mut self, columns: &[usize], table: &DataTable) {
-        let numeric: Vec<usize> = columns.iter().copied().filter(|&c| kit::is_numeric(table, c)).collect();
+        let numeric: Vec<usize> = columns.iter().copied().filter(|&c| is_number_column(table, c)).collect();
         if let Some((&first, rest)) = numeric.split_first() {
             self.shipped = Some(first);
             self.returns = kit::mask(table.n_cols(), rest);
@@ -117,7 +117,7 @@ impl WarrantyDialog {
             "Units shipped per period and units returned by period of shipment and period of return: a life \
              distribution fitted to the returns (ages in periods) forecasts the returns still to come.",
         );
-        let numeric = |i: usize| kit::is_numeric(table, i);
+        let numeric = |i: usize| is_number_column(table, i);
         ui.horizontal(|ui| {
             ui.label("Data:");
             ui.radio_value(&mut self.layout, Layout::Triangular, "One row per shipment period");
@@ -165,7 +165,7 @@ impl WarrantyDialog {
         ui.label("Distributions to compare:");
         egui::Grid::new("warranty_families").num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
             for (i, family) in families.iter().enumerate() {
-                ui.checkbox(&mut self.families[i], family.label());
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.families[i], family.label()));
                 if i % 3 == 2 {
                     ui.end_row();
                 }
@@ -204,7 +204,7 @@ impl WarrantyDialog {
             egui::Grid::new("warranty_settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Warranty length:");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.has_warranty, "Returns accepted up to");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.has_warranty, "Returns accepted up to"));
                     ui.add_enabled(
                         self.has_warranty,
                         egui::DragValue::new(&mut self.warranty).range(1.0..=1200.0).speed(1.0),
@@ -220,7 +220,12 @@ impl WarrantyDialog {
         let shipped = self.shipped.ok_or("Choose the units-shipped column")?;
         let layout = match self.layout {
             Layout::Triangular => {
-                let returns = kit::chosen_columns(&self.returns);
+                // A column taken for another role is hidden from the list:
+                // a tick left on it does not count.
+                let returns: Vec<usize> = kit::chosen_columns(&self.returns)
+                    .into_iter()
+                    .filter(|&c| Some(c) != self.shipped && Some(c) != self.label)
+                    .collect();
                 if returns.is_empty() {
                     return Err("Choose the return columns, one per calendar period".into());
                 }
@@ -258,5 +263,43 @@ impl WarrantyDialog {
             kit::count(self.horizon, "period", "periods")
         );
         kit::ready(SavedReport::Warranty { request }, summary)
+    }
+}
+
+/// Numeric and not dates: periods and counts are plain numbers.
+fn is_number_column(table: &DataTable, i: usize) -> bool {
+    kit::is_numeric(table, i) && table.column(i).is_some_and(|c| c.temporal().is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::Column;
+
+    fn table() -> DataTable {
+        DataTable::new(
+            "t",
+            vec![
+                Column::numeric("shipped", vec![100.0, 120.0]),
+                Column::numeric("r1", vec![1.0, 2.0]),
+                Column::numeric("r2", vec![0.0, 1.0]),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// A return column then chosen as units shipped (hidden from the list,
+    /// still ticked) does not block Run.
+    #[test]
+    fn a_hidden_return_tick_does_not_count() {
+        let d = WarrantyDialog { returns: vec![true, true, true], shipped: Some(0), ..WarrantyDialog::default() };
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut WarrantyDialog| {
+                let r = d.ui(ui, &table()).map(|_| ());
+                assert!(r.is_ok(), "{r:?}");
+            },
+            d,
+        );
+        harness.run();
     }
 }

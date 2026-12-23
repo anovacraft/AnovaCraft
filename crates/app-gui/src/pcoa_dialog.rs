@@ -1,4 +1,4 @@
-//! Dialog for Multivariate ▸ Principal coordinates…: distances measured from
+//! Dialog for Multivariate ▸ Reduce dimensions ▸ Principal coordinates…: distances measured from
 //! columns (any of the distance measures) or a distance matrix stored as
 //! columns, with an optional correction for negative eigenvalues.
 
@@ -120,7 +120,7 @@ impl PcoaDialog {
         let columns: Vec<usize> = kit::chosen_columns(&self.chosen).into_iter().filter(|&i| allow(i)).collect();
         kit::more_options(ui, |ui| {
             if !self.matrix && matches!(self.metric, DistanceMetric::Euclidean | DistanceMetric::Manhattan) {
-                ui.checkbox(&mut self.standardize, "Standardize columns first (recommended when units differ)");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize columns first (recommended when units differ)"));
             }
             egui::Grid::new("pcoa_settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Negative eigenvalues:");

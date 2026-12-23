@@ -1,5 +1,6 @@
 //! The sample for neural networks.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, round_to, table, text};
 use crate::project::SavedReport;
 use crate::{
@@ -10,9 +11,9 @@ use stat_data::{Column, DataTable, RowStateManager};
 /// The latent strength of a polymer batch (MPa) before noise.
 fn strength(temp: f64, pressure: f64, catalyst: f64, time: f64, supplier: &str) -> f64 {
     let t = (temp - 180.0) / 12.0;
-    let base = 42.0 + 6.0 * t.tanh() - 0.012 * (pressure - 55.0).powi(2) + 3.0 * (1.0 - (-time / 20.0).exp());
+    let base = 42.0 + 6.0 * t.p_tanh() - 0.012 * (pressure - 55.0).powi(2) + 3.0 * (1.0 - (-time / 20.0).p_exp());
     // Catalyst helps most at low temperature (a smooth interaction).
-    let catalyst_gain = 4.0 * catalyst * (1.0 - t.tanh()) / 2.0;
+    let catalyst_gain = 4.0 * catalyst * (1.0 - t.p_tanh()) / 2.0;
     base + catalyst_gain
         + match supplier {
             "B" => -1.5,
@@ -130,11 +131,10 @@ pub(super) fn polymer_batches_sample() -> Sample {
     let mut models = Vec::new();
     for (name, values) in saved {
         let at = t.n_cols();
-        if let Some(v) = values {
-            if t.insert_column(at, Column::numeric(name, v)).is_ok() {
+        if let Some(v) = values
+            && t.insert_column(at, Column::numeric(name, v)).is_ok() {
                 models.push(at);
             }
-        }
     }
     if !models.is_empty() {
         reports.push(SavedReport::ModelComparison {

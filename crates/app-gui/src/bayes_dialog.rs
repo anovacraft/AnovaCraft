@@ -335,7 +335,12 @@ impl BayesDialog {
                 (EstimatedParameter::Proportion, "Proportion"),
                 (EstimatedParameter::Rate, "Event rate"),
             ] {
-                ui.radio_value(&mut self.parameter, p, label);
+                // A prior or reference value means something else for
+                // another parameter: start those again.
+                if ui.radio_value(&mut self.parameter, p, label).changed() {
+                    self.prior = BayesPrior::Default;
+                    self.reference = None;
+                }
             }
         });
         let mean = self.parameter == EstimatedParameter::Mean;
@@ -397,9 +402,14 @@ impl BayesDialog {
                         if self.event.as_ref().is_some_and(|e| !values.contains(e)) {
                             self.event = None;
                         }
-                        let shown = self.event.clone().unwrap_or_else(|| "Second value in sorted order".into());
+                        // The engine's default: the second value in natural order.
+                        let default = match values.get(1) {
+                            Some(v) if values.len() == 2 => format!("{v} (second in sorted order)"),
+                            _ => "Second value in sorted order".to_owned(),
+                        };
+                        let shown = self.event.clone().unwrap_or_else(|| default.clone());
                         egui::ComboBox::from_id_salt("be_event").selected_text(shown).show_list(ui, |ui| {
-                            ui.selectable_value(&mut self.event, None, "Second value in sorted order");
+                            ui.selectable_value(&mut self.event, None, default);
                             for v in values {
                                 ui.selectable_value(&mut self.event, Some(v.clone()), v);
                             }
@@ -438,7 +448,7 @@ impl BayesDialog {
         if self.design == Design::Two {
             match self.parameter {
                 EstimatedParameter::Mean => {
-                    ui.checkbox(&mut self.equal_variances, "Assume equal variances");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.equal_variances, "Assume equal variances"));
                 }
                 EstimatedParameter::Proportion => contrast_ui(ui, &mut self.contrast),
                 EstimatedParameter::Rate => {}
@@ -640,16 +650,12 @@ impl BayesDialog {
                 .collect::<Vec<_>>()
                 .join(" × ")
         };
-        egui::ScrollArea::vertical().id_salt((id, "effects")).max_height(kit::em(ui) * 6.0).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for e in &candidates {
-                    let mut on = self.effects.contains(e);
-                    if ui.checkbox(&mut on, label(e)).changed() {
-                        set_effect(&mut self.effects, e, on, true);
-                    }
-                }
-            });
-        });
+        let height = kit::em(ui) * 6.0;
+        for (e, on) in
+            crate::model_dialog::effect_checkboxes(ui, (id, "effects"), &candidates, &self.effects, &label, height, true)
+        {
+            set_effect(&mut self.effects, &e, on, true);
+        }
         kit::note(ui, "An interaction or power brings in the effects it is built from.");
         chosen
     }
@@ -674,7 +680,7 @@ impl BayesDialog {
         ui.label(RichText::new("Effects").strong());
         let chosen = self.effects_ui(ui, table, "bl");
         let r = &mut self.linear;
-        ui.checkbox(&mut r.full_model_only, "Fit only the full model (no model comparison)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut r.full_model_only, "Fit only the full model (no model comparison)"));
         kit::more_options(ui, |ui| {
             linear_prior_ui(ui, r);
             level_ui(ui, &mut self.level);
@@ -709,11 +715,15 @@ impl BayesDialog {
         let n = table.n_cols();
         let numeric = |i: usize| kit::is_numeric(table, i);
         let continuous = |i: usize| kit::is_continuous(table, i);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Response distribution:");
-            for f in FAMILIES {
-                ui.radio_value(&mut self.family, f, family_label(f));
-            }
+        // The heading above its choices, which wrap under each other
+        // rather than under the heading.
+        ui.label("Response distribution:");
+        ui.indent("bg_family", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for f in FAMILIES {
+                    ui.radio_value(&mut self.family, f, family_label(f));
+                }
+            });
         });
         let two_values = self.family == GlmFamily::Binomial && !self.use_trials;
         let allow_response = |i: usize| two_values || numeric(i);
@@ -737,6 +747,21 @@ impl BayesDialog {
         }
         ui.separator();
         ui.label(RichText::new("Effects").strong());
+        if self.family == GlmFamily::Normal {
+            ui.horizontal(|ui| {
+                ui.label("Known SD per row (observation-level, optional):")
+                    .on_hover_text("Meta-analysis: each row's standard error; no residual SD is estimated");
+                let allow = |i: usize| numeric(i) && Some(i) != response;
+                kit::column_choice(ui, "bg_known_sd", table, &mut self.known_sd, allow, Some("None: estimate the SD"));
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Offset (optional):")
+                    .on_hover_text("Added to the linear predictor with coefficient 1, e.g. the log of exposure time");
+                let allow = |i: usize| numeric(i) && Some(i) != response;
+                kit::column_choice(ui, "bg_offset", table, &mut self.offset, allow, Some("None"));
+            });
+        }
         let chosen = self.effects_ui(ui, table, "bg");
         if chosen.is_empty() {
             kit::note(ui, "No predictors: the fixed part is the intercept alone.");
@@ -755,13 +780,13 @@ impl BayesDialog {
                 let allow = |i: usize| Some(i) != response && Some(i) != group;
                 kit::column_choice(ui, ("bg_within", k), table, &mut t.within, allow, Some("(not nested)"));
                 t.within = t.within.filter(|w| Some(*w) != t.group);
-                ui.checkbox(&mut t.intercept, "Intercept");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut t.intercept, "Intercept"));
                 let shown = if t.slopes.is_empty() {
                     "Slopes: none".to_owned()
                 } else {
                     format!("Slopes: {}", t.slopes.iter().map(|&c| kit::name(table, c)).collect::<Vec<_>>().join(", "))
                 };
-                ui.menu_button(shown, |ui| {
+                crate::menus::submenu(ui, shown, |ui| {
                     let mut mask = kit::mask(n, &t.slopes);
                     let allow = |i: usize| continuous(i) && Some(i) != response;
                     if kit::column_list(ui, ("bg_slopes", k), table, &mut mask, allow) {
@@ -780,21 +805,6 @@ impl BayesDialog {
         }
         if ui.small_button("+ Add group effect").clicked() {
             self.terms.push(TermDraft::default());
-        }
-        if self.family == GlmFamily::Normal {
-            ui.horizontal(|ui| {
-                ui.label("Known SD per row (optional):")
-                    .on_hover_text("Meta-analysis: each row's standard error; no residual SD is estimated");
-                let allow = |i: usize| numeric(i) && Some(i) != response;
-                kit::column_choice(ui, "bg_known_sd", table, &mut self.known_sd, allow, Some("None: estimate the SD"));
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label("Offset (optional):")
-                    .on_hover_text("Added to the linear predictor with coefficient 1, e.g. the log of exposure time");
-                let allow = |i: usize| numeric(i) && Some(i) != response;
-                kit::column_choice(ui, "bg_offset", table, &mut self.offset, allow, Some("None"));
-            });
         }
         let m = &mut self.model;
         kit::more_options(ui, |ui| {
@@ -887,17 +897,7 @@ fn column_effects(predictors: &[usize], effects: &[Vec<(usize, u8)>], table: &Da
 }
 
 fn distinct(table: &DataTable, c: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if let Some(col) = table.column(c) {
-        for r in 0..table.n_rows() {
-            let t = col.level_text(r);
-            if !t.is_empty() && !out.contains(&t) {
-                out.push(t);
-            }
-        }
-    }
-    out.sort();
-    out
+    app_model::counts::column_levels(table, c)
 }
 
 fn level_ui(ui: &mut egui::Ui, value: &mut f64) {
@@ -952,7 +952,14 @@ fn prior_ui(ui: &mut egui::Ui, parameter: EstimatedParameter, prior: &mut BayesP
                 ui.label("observations");
             } else {
                 ui.label("Prior SD:");
-                ui.add(egui::DragValue::new(spread).speed(0.01).range(1e-6..=f64::INFINITY));
+                // A beta prior's SD must be below √(m(1 − m)).
+                let most = if parameter == EstimatedParameter::Proportion {
+                    0.999 * (*mean * (1.0 - *mean)).sqrt()
+                } else {
+                    f64::INFINITY
+                };
+                *spread = spread.min(most);
+                ui.add(egui::DragValue::new(spread).speed(0.01).range(1e-6..=most));
             }
         });
     }
@@ -986,7 +993,7 @@ fn rope_ui(ui: &mut egui::Ui, rope: &mut Option<(f64, f64)>) {
     let mut on = rope.is_some();
     let (mut lo, mut hi) = rope.unwrap_or((-0.1, 0.1));
     ui.horizontal(|ui| {
-        ui.checkbox(&mut on, "Region of practical equivalence from")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut on, "Region of practical equivalence from"))
             .on_hover_text("Values this close to the reference count as no practical difference");
         ui.add_enabled(on, egui::DragValue::new(&mut lo).speed(0.01));
         ui.label("to");
@@ -1084,7 +1091,7 @@ fn priors_ui(ui: &mut egui::Ui, p: &mut Priors) {
         ui.label("Intercept:");
         ui.horizontal(|ui| {
             let mut fixed = p.intercept_location.is_some();
-            if ui.checkbox(&mut fixed, "Centred at").on_hover_text("Otherwise centred at the response's mean").changed()
+            if ui.add(crate::dialog_kit::CheckBox::new(&mut fixed, "Centred at")).on_hover_text("Otherwise centred at the response's mean").changed()
             {
                 p.intercept_location = fixed.then_some(0.0);
             }
@@ -1107,7 +1114,7 @@ fn priors_ui(ui: &mut egui::Ui, p: &mut Priors) {
         });
         ui.end_row();
     });
-    ui.checkbox(&mut p.autoscale, "Scale the priors to the data")
+    ui.add(crate::dialog_kit::CheckBox::new(&mut p.autoscale, "Scale the priors to the data"))
         .on_hover_text("Multiply the scales by the response's SD (normal) and divide by each predictor's SD");
 }
 
@@ -1138,7 +1145,7 @@ pub fn report_settings(ui: &mut egui::Ui, request: &mut BayesRequest, labels: &[
             if r.group.is_some() {
                 match r.parameter {
                     EstimatedParameter::Mean => {
-                        ui.checkbox(&mut r.equal_variances, "Assume equal variances");
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut r.equal_variances, "Assume equal variances"));
                     }
                     EstimatedParameter::Proportion => contrast_ui(ui, &mut r.contrast),
                     EstimatedParameter::Rate => {}
@@ -1210,6 +1217,14 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    /// Event values are listed in the engine's natural order, so 2 comes
+    /// before 10 and "second in sorted order" is 10, as the engine reads it.
+    #[test]
+    fn event_values_are_in_natural_order() {
+        let t = DataTable::new("t", vec![Column::text("e", vec!["10".into(), "2".into(), "10".into()])]).unwrap();
+        assert_eq!(distinct(&t, 0), vec!["2".to_owned(), "10".to_owned()]);
     }
 
     #[test]

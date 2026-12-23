@@ -108,6 +108,9 @@ struct FindBar {
     options: FindOptions,
     /// Index of the match selected last.
     current: Option<usize>,
+    /// Where that match was: an edit or a changed option that moves the
+    /// matches makes `current` stale.
+    selected: Option<Range<usize>>,
     /// Result of the last Replace all.
     message: Option<String>,
 }
@@ -218,6 +221,22 @@ impl ScriptWindow {
         Ok(())
     }
 
+    /// The text to keep for recovery: the script with its file, when it has
+    /// changes not saved there.
+    pub fn recovery_draft(&self) -> Option<app_model::recovery::ScriptDraft> {
+        self.is_modified().then(|| app_model::recovery::ScriptDraft { text: self.text.clone(), path: self.path.clone() })
+    }
+
+    /// Show the text kept by a run that ended abnormally, with its changes
+    /// unsaved: linked to its file when that can still be read, otherwise a
+    /// new script.
+    pub fn restore_draft(&mut self, draft: app_model::recovery::ScriptDraft) {
+        match draft.path.filter(|p| p.is_file()) {
+            Some(path) if self.open_file(path.clone()).is_ok() => self.text = draft.text,
+            _ => self.open_text(draft.text),
+        }
+    }
+
     /// Show `text` as a new, unsaved script (a recording).
     pub fn open_text(&mut self, text: String) {
         self.text = text;
@@ -302,7 +321,7 @@ impl ScriptWindow {
                 }
             }
         };
-        match std::fs::write(&path, &self.text) {
+        match app_model::safe_write::write_file(&path, &self.text) {
             Ok(()) => {
                 self.saved_text = self.text.clone();
                 self.path = Some(path);
@@ -473,7 +492,7 @@ impl ScriptWindow {
             self.open_find();
         }
         let title = self.title();
-        egui::Window::new(title)
+        crate::dialog_window::DialogWindow::new(title)
             .id(egui::Id::new("script_window"))
             .open(&mut open)
             .default_size([640.0, 560.0])
@@ -616,27 +635,36 @@ impl ScriptWindow {
             }
         });
         let mut goto = None;
-        egui::ScrollArea::vertical().id_salt("script_output").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-            let mono = egui::TextStyle::Monospace.resolve(ui.style());
-            for line in &self.output {
-                let text = RichText::new(&line.text).font(mono.clone());
-                let text = match line.kind {
-                    LineKind::Print => text,
-                    LineKind::Note => text.color(pal.note).italics(),
-                    LineKind::Error => text.color(pal.error),
-                };
-                match line.line {
-                    Some(l) => {
-                        if ui.link(text).on_hover_text(format!("Go to line {l}")).clicked() {
-                            goto = Some(l);
+        // One line of text per output line, unwrapped, and only the lines in
+        // view are laid out (the output keeps thousands).
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        let row_height = ui.fonts(|f| f.row_height(&mono));
+        egui::ScrollArea::both().id_salt("script_output").stick_to_bottom(true).auto_shrink(false).show_rows(
+            ui,
+            row_height,
+            self.output.len(),
+            |ui, range| {
+                for line in self.output.range(range) {
+                    let text = RichText::new(&line.text).font(mono.clone());
+                    let text = match line.kind {
+                        LineKind::Print => text,
+                        LineKind::Note => text.color(pal.note).italics(),
+                        LineKind::Error => text.color(pal.error),
+                    };
+                    match line.line {
+                        Some(l) => {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            if ui.link(text).on_hover_text(format!("Go to line {l}")).clicked() {
+                                goto = Some(l);
+                            }
+                        }
+                        None => {
+                            ui.add(egui::Label::new(text).extend());
                         }
                     }
-                    None => {
-                        ui.label(text);
-                    }
                 }
-            }
-        });
+            },
+        );
         if goto.is_some() {
             self.goto = goto;
         }
@@ -658,8 +686,12 @@ impl ScriptWindow {
                 proceed = true;
             }
             if ui.button("Don't Save").clicked() {
-                // Forget the changes, so quitting can go ahead.
-                self.saved_text = self.text.clone();
+                // Forget the changes, so quitting can go ahead. Opening
+                // another script replaces them only once a file is picked:
+                // cancelling the picker keeps them, still unsaved.
+                if pending != Pending::Open {
+                    self.saved_text = self.text.clone();
+                }
                 proceed = true;
             }
             if ui.button("Cancel").clicked() {
@@ -731,6 +763,7 @@ impl ScriptWindow {
         self.editor.select(chars);
         if let Some(f) = &mut self.find {
             f.current = Some(i);
+            f.selected = Some(m.clone());
         }
     }
 
@@ -744,6 +777,9 @@ impl ScriptWindow {
         let mut replace_every = false;
         let focus = self.find_focus.take();
         let Some(bar) = &mut self.find else { return };
+        if bar.current.is_some_and(|i| matches.get(i) != bar.selected.as_ref()) {
+            bar.current = None;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Find");
             let find_box = ui.add(
@@ -766,8 +802,8 @@ impl ScriptWindow {
             ui.add(
                 egui::TextEdit::singleline(&mut bar.replacement).id_salt("script_replace_text").desired_width(150.0),
             );
-            ui.checkbox(&mut bar.options.match_case, "Match case");
-            ui.checkbox(&mut bar.options.whole_names, "Whole names")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut bar.options.match_case, "Match case"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut bar.options.whole_names, "Whole names"))
                 .on_hover_text("Only where the text is a whole name, not part of a longer one");
         });
         ui.horizontal_wrapped(|ui| {
@@ -910,6 +946,23 @@ mod tests {
         assert_eq!(w.find_matches()[0], 5..11);
         let (text, n) = script_edit::replace_all(&w.text, "Weight", "Mass", w.find.as_ref().unwrap().options);
         assert_eq!((text.as_str(), n), ("x = \"Mass\"; y = weight;", 1));
+    }
+
+    /// Changing an option that changes the matches drops the selected one,
+    /// so the count never reads "3 of 2".
+    #[test]
+    fn the_selected_match_goes_when_the_matches_change() {
+        let mut w = ScriptWindow { text: "a A a".into(), ..ScriptWindow::default() };
+        w.open_find();
+        w.find.as_mut().unwrap().needle = "a".into();
+        let matches = w.find_matches();
+        w.select_match(&matches, 2);
+        let mut harness = egui_kittest::Harness::new_ui_state(|ui, w: &mut ScriptWindow| w.find_bar(ui), w);
+        harness.run();
+        assert_eq!(harness.state().find.as_ref().unwrap().current, Some(2));
+        harness.state_mut().find.as_mut().unwrap().options.match_case = true;
+        harness.run();
+        assert_eq!(harness.state().find.as_ref().unwrap().current, None);
     }
 
     #[test]

@@ -272,22 +272,28 @@ fn backward(l: &[f64], n: usize, b: &[f64]) -> Vec<f64> {
 
 /// `K⁻¹` (row-major) from its Cholesky factor.
 fn inverse(l: &[f64], n: usize) -> Vec<f64> {
-    // L⁻¹ column by column, then K⁻¹ = L⁻ᵀ L⁻¹.
-    let mut linv = vec![0.0; n * n];
+    // Column j of L⁻¹ (stored as row j, so that the products below read
+    // memory in order) solves L z = eⱼ; its entries above j are zero, so the
+    // substitution starts at j.
+    let mut cols = vec![0.0; n * n];
     for j in 0..n {
-        let mut e = vec![0.0; n];
-        e[j] = 1.0;
-        let z = forward(l, n, &e);
-        for i in 0..n {
-            linv[i * n + j] = z[i];
+        let z = &mut cols[j * n..(j + 1) * n];
+        for i in j..n {
+            let mut s = if i == j { 1.0 } else { 0.0 };
+            for k in j..i {
+                s -= l[i * n + k] * z[k];
+            }
+            z[i] = s / l[i * n + i];
         }
     }
+    // K⁻¹ = L⁻ᵀ L⁻¹: entry (i, j) is the dot product of columns i and j.
     let mut out = vec![0.0; n * n];
     for i in 0..n {
         for j in 0..=i {
+            let (ci, cj) = (&cols[i * n..(i + 1) * n], &cols[j * n..(j + 1) * n]);
             let mut s = 0.0;
             for k in i.max(j)..n {
-                s += linv[k * n + i] * linv[k * n + j];
+                s += ci[k] * cj[k];
             }
             out[i * n + j] = s;
             out[j * n + i] = s;
@@ -393,6 +399,9 @@ fn minimize_box(
     };
     let mut free = free_of(&x, &g);
     for iter in 0..max_iter {
+        if crate::cancelled() {
+            return Some((x, fx, iter, false));
+        }
         let pg: Vec<f64> = (0..p).map(|i| if free[i] { g[i] } else { 0.0 }).collect();
         if pg.iter().all(|v| v.abs() < 1e-6) {
             return Some((x, fx, iter, true));
@@ -530,8 +539,12 @@ pub fn fit_gaussian_process(x: &[Vec<f64>], y: &[f64], options: &GpOptions) -> R
         let (v, g) = log_marginal_likelihood(x, &ys, options.kernel, t, noise)?;
         v.is_finite().then(|| (-v, g.into_iter().map(|a| -a).collect()))
     };
-    let runs: Vec<Option<SearchEnd>> =
-        starts.par_iter().map(|t0| minimize_box(&objective, t0, &lower, &upper, options.max_iter)).collect();
+    let interrupt = stat_core::interrupt::current();
+    let runs: Vec<Option<SearchEnd>> = starts
+        .par_iter()
+        .map(|t0| crate::within(&interrupt, || minimize_box(&objective, t0, &lower, &upper, options.max_iter)))
+        .collect();
+    stat_core::interrupt::check()?;
     let start_log_likelihoods: Vec<f64> = runs.iter().map(|r| r.as_ref().map_or(f64::NEG_INFINITY, |r| -r.1)).collect();
     let best = (0..runs.len())
         .filter(|&i| runs[i].is_some())
@@ -675,6 +688,37 @@ impl GaussianProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The inverse from stored columns equals the strided product it
+    /// replaced, bit for bit.
+    #[test]
+    fn inverse_from_columns_equals_the_strided_form() {
+        let n = 23;
+        let x: Vec<Vec<f64>> = (0..n).map(|i| vec![(i as f64 * 0.37).sin(), (i as f64 * 0.11).cos()]).collect();
+        let h = GpHyperparameters::from_theta(&[0.2, -0.4, 0.3, -3.0], 2, None);
+        let l = cholesky(&covariance(&x, CovarianceKernel::Matern52, &h), n).unwrap();
+        let mut linv = vec![0.0; n * n];
+        for j in 0..n {
+            let mut e = vec![0.0; n];
+            e[j] = 1.0;
+            let z = forward(&l, n, &e);
+            for i in 0..n {
+                linv[i * n + j] = z[i];
+            }
+        }
+        let mut strided = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..=i {
+                let mut s = 0.0;
+                for k in i.max(j)..n {
+                    s += linv[k * n + i] * linv[k * n + j];
+                }
+                strided[i * n + j] = s;
+                strided[j * n + i] = s;
+            }
+        }
+        assert_eq!(inverse(&l, n), strided);
+    }
 
     fn data() -> (Vec<Vec<f64>>, Vec<f64>) {
         let mut rng = Rng::new(3);

@@ -1,7 +1,7 @@
 # Sample data
 
 File ▸ Open sample data lists datasets chosen to demonstrate each kind of
-analysis, in one submenu per topic: Describe and compare, Models, Curve fitting,
+analysis, in one submenu per topic: Describe and compare, Models, Counts, rates and robust fits, Curve fitting,
 Bayesian analysis, Multivariate, Designed experiments, Quality and control charts, Measurement
 systems, Reliability and survival, Series and signals, and Graphs. The start page's
 **Sample data** button lists the same groups. Each entry names the dataset and what it shows; hover over it for a
@@ -27,6 +27,13 @@ the app with a known structure.
 | Gauge study (simulated) | gauge R&R, intraclass correlation |
 | Flower measurements (simulated) | PCA, clustering, PLS-DA, correlations, scatterplot matrix, outlier distances, MANOVA |
 | Customer churn (simulated) | logistic and Poisson GLM, lasso, profilers, proportions |
+| Doctor visits (simulated) | negative binomial regression, overdispersion test, count frequencies |
+| Fishing trips (simulated) | zero-inflated negative binomial counts; hurdle models |
+| School pass rates (simulated) | beta regression of proportions |
+| Storm damage (simulated) | Tweedie regression with the variance power estimated |
+| Surgical complications (simulated) | Firth logistic regression with 7 events in 60 |
+| Food spending (simulated) | quantile regression at five quantiles |
+| Sensor calibration (simulated) | robust (bisquare) regression with three gross errors |
 | Leukemia remission (1963) | Kaplan–Meier, log-rank |
 | Bearing life test (simulated) | Weibull and lognormal life fits |
 | Seal inspections (invented) | interval-censored life distributions, two suppliers |
@@ -43,6 +50,7 @@ the app with a known structure.
 | Daily inspection (simulated) | p, u and c attribute charts |
 | Hald cement (1932) | stepwise selection, best subsets, profilers, collinearity |
 | Loan applications (simulated) | decision trees, validation, random forest, boosted trees, model comparison |
+| Home heating energy (simulated) | partial dependence and ICE curves, Shapley values (boosted trees, neural network) |
 | Fuel spectra (simulated) | partial least squares |
 | Pump sensors (simulated) | support vector machines, model comparison |
 | Fuel consumption (simulated) | multivariate adaptive regression splines, model comparison |
@@ -83,7 +91,7 @@ the app with a known structure.
 | Competition binding (simulated) | curve template: one-site competition, IC50 and Ki (Cheng–Prusoff) |
 | Enzyme inhibition (simulated) | curve template: mixed inhibition as a global fit, inhibition mechanisms compared |
 | Antagonist shift (simulated) | curve template: Gaddum–Schild global fit, pA2 and the Schild plot |
-| Bacterial growth (simulated) | curve template: modified Gompertz growth of three strains, lag and doubling time |
+| Bacterial growth (simulated) | curve template: modified Gompertz growth of two strains, lag and doubling time |
 | Clonogenic survival (simulated) | curve template: linear-quadratic cell survival, alpha/beta, SF2 and D10 |
 | Potency assay (simulated) | curve template: relative potency of a test lot, parallelism test |
 | Rotenone (Martin 1942) | probit analysis: effective doses with fiducial limits |

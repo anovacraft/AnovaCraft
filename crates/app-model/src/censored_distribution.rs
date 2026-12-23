@@ -256,11 +256,12 @@ const FAMILIES: [FitFamily; 7] = [
 ];
 
 /// Mean of a fitted distribution, `∫₀¹ Q(p) dp`, by the trapezoid rule on
-/// `p = Φ(z)`, `z ∈ [−8.5, 8.5]` (NaN when it does not exist).
+/// `p = Φ(z)`, `z ∈ [−8, 8]` (NaN when it does not exist). Beyond z ≈ 8.3,
+/// Φ(z) rounds to exactly 1 in binary64, where the quantile is undefined.
 fn fitted_mean(d: &FittedDistribution) -> f64 {
     let n01 = Normal::standard();
     let steps = 4000;
-    let (a, b) = (-8.5, 8.5);
+    let (a, b) = (-8.0, 8.0);
     let h = (b - a) / f64::from(steps);
     let mut sum = 0.0;
     for i in 0..=steps {
@@ -304,7 +305,7 @@ impl CensoredDistribution {
             .map(|r| {
                 let o = r.1;
                 if o.lower == f64::NEG_INFINITY && o.upper.is_finite() {
-                    LifeObservation { upper: o.upper - o.upper.abs().max(1.0) * 1e-12, ..o }
+                    LifeObservation { upper: o.upper.next_down(), ..o }
                 } else {
                     o
                 }
@@ -553,6 +554,7 @@ impl CensoredDistribution {
             (CensorKind::Interval, "Interval-censored (midpoints)"),
         ];
         if let Ok(np) = &self.nonparametric {
+            let positions = np.lookup();
             for (kind, label) in kinds {
                 let g = labels.len();
                 let mut any = false;
@@ -562,7 +564,7 @@ impl CensoredDistribution {
                         CensorKind::Left => o.upper,
                         CensorKind::Interval => 0.5 * (o.lower + o.upper),
                     };
-                    if let Some(y) = crate::life_stress::plotting_position(np, x).or_else(|| np.cdf_at(x)) {
+                    if let Some(y) = positions.plotting_position(x) {
                         points.push(RowPoint { row: *row, x, y });
                         membership.push(g);
                         any = true;

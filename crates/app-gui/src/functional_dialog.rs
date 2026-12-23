@@ -186,7 +186,7 @@ impl FunctionalDialog {
                 .on_hover_text("Sines and cosines: for curves that repeat with a period, such as a year");
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.auto_functions, "Automatic number of basis functions").on_hover_text(
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_functions, "Automatic number of basis functions")).on_hover_text(
                 "With smoothing: about one per distinct time (at most 40 B-splines or 25 Fourier functions); \
                  without: at most the fewest readings of any curve",
             );
@@ -220,7 +220,7 @@ impl FunctionalDialog {
                         ui.selectable_value(&mut l.maximum, true, "Maximum");
                         ui.selectable_value(&mut l.maximum, false, "Minimum");
                     });
-                ui.checkbox(&mut l.whole_range, "anywhere");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut l.whole_range, "anywhere"));
                 if !l.whole_range {
                     ui.label("between");
                     ui.add(egui::DragValue::new(&mut l.from).speed(0.1));
@@ -243,20 +243,20 @@ impl FunctionalDialog {
             let (a, b) = range.unwrap_or((0.0, 1.0));
             self.landmarks.push(LandmarkRow { maximum: true, whole_range: true, from: a, to: b });
         }
-        ui.checkbox(&mut self.continuous, "Continuous registration to the mean curve").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.continuous, "Continuous registration to the mean curve")).on_hover_text(
             "After any landmarks, warp each curve smoothly so its shape best matches the mean curve (minimum \
              eigenvalue criterion of Ramsay & Li)",
         );
 
         heading(ui, "Principal components and score model");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.auto_components, "Automatic number of components")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_components, "Automatic number of components"))
                 .on_hover_text("Enough to explain 90% of the variation, at most six");
             ui.add_enabled(!self.auto_components, egui::DragValue::new(&mut self.components).range(1..=50));
         });
         ui.add_enabled(
             self.factors.iter().filter(|f| **f).count() >= 2,
-            egui::Checkbox::new(&mut self.interactions, "Two-factor interactions in the score model"),
+            crate::dialog_kit::CheckBox::new(&mut self.interactions, "Two-factor interactions in the score model"),
         );
         kit::more_options(ui, |ui| {
             if self.basis == BasisKind::BSpline {
@@ -266,7 +266,7 @@ impl FunctionalDialog {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.auto_period, "Period is the length of the time range");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.auto_period, "Period is the length of the time range"));
                     ui.add_enabled(!self.auto_period, egui::DragValue::new(&mut self.period).speed(0.1));
                 });
             }

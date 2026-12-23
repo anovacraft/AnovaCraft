@@ -54,7 +54,8 @@ The page is a grid twelve columns wide. Each item on it is a **tile**:
 - **A heading** is a line of large text across the dashboard; **a note** is
   a paragraph. Add them from **+ Add tile**. Double-click the text (or
   choose **Edit** in the tile's strip) to change it, then **Done**; **As
-  heading** and **As note** switch between the two.
+  heading** and **As note** switch between the two. Text longer than its
+  tile scrolls inside it, with a ▾ where it runs on.
 
 Each tile has a strip along its top. For a report tile it names the table,
 how many of its rows the filters keep, and which filters do not apply to it.
@@ -67,7 +68,8 @@ Reports that are taller than their tile scroll inside it.
 - **Resize** a tile by dragging the grip in its lower right corner. It snaps
   to whole columns and rows.
 - **Remove** a tile with the × at the right end of its strip, or **Remove
-  report** in the tile report's ⋯ Options menu.
+  report** in the tile report's ⋯ Options menu (the report itself shows no
+  second ×).
 
 Every change to a dashboard — adding, moving, resizing and removing tiles,
 filters, column pickers, text, display options and its name — can be undone. Use **Undo** and
@@ -82,7 +84,7 @@ undone from the table, as before.
 
 The strip under the toolbar holds the dashboard's filters. **+ Add filter**
 lists every column of the project's tables. A filter on a categorical column
-keeps the levels you tick (with **all** and **none**); a filter on a
+keeps the levels you tick (with **Select all** and **Clear**); a filter on a
 continuous column keeps a range between two sliders. Click a filter to change
 it or to remove it. A change applies when you let go of the mouse button, so
 dragging a slider is one edit that Undo puts back in one step.
@@ -152,8 +154,8 @@ menus, dialogs and the sidebar act on.
 
 ## A window of its own
 
-**New window** in the dashboard's toolbar (or **Open in new window** in its
-right-click menu) shows the dashboard in a window of its own, titled
+**Open in window**, in the dashboard's toolbar or its
+right-click menu, shows the dashboard in a window of its own, titled
 "Greenhouse overview · Dashboard · AnovaCraft"; the main window goes back to
 the project's tables. Undo, Redo and the other shortcuts work in that window
 on the dashboard. **Back to main window**, the window's close button or ⌘W /
@@ -211,16 +213,21 @@ the dashboard works as in the app, except that nothing can be saved:
   that would add columns, reports or tables say so instead;
 - reloading the page starts again from the published project.
 
-The viewer files come from a WebAssembly build of AnovaCraft, which an
-ordinary build of the app does not make. Until they are built, Publish as web
-app… writes nothing and opens a **Build the web viewer** window instead. It
-shows the Terminal command that builds them (`scripts/build-web-viewer.sh`,
-see [Web build](../maintaining/web-build.md)) with a **Copy** button. In a
-source checkout, **Build it now** runs that build in the background (a few
-minutes the first time, which also installs the wasm32 target and
-wasm-bindgen) and then asks for the folder to publish to.
+The viewer files come from a WebAssembly build of AnovaCraft. The Mac and
+Windows downloads and the Mac App Store version carry them (in the app's
+`web-viewer` folder), so Publish as web app… works there without any setup.
+The iPad version does not publish web apps.
 
-![The Build the web viewer window: the explanation, the command with Copy, and Build it now](../images/publish-build-viewer.png)
+A copy of the app built from its source code (`cargo run`) does not make
+them. There, Publish as web app… writes nothing and opens a **Build the web
+viewer** window instead. **Build it now** runs the build in the background (a
+few minutes the first time, which also installs the wasm32 target and
+wasm-bindgen) and then asks for the folder to publish to; **Build it in
+Terminal instead** shows the command (`scripts/build-web-viewer.sh`) with a **Copy** button. A copy built
+some other way, with neither the viewer nor its source, says plainly that it
+cannot publish web apps.
+
+![The Build the web viewer window: the explanation, Build it now, and the Terminal command shown](../images/publish-build-viewer.png)
 
 To look at a
 project the way the viewer shows it without a browser, run the app as
@@ -235,7 +242,7 @@ project the way the viewer shows it without a browser, run the app as
   count the rows the filters leave out as "excluded" (for example a
   distribution's "Excluded" statistic); the note under the report's title
   gives the filtered-out count.
-- **Edit analysis…** and **Open in new window** are not offered in a tile's
+- **Edit analysis…** and **Open in window** are not offered in a tile's
   ⋯ Options menu: edit the table's report and add it again.
 - Closing a table that has tiles on a dashboard takes those tiles off the
   dashboard and clears the dashboard's undo history.

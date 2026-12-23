@@ -1,0 +1,24 @@
+[package]
+name = "app-intents"
+description = "Static library the iPad and Mac App Store app targets link: the whole application (with the `app` feature) and the app-agent C interface its Shortcuts actions (App Intents) call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# The application itself (`anovacraft_main`), as the Apple app targets link
+# it (scripts/build-intents-lib.sh). Off by default, so workspace builds and
+# CI do not make a static library of the whole application.
+app = ["dep:app-gui"]
+
+[dependencies]
+app-agent = { workspace = true, features = ["ffi"] }
+app-gui = { path = "../app-gui", optional = true }
+
+[lints]
+workspace = true

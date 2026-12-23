@@ -102,11 +102,12 @@ pub struct CrossoverAnalysis {
     pub equivalence: EquivalenceTest,
 }
 
+#[cfg(test)]
 impl CrossoverAnalysis {
     /// The estimate and `1 − 2α` interval on the scale of the data: the
-    /// difference, or the ratio of geometric means.
-    #[must_use]
-    pub fn reported_interval(&self) -> (f64, f64, f64) {
+    /// difference, or the ratio of geometric means (the tests' check; the
+    /// report converts its own table).
+    fn reported_interval(&self) -> (f64, f64, f64) {
         let e = &self.equivalence;
         let (lo, hi) = e.confidence_interval;
         if self.log_scale { (e.estimate.exp(), lo.exp(), hi.exp()) } else { (e.estimate, lo, hi) }
@@ -169,7 +170,8 @@ pub fn crossover_equivalence(
     };
     let var_d = (ss(&d[0]) + ss(&d[1])) / df;
     let var_u = (ss(&u[0]) + ss(&u[1])) / df;
-    if var_d <= 0.0 {
+    let scale = d.iter().chain(&u).map(|x| crate::common::max_abs(x)).fold(0.0, f64::max);
+    if crate::common::no_variation(var_d, scale) {
         return Err(invalid("the within-subject differences have no variation"));
     }
     let k = (1.0 / n1 as f64 + 1.0 / n2 as f64).sqrt();

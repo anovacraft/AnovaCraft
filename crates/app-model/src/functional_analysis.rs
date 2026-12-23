@@ -354,12 +354,15 @@ impl FunctionalAnalysis {
             })
             .min()
             .unwrap_or(0);
+        // Check the order before sizing the basis, which assumes it is valid.
+        if let FunctionalBasis::BSpline { order, .. } = request.basis
+            && !(1..=6).contains(&order)
+        {
+            return Err(invalid("the B-spline order must be between 1 and 6"));
+        }
         let k = request.basis_size(distinct.len(), fewest);
         let (basis, roughness) = match request.basis {
             FunctionalBasis::BSpline { order, .. } => {
-                if !(1..=6).contains(&order) {
-                    return Err(invalid("the B-spline order must be between 1 and 6"));
-                }
                 let deriv = if order >= 3 { 2 } else { order - 1 };
                 (Basis::BSpline(BSplineBasis::equally_spaced(range, k, order)?), Roughness::Derivative(deriv))
             }
@@ -1441,6 +1444,7 @@ impl FunctionalRequest {
             show_profiler: flag("show_profiler", d.show_profiler),
             show_surface_profiler: flag("show_surface_profiler", d.show_surface_profiler),
             show_observed: flag("show_observed", d.show_observed),
+            ..Default::default()
         };
         Ok((r, profilers))
     }

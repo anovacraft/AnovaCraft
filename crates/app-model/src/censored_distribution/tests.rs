@@ -160,3 +160,62 @@ fn counts_with_detection_limits_get_count_fits() {
     let o = count_observation(&LifeObservation::left(2.0, 1.0));
     assert_eq!((o.lower, o.upper), (0.0, 1.0));
 }
+
+/// Every fit's mean is shown, and equals the family's closed-form mean.
+#[test]
+fn fitted_means_are_shown_and_match_closed_forms() {
+    use stat_core::special::ln_gamma;
+    let a = analysis();
+    let c = a.censored().unwrap();
+    let value = |f: FitFamily, k: usize| c.fit(f).unwrap().distribution.parameters()[k].value;
+    let expected = [
+        (FitFamily::Normal, value(FitFamily::Normal, 0)),
+        (FitFamily::Exponential, value(FitFamily::Exponential, 0)),
+        (FitFamily::Lognormal, (value(FitFamily::Lognormal, 0) + value(FitFamily::Lognormal, 1).powi(2) / 2.0).exp()),
+        (
+            FitFamily::Weibull,
+            value(FitFamily::Weibull, 1) * ln_gamma(1.0 + 1.0 / value(FitFamily::Weibull, 0)).exp(),
+        ),
+        (FitFamily::Gamma, value(FitFamily::Gamma, 0) * value(FitFamily::Gamma, 1)),
+    ];
+    for (family, mean) in expected {
+        let got = fitted_mean(&c.fit(family).unwrap().distribution);
+        close(got, mean, 1e-6);
+    }
+    let sections = a.sections(&DistributionOptions::default());
+    let table = sections
+        .iter()
+        .find(|s| s.kind == SectionKind::CensoredParameters)
+        .and_then(|s| match &s.content {
+            SectionContent::Table(t) => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let means = table.rows.iter().filter(|r| r.iter().any(|c| c == "Mean")).count();
+    assert!(means >= 5, "{means} Mean rows");
+}
+
+/// The nonparametric estimate does not depend on the unit: values near
+/// 1e-12 give the same steps as the same values in units 1e12 times larger
+/// (a fixed shift of 1e-12 moved a "< 1e-12" non-detect below every detected
+/// value; fix-plan D26, 549).
+#[test]
+fn nonparametric_estimate_is_unit_free() {
+    let t = well_arsenic();
+    let r = request(&t);
+    let x = r.column;
+    let steps = |scale: f64| {
+        let mut cols = t.columns().to_vec();
+        let v: Vec<f64> = t.columns()[x].as_numeric().unwrap().iter().map(|v| v * scale).collect();
+        cols[x] = stat_data::Column::numeric(cols[x].name.clone(), v);
+        let scaled = DataTable::new("s", cols).unwrap();
+        let a = DistributionAnalysis::run(&scaled, &RowStateManager::new(t.n_rows()), &r).unwrap();
+        let np = a.censored().unwrap().nonparametric().unwrap().clone();
+        np.intervals.iter().map(|i| i.probability).collect::<Vec<f64>>()
+    };
+    let (unit, tiny) = (steps(1.0), steps(1e-13));
+    assert_eq!(unit.len(), tiny.len());
+    for (a, b) in unit.iter().zip(&tiny) {
+        assert!((a - b).abs() < 1e-9, "{unit:?}\n{tiny:?}");
+    }
+}

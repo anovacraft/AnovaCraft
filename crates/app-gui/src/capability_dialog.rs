@@ -8,7 +8,7 @@ use app_model::{
 use eframe::egui;
 use stat_data::DataTable;
 
-use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
+use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember, switch};
 
 /// One optional limit: whether it is used and its value.
 #[derive(Clone, Copy)]
@@ -139,7 +139,7 @@ impl CapabilityDialog {
                 ("Target", &mut self.target),
                 ("Upper limit (USL)", &mut self.upper),
             ] {
-                ui.checkbox(&mut limit.used, label);
+                ui.add(crate::dialog_kit::CheckBox::new(&mut limit.used, label));
                 ui.add_enabled(limit.used, egui::DragValue::new(&mut limit.value).speed(0.01));
                 ui.end_row();
             }
@@ -179,7 +179,7 @@ impl CapabilityDialog {
                     for m in [CapabilityModel::BestFit, CapabilityModel::Johnson, CapabilityModel::Nonparametric]
                         .into_iter()
                         .chain(
-                            FitFamily::ALL
+                            FitFamily::CAPABILITY
                                 .into_iter()
                                 .filter(|f| *f != FitFamily::Normal)
                                 .map(CapabilityModel::Distribution),
@@ -212,19 +212,19 @@ impl CapabilityDialog {
         };
         kit::note(ui, hint);
         ui.add_space(6.0);
-        ui.checkbox(&mut self.summary, "Summary page layout").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.summary, "Summary page layout")).on_hover_text(
             "Adds control charts, the last subgroups against the limits, a histogram and a probability plot",
         );
         let percentile = self.model != CapabilityModel::Normal;
         kit::more_options(ui, |ui| {
             ui.add_enabled(
                 !self.summary,
-                egui::Checkbox::new(&mut self.probability_plot, "Probability plot with the limits"),
+                crate::dialog_kit::CheckBox::new(&mut self.probability_plot, "Probability plot with the limits"),
             )
             .on_disabled_hover_text("The summary page always has one");
             ui.add_enabled_ui(self.by.is_some(), |ui| group_order_choice(ui, &mut self.group_order));
             ui.add_enabled_ui(percentile, |ui| {
-                ui.checkbox(&mut self.bootstrap, "Bootstrap intervals for the percentile indices");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.bootstrap, "Bootstrap intervals for the percentile indices"));
                 ui.add_enabled_ui(self.bootstrap, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Resamples:");
@@ -310,7 +310,7 @@ fn group_order_choice(ui: &mut egui::Ui, order: &mut GroupOrder) {
 /// probability plot.
 pub fn report_options(ui: &mut egui::Ui, request: &mut CapabilityRequest) {
     if !request.summary {
-        ui.checkbox(&mut request.probability_plot, "Probability plot with the limits");
+        switch(ui, &mut request.probability_plot, "Probability plot with the limits");
     }
     if request.by.is_some() {
         group_order_choice(ui, &mut request.group_order);

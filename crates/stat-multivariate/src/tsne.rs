@@ -9,7 +9,7 @@
 //! `β_i` found by bisection so that the perplexity `2^{H(P_i)}` (equivalently
 //! `exp` of the entropy in nats) equals the requested value. The joint
 //! affinities are `pᵢⱼ = (p_{j|i} + p_{i|j}) / (2n)`. The Barnes–Hut
-//! variant uses only the `⌊3·perplexity⌋` nearest neighbours of each object
+//! variant uses only the `⌊3·perplexity⌋ + 1` nearest neighbours of each object
 //! (exact search), giving a sparse `P`.
 //!
 //! # Embedding
@@ -476,7 +476,7 @@ pub fn barnes_hut_gradient(p: &SparseAffinities, y: &[Vec<f64>], theta: f64) -> 
 }
 
 /// Starting layout: principal components (classical scaling for a distance
-/// matrix) scaled to SD 10⁻⁴ on the first axis, or seeded N(0, 10⁻⁴²) noise.
+/// matrix) scaled to SD 10⁻⁴ on the first axis, or seeded normal noise with SD 10⁻⁴.
 pub(crate) fn start_layout(proximity: &Proximity<'_>, dims: usize, random: bool, seed: u64) -> Result<Vec<Vec<f64>>> {
     let n = proximity.n();
     if !random {

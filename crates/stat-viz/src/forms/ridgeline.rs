@@ -182,7 +182,7 @@ pub fn build_ridgeline_frame(
     if dropped > 0 {
         notes.push(format!("{dropped} row(s) without a value or a group are left out."));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     // Bottom to top: the last level first, then a blank slot for the top ridge.
     let mut slots: Vec<String> = levels.iter().rev().cloned().collect();
     slots.push(String::new());
@@ -190,7 +190,12 @@ pub fn build_ridgeline_frame(
         grid_row: 0,
         grid_col: 0,
         title: None,
-        x: AxisSpec { name: x_col.clone(), kind: AxisKind::Continuous, scale, time: None },
+        x: AxisSpec {
+            name: x_col.clone(),
+            kind: AxisKind::Continuous,
+            scale,
+            time: crate::view::column_time(table, x_col),
+        },
         y: AxisSpec {
             name: column,
             kind: AxisKind::Categorical { levels: slots },

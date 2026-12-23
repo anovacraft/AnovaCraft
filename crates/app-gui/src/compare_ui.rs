@@ -529,6 +529,10 @@ impl CompareDialog {
             .map(|l| GroupComparisonRequest { layout: l.clone(), ..self.groups.clone() }.group_labels(table))
             .unwrap_or_default();
         let r = &mut self.groups;
+        // A control group from another grouping column is not a group here.
+        if !labels.is_empty() && r.control.as_ref().is_some_and(|c| !labels.contains(c)) {
+            r.control = None;
+        }
         number(ui, "Hypothesized difference (two groups):", &mut r.null_difference, 0.01);
         alternative_ui(ui, &mut r.alternative);
         kit::more_options(ui, |ui| group_options(ui, r, &labels));
@@ -786,7 +790,7 @@ impl CompareDialog {
             {
                 self.weights = levels.iter().map(|l| (l.clone(), 1.0)).collect();
             }
-            ui.checkbox(&mut self.equal, "Equal proportions");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.equal, "Equal proportions"));
             if !self.equal {
                 kit::note(
                     ui,
@@ -844,6 +848,10 @@ impl CompareDialog {
         });
         ui.separator();
         let treatments = self.group.map(|g| column_levels(table, g)).unwrap_or_default();
+        // A reference from another treatment column does not occur in this one.
+        if self.crossover.reference.as_ref().is_some_and(|t| !treatments.contains(t)) {
+            self.crossover.reference = None;
+        }
         crossover_comparison(ui, &mut self.crossover);
         kit::more_options(ui, |ui| {
             crossover_reference(ui, &mut self.crossover, &treatments);
@@ -929,6 +937,11 @@ impl CompareDialog {
              responses for the false discovery rate, and plots each response's effect against its p-value.",
         );
         let width = kit::em(ui) * 15.0;
+        // Remembered choices keep their length when columns are appended;
+        // match the table before the masks are read for every column.
+        let n = table.n_cols();
+        self.screen_factors.resize(n, false);
+        self.screen_responses.resize(n, false);
         let (factors_mask, subgroup) = (self.screen_factors.clone(), self.screen_subgroup);
         let responses_mask = self.screen_responses.clone();
         ui.horizontal_top(|ui| {
@@ -1086,7 +1099,7 @@ impl CompareDialog {
             kit::chosen_columns(&self.between).into_iter().filter(|&i| free(i) && !within.contains(&i)).collect();
         let factors: Vec<usize> = within.iter().chain(&between).copied().collect();
         ui.separator();
-        ui.checkbox(&mut self.simple, "Simple effects of one factor at each level of another");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.simple, "Simple effects of one factor at each level of another"));
         if self.simple {
             let simple_factor = self.simple_factor;
             egui::Grid::new("frm_simple").num_columns(2).show(ui, |ui| {
@@ -1554,10 +1567,16 @@ pub fn calculator_settings(ui: &mut egui::Ui, r: &mut CalculatorRequest) {
 /// The calculator's editors; returns why the parameters are not valid.
 fn calculator_inputs(ui: &mut egui::Ui, r: &mut CalculatorRequest) -> Option<String> {
     let invalid = distribution_settings(ui, "calc", r);
-    ui.horizontal(|ui| {
-        ui.label("Probability of:");
-        for region in ProbabilityRegion::ALL {
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label("Probability of:");
+    // Two choices a row, so the four never crowd the dialog's edge.
+    egui::Grid::new("calc_regions").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+        for (i, region) in ProbabilityRegion::ALL.into_iter().enumerate() {
             ui.radio_value(&mut r.region, region, region.label());
+            if i % 2 == 1 {
+                ui.end_row();
+            }
         }
     });
     egui::Grid::new("calc_values").num_columns(2).show(ui, |ui| {
@@ -1573,9 +1592,11 @@ fn calculator_inputs(ui: &mut egui::Ui, r: &mut CalculatorRequest) -> Option<Str
             }
         }
         ui.label("Quantile at probability p:");
-        ui.add(egui::DragValue::new(&mut r.probability).speed(0.001).range(0.0001..=0.9999).fixed_decimals(4));
+        ui.add(egui::DragValue::new(&mut r.probability).speed(0.001).range(0.0001..=0.9999).fixed_decimals(4))
+            .on_hover_text("The value q with P(X ≤ q) = p, whatever region is chosen above");
         ui.end_row();
     });
+    ui.label(egui::RichText::new("The quantile is always the lower-tail one: P(X ≤ q) = p.").weak().small());
     invalid
 }
 
@@ -1664,7 +1685,7 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64) {
 fn optional_number(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, default: f64, positive: bool) {
     ui.horizontal(|ui| {
         let mut on = value.is_some();
-        if ui.checkbox(&mut on, label).changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut on, label)).changed() {
             *value = on.then_some(value.unwrap_or(default));
         }
         if let Some(v) = value {
@@ -1677,7 +1698,7 @@ fn optional_number(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, defa
 fn equivalence_settings(ui: &mut egui::Ui, bounds: &mut Option<(f64, f64)>, what: &str) {
     ui.horizontal(|ui| {
         let mut on = bounds.is_some();
-        if ui.checkbox(&mut on, format!("Equivalence test: {what} between")).changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut on, format!("Equivalence test: {what} between"))).changed() {
             *bounds = on.then_some(bounds.unwrap_or((-1.0, 1.0)));
         }
         if let Some((lo, hi)) = bounds {
@@ -1716,9 +1737,9 @@ fn group_options(ui: &mut egui::Ui, r: &mut GroupComparisonRequest, labels: &[St
             }
         });
     });
-    ui.checkbox(&mut r.linear_trend, "Test for a linear trend across the groups in their order (three or more)")
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.linear_trend, "Test for a linear trend across the groups in their order (three or more)"))
         .on_hover_text("A contrast with equally spaced coefficients, and a test of departure from a straight line");
-    ui.checkbox(&mut r.ratio_of_means, "Ratio of the two means with Fieller's interval (two groups)").on_hover_text(
+    ui.add(crate::dialog_kit::CheckBox::new(&mut r.ratio_of_means, "Ratio of the two means with Fieller's interval (two groups)")).on_hover_text(
         "The first group's mean divided by the second's, tested against 1; useful when effects are relative, such \
          as relative potency or percent change",
     );
@@ -1769,7 +1790,7 @@ fn paired_equivalence(ui: &mut egui::Ui, r: &mut PairedRequest) {
         equivalence_settings(ui, &mut r.equivalence, "mean difference");
     }
     if r.equivalence.is_some() {
-        ui.checkbox(&mut r.ratio_equivalence, "Test the ratio of geometric means (log scale; bounds are ratios)")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut r.ratio_equivalence, "Test the ratio of geometric means (log scale; bounds are ratios)"))
             .on_hover_text(
                 "For positive data such as concentrations: equivalence when the ratio lies within, e.g., 0.8 to 1.25",
             );
@@ -1854,10 +1875,12 @@ fn design_index(d: &PowerDesign) -> usize {
     DESIGNS.iter().position(|n| *n == d.label()).unwrap_or(0)
 }
 
-fn drag(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) {
+/// A labelled number in a grid row; `true` when it changed.
+fn drag(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> bool {
     ui.label(label);
-    ui.add(egui::DragValue::new(value).speed(speed).range(range));
+    let changed = ui.add(egui::DragValue::new(value).speed(speed).range(range)).changed();
     ui.end_row();
+    changed
 }
 
 /// Editor for a power question (used by the dialog and the report options).
@@ -1965,13 +1988,13 @@ pub fn power_settings(ui: &mut egui::Ui, r: &mut PowerRequest) {
                 drag(ui, "Confidence:", confidence, 0.5..=0.9999, 0.001);
                 drag(ui, "Content limit P′ (> P):", max_proportion, 0.5..=0.99999, 0.001);
                 ui.label("Interval:");
-                ui.checkbox(two_sided, "two-sided");
+                ui.add(crate::dialog_kit::CheckBox::new(two_sided, "two-sided"));
                 ui.end_row();
             }
             PowerDesign::DistributionFreeTolerance { proportion, removed, two_sided } => {
                 drag(ui, "Proportion covered P:", proportion, 0.5..=0.9999, 0.001);
                 ui.label("Interval:");
-                if ui.checkbox(two_sided, "two-sided").changed() && *two_sided {
+                if ui.add(crate::dialog_kit::CheckBox::new(two_sided, "two-sided")).changed() && *two_sided {
                     *removed = (*removed).max(2);
                 }
                 ui.end_row();
@@ -1993,7 +2016,7 @@ pub fn power_settings(ui: &mut egui::Ui, r: &mut PowerRequest) {
                 ui.add(egui::DragValue::new(center_points).range(0..=100));
                 ui.end_row();
                 ui.label("Model:");
-                ui.checkbox(interactions, "two-factor interactions");
+                ui.add(crate::dialog_kit::CheckBox::new(interactions, "two-factor interactions"));
                 ui.end_row();
                 drag(ui, "Effect to detect (high − low):", effect, 0.0..=big, 0.01);
                 drag(ui, "Standard deviation:", std_dev, 1e-9..=big, 0.01);
@@ -2029,8 +2052,10 @@ pub fn power_settings(ui: &mut egui::Ui, r: &mut PowerRequest) {
             PowerDesign::ToleranceInterval { .. } | PowerDesign::DistributionFreeTolerance { .. }
         ) {
             let mut confidence = 1.0 - r.alpha;
-            drag(ui, "Confidence level:", &mut confidence, 0.5..=0.999, 0.001);
-            r.alpha = 1.0 - confidence;
+            // Written back only when changed: 1 − (1 − α) is not always α.
+            if drag(ui, "Confidence level:", &mut confidence, 0.5..=0.999, 0.001) {
+                r.alpha = 1.0 - confidence;
+            }
         }
     });
     let equivalence =
@@ -2155,5 +2180,24 @@ pub fn report_settings(ui: &mut egui::Ui, saved: &mut SavedReport, labels: &[Str
                 crate::quality_tools_dialog::report_settings(ui, other);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod power_settings_tests {
+    use super::*;
+
+    /// Showing a margin-of-error question's settings leaves α exactly as it
+    /// was (1 − (1 − 0.05) is 0.050000000000000044).
+    #[test]
+    fn showing_margin_settings_keeps_alpha() {
+        let mut r = PowerRequest { design: PowerDesign::MeanMargin { margin: 1.0, std_dev: 2.0 }, ..PowerRequest::default() };
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| power_settings(ui, &mut r));
+            });
+        }
+        assert_eq!(r.alpha, 0.05);
     }
 }

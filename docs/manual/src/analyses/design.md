@@ -6,8 +6,8 @@ the responses.
 
 | Submenu | Designs |
 |---|---|
-| Factorial | 2-level and 3-level full factorials; full factorials with mixed levels; fractional factorials, with their resolution shown |
-| Screening | Plackett–Burman; definitive screening designs (with extra runs and center runs); screening with categorical factors |
+| Factorial | 2-level and 3-level full factorials; full factorials with mixed levels; fractional factorials, with their resolution shown and notes listing the aliases of main effects and two-factor interactions up to three-factor terms |
+| Screening | Plackett–Burman (a note says whether two-factor interactions are fully aliased with main effects, partially aliased or clear); definitive screening designs (with extra runs and center runs); screening with categorical factors |
 | Response surface | central composite (rotatable, spherical, face-centered or a custom α) and Box–Behnken |
 | Optimal | D-optimal and I-optimal designs built by coordinate exchange, optionally within constraints; split-plot designs for hard-to-change factors |
 | Space filling | Latin hypercube (maximin), maximin distance, minimax distance and uniform designs, for computer experiments |
@@ -19,7 +19,7 @@ the responses.
 Every design dialog:
 
 - shows a live preview of the runs as you change the settings;
-- can add center points (a rotatable central composite design starts with
+- can add up to 1,000 center points (a rotatable central composite design starts with
   Box & Hunter's uniform-precision number for its factorial portion);
 - randomizes the run order, with a seed so the order can be reproduced;
 - opens the design as a new table with **Create**.
@@ -27,12 +27,12 @@ Every design dialog:
 ![The Designed experiment dialog for a central composite design, with its live preview](../images/design-dialog.png)
 
 After running the experiment, type the responses into the new table and
-analyse it with Model ▸ Linear model, Response surface, Mixture model or
+analyse it with Model ▸ Linear models ▸ Linear model, Response surface, Mixture model or
 Several responses.
 
 ## Full factorials with mixed levels
 
-Design ▸ Full factorial (mixed levels)… crosses factors that each have
+Design ▸ Factorial ▸ Full factorial (mixed levels)… crosses factors that each have
 their own number of levels, for example a 2 × 3 × 4 design of 24 runs. For
 each factor give its lowest and highest setting and the number of levels;
 the levels are spaced evenly between them. Factors with named categories
@@ -77,7 +77,7 @@ and `compare_definitive_screening(#{ factors, extra_runs, center_runs })`.
 
 ## Screening with categorical factors
 
-Design ▸ Screening with categorical factors… screens two-level continuous
+Design ▸ Screening ▸ Screening with categorical factors… screens two-level continuous
 factors together with categorical ones (suppliers, machines, materials) of
 2 to 12 levels. Set each factor's **Type**; a categorical factor has a
 number of **Levels**, and its low and high settings do not apply.
@@ -181,7 +181,7 @@ that order.
 The new table opens with the design declared (Design ▸ This table ▸
 Declare table as design shows the plots, which factors are fixed within
 them and the analysis to use) and with a project script, *Fit split-plot
-model*. Once the responses are entered, choose Model ▸ **Mixed model**: it
+model*. Once the responses are entered, choose Model ▸ Generalized, nonlinear and mixed ▸ **Mixed model**: it
 is filled in with the design's model and a random intercept for the whole
 plots (and for the subplots within them), fitted by REML. Its F tests use
 Satterthwaite degrees of freedom, so a hard factor is tested against the
@@ -235,7 +235,7 @@ linear model and the Response Explorer.
 ## Extreme-vertices mixture designs
 
 When each component of a mixture has its own lower and upper limit, the
-blends that satisfy them form a smaller region inside the simplex. Design ▸
+blends that satisfy them form a smaller region inside the simplex. Design ▸ Mixture ▸
 Extreme vertices… finds the corners of that region (McLean & Anderson's
 algorithm), after tightening any bound that the others make unreachable.
 Enter each component's name, lower bound and upper bound in the units
@@ -248,7 +248,7 @@ options add:
 - axial check blends half-way between the overall centroid and each vertex.
 
 The preview lists the Scheffé models the blends support. Fit the results
-with Model ▸ Mixture model.
+with Model ▸ Linear models ▸ Mixture model.
 
 ![The Mixture experiment dialog with Extreme vertices chosen: components with lower and upper bounds](../images/extreme-vertices-dialog.png)
 
@@ -342,7 +342,7 @@ For a split-plot experiment, also choose the **Whole plots** column (and
 **Restricted Randomization** — the number and size of the plots and the
 factors held fixed within them — and a note on the analysis, with the
 whole-plot error degrees of freedom when the design's model is recorded
-(as it is for a design made by Design ▸ Split-plot). Model ▸ Mixed model
+(as it is for a design made by Design ▸ Split-plot). Model ▸ Generalized, nonlinear and mixed ▸ Mixed model
 on the table is then filled in with that analysis.
 
 *Try it:* Moulding shrinkage (temperature, hold time and pressure);
@@ -407,7 +407,7 @@ give:
   noise SD is added.
 
 Factor columns are coded −1 and +1 at their smallest and largest values; a
-categorical factor needs two levels. **Add** puts the responses in the
+categorical factor needs two levels. **Add columns** puts the responses in the
 table as new columns (Simulated Y 1, 2, …; one edit, so Undo removes them)
 and adds a table of the true coefficients to the project, one row per
 response with its active terms, to compare with what the analysis finds.
@@ -435,7 +435,10 @@ The report shows:
 
 - **Design Summary:** runs, model terms, error degrees of freedom, and the
   D-, A- and G-efficiencies (100% for an orthogonal two-level design for its
-  model) with the average and largest relative prediction variance;
+  model) with the average and largest relative prediction variance, and
+  where (coded) the largest occurs: a symmetric design often ties at several
+  corners, and every tied point is listed (the first eight, then how many
+  more);
 - **Power by Effect:** for each term, its relative standard error
   √[(XᵀX)⁻¹]ⱼⱼ, variance inflation factor, and the power of the two-sided
   t test at level α for the anticipated coefficient. A design with as many
@@ -507,7 +510,10 @@ factor columns and the response:
 - **Model terms:** every interaction the runs can estimate (the default; in
   a fraction, a term aliased with an earlier one is left out and listed in
   the summary), interactions of up to a number of factors, or a formula
-  such as `A + B + C + A*B`.
+  such as `A + B + C + A*B`. Interactions are added order by order only
+  until the model is saturated; the higher orders the runs cannot estimate
+  are listed once in the summary, as "every interaction of 4 to 15
+  factors", rather than term by term.
 
 **More options** set the significance level α, whether the plots show the
 data means or the fitted model's predictions (factors not shown held at
@@ -573,5 +579,5 @@ The run order can be standard, fully random, or random within each
 replicate (each operator–part combination once per round, in a new order
 each round), with a seed. The sheet opens as a new table with Run,
 Replicate, Operator and Part columns and an empty measurement column.
-Analyse a crossed study with Quality ▸ Gauge R&R… or Intraclass
+Analyse a crossed study with Quality ▸ Measurement systems ▸ Gauge R&R… or Intraclass
 correlation….

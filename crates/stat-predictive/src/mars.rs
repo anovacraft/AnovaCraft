@@ -63,6 +63,7 @@
 //! re-orthogonalization (`X = QR` on the fitting rows), so any subset's
 //! fit is a small `M × k` problem in `R` and `Qᵀy`.
 
+use rayon::prelude::*;
 use stat_core::matrix::Matrix;
 use stat_core::qr::QrDecomposition;
 use stat_core::{Result, StatError};
@@ -609,40 +610,41 @@ pub fn fit_mars(
     let mut slots = 1usize;
     let gcv_null = gcv(tss, n, 1, d);
     let stop = loop {
-        let mut best: Option<(f64, usize, Variable, Option<f64>)> = None;
-        for parent in 0..basis.len() {
-            if basis[parent].degree() >= options.max_degree {
-                continue;
-            }
-            for &v in &variables {
-                if basis[parent].uses(v.feature()) {
-                    continue;
-                }
+        stat_core::interrupt::check()?;
+        // Every (parent, variable) candidate is scored in parallel; the best
+        // is then taken in the same order as a sequential scan (the first of
+        // equal gains wins).
+        let candidates: Vec<(usize, Variable)> = (0..basis.len())
+            .filter(|&parent| basis[parent].degree() < options.max_degree)
+            .flat_map(|parent| variables.iter().map(move |&v| (parent, v)))
+            .filter(|&(parent, v)| {
                 let needed = if matches!(v, Variable::Hinged(_)) { 2 } else { 1 };
-                if slots + needed > max_terms {
-                    continue;
+                !basis[parent].uses(v.feature()) && slots + needed <= max_terms
+            })
+            .collect();
+        let scored: Vec<Option<(f64, Option<f64>)>> = candidates
+            .par_iter()
+            .map(|&(parent, v)| match v {
+                Variable::Hinged(f) => fw.best_knot(parent, f, &min_span_rule, end_span).map(|(t, g)| (g, Some(t))),
+                Variable::Linear(f) => {
+                    let c: Vec<f64> = fw.columns[parent].iter().zip(&x[f]).map(|(b, xi)| b * xi).collect();
+                    Some((fw.single_gain(&c), None))
                 }
-                let (gain, knot) = match v {
-                    Variable::Hinged(f) => match fw.best_knot(parent, f, &min_span_rule, end_span) {
-                        Some((t, g)) => (g, Some(t)),
-                        None => continue,
-                    },
-                    Variable::Linear(f) => {
-                        let c: Vec<f64> = fw.columns[parent].iter().zip(&x[f]).map(|(b, xi)| b * xi).collect();
-                        (fw.single_gain(&c), None)
-                    }
-                    Variable::Level(f, l) => {
-                        let c: Vec<f64> = fw.columns[parent]
-                            .iter()
-                            .zip(&x[f])
-                            .map(|(b, xi)| if *xi as usize == l { *b } else { 0.0 })
-                            .collect();
-                        (fw.single_gain(&c), None)
-                    }
-                };
-                if best.is_none_or(|(g, ..)| gain > g) {
-                    best = Some((gain, parent, v, knot));
+                Variable::Level(f, l) => {
+                    let c: Vec<f64> = fw.columns[parent]
+                        .iter()
+                        .zip(&x[f])
+                        .map(|(b, xi)| if *xi as usize == l { *b } else { 0.0 })
+                        .collect();
+                    Some((fw.single_gain(&c), None))
                 }
+            })
+            .collect();
+        let mut best: Option<(f64, usize, Variable, Option<f64>)> = None;
+        for (&(parent, v), score) in candidates.iter().zip(scored) {
+            let Some((gain, knot)) = score else { continue };
+            if best.is_none_or(|(g, ..)| gain > g) {
+                best = Some((gain, parent, v, knot));
             }
         }
         let Some((gain, parent, v, knot)) = best else {
@@ -757,6 +759,7 @@ impl MarsFit {
         let mut current: Vec<usize> = (0..self.basis.len()).collect();
         let mut subsets = Vec::new();
         loop {
+            stat_core::interrupt::check()?;
             let (b, diag, rss) = self.subset_fit(&current, rss_out)?;
             subsets.push(Subset { terms: current.clone(), rss, gcv: gcv(rss, self.n, current.len(), self.penalty) });
             if current.len() == 1 {

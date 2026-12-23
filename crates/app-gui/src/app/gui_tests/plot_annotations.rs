@@ -238,16 +238,57 @@ fn layers_move_in_the_drawing_order() {
         },
     );
     assert_eq!(spec(&gui).layer_kinds(), [ElementKind::BoxPlot, ElementKind::Points]);
-    gui.click("Drawing order");
+    gui.press("Layer and key options");
+    gui.open_submenu("Drawing order");
     gui.click("Bring Box plot forward");
     assert_eq!(spec(&gui).layer_kinds(), [ElementKind::Points, ElementKind::BoxPlot]);
     gui.shot("drawing-order");
-    let points = gui.harness.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Points"));
+    let points = gui.harness.get_by_label("Points layer");
     let at = rect(&points).center();
     click_at(&mut gui, at, egui::PointerButton::Secondary, 1);
     gui.click("Bring forward");
     assert_eq!(spec(&gui).layer_kinds(), [ElementKind::BoxPlot, ElementKind::Points]);
     assert_eq!(spec(&gui).layer_order, [ElementKind::BoxPlot, ElementKind::Points]);
+}
+
+/// A quick-add layer button of a layer that is on keeps its plain look
+/// with a ✓ after its name (no tinted fill or dot, which made it read as a
+/// second chip beside the layer's own); clicking it turns the layer off.
+#[test]
+fn quick_add_buttons_tick_layers_that_are_on() {
+    let mut gui = canvas(
+        "Reading trial",
+        GraphSpec {
+            encoding: stat_viz::EncodingPlan {
+                x: vec!["Programme".into()],
+                y: vec!["Score".into()],
+                ..Default::default()
+            },
+            points: Some(stat_viz::PointsElement::default()),
+            ..GraphSpec::default()
+        },
+    );
+    apply_color_scheme(&gui.harness.ctx.clone(), ColorScheme::Light);
+    gui.run();
+    let text = gui.painted_text();
+    assert!(text.iter().any(|t| t == "Points ✓"), "the Points button is ticked: {text:?}");
+    let button = gui
+        .harness
+        .get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Points"));
+    assert_eq!(button.toggled(), Some(egui::accesskit::Toggled::True), "the button reads as on");
+    let area = rect(&button);
+    let tint = crate::theme::Chrome::light().accent_tint;
+    let mut tinted = false;
+    for clipped in &gui.harness.output().shapes {
+        if let egui::Shape::Rect(r) = &clipped.shape {
+            tinted |= r.fill == tint && r.rect.contains(area.center());
+        }
+    }
+    assert!(!tinted, "no tinted fill behind the button");
+    button.click();
+    gui.run();
+    assert!(spec(&gui).points.is_none(), "a click turns the layer off");
+    assert!(!gui.painted_text().iter().any(|t| t == "Points ✓"));
 }
 
 /// The key editor renames, hides and reorders entries, which the key then
@@ -268,6 +309,7 @@ fn key_editor_renames_hides_and_reorders() {
         },
     );
     assert!(gui.painted_text().iter().any(|t| t == "Tutored No"));
+    gui.press("Layer and key options");
     gui.click("Edit key…");
     assert!(gui.shows("Edit key"));
     gui.harness.get_by_label("Text of Tutored Yes").type_text(" (weekly)");
@@ -284,6 +326,7 @@ fn key_editor_renames_hides_and_reorders() {
     assert!(texts.iter().any(|t| t == "Tutored Yes (weekly)"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "Tutored No"), "the hidden entry is gone");
 
+    gui.press("Layer and key options");
     gui.click("Edit key…");
     gui.click("Reset key");
     gui.click("Done");

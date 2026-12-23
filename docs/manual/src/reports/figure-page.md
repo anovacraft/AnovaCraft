@@ -53,7 +53,7 @@ The preview on the right shows the page as it will be saved, with its size.
 | Setting | What it does |
 |---|---|
 | **Format** | PNG, SVG, PDF or EPS. |
-| **Resolution** | Pixels per inch of a PNG page (72–1200; default 300), recorded in the file; the pixel size is shown beside it. Vector formats have no resolution. |
+| **Resolution** | Pixels per inch of a PNG page (72–1200; default 300), recorded in the file; the pixel size is shown beside it. A PNG page holds at most 150 million pixels, so a very large page is written at the highest resolution that fits, as the note beside it says. Vector formats have no resolution. |
 | **Font** | **Sans serif** (Helvetica in PDF and EPS, Liberation Sans in PNG) or **Serif** (Times, Liberation Serif in PNG) for every panel's text, the letters and the title. |
 | **CMYK colour** | PDF and EPS only: every colour is written as cyan, magenta, yellow and black. The conversion is the simple complement rule without a colour profile (K = 1 − max(R, G, B), C = (1 − R − K)/(1 − K), likewise M and Y), so black is pure K; a print shop may still adjust colours to its press. PNG and SVG hold RGB colour only. |
 | **Transparent background** | Leaves the page clear instead of white, for slides and posters with a coloured background (PNG, SVG, PDF). EPS has no transparency: its page is left unpainted, and translucent marks are blended with white. |

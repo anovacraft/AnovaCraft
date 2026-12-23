@@ -2,7 +2,9 @@
 
 The **Data** menu reorganises tables. Every dialog previews its result before
 you apply it, and the line at its foot names the table it will make and its
-size. The main button says what it does: **Create** for a new table, **Sort**
+size. Previews of wide results show their first 50 columns; **Transpose**
+and **Distance matrix** update their preview once the settings stop
+changing. The main button says what it does: **Create** for a new table, **Sort**
 or **Remove duplicates** when working on the table in place. See
 [Using analysis dialogs](../getting-started/dialogs.md) for the parts every
 dialog shares.
@@ -53,7 +55,7 @@ dialog shares.
   and the columns compared; Euclidean and Manhattan can standardize them
   first. Gower accepts text and ordinal columns and missing values; the
   other distances leave out rows with a missing value. Up to 3000 rows. The
-  table feeds Multivariate ▸ Principal coordinates…, Dimension reduction…
+  table feeds Multivariate ▸ Reduce dimensions ▸ Principal coordinates…, Dimension reduction…
   and hierarchical Clustering… as a distance matrix.
 
 ## Merge
@@ -64,7 +66,7 @@ dialog shares.
   right or full outer. You can require the match to be many-to-one or
   one-to-one, and the join stops if the data break it. A missing key never
   matches anything, and a join in which no row matches (often the wrong key
-  or an empty table) stops with a message instead of making a new table. If both tables have a column of the same name, the right
+  or an empty table) stops with a message instead of making a new table. A join that would make more than 500 million cells stops before it starts. Value labels carry over to joined, combined, stacked, unstacked and transposed columns unless the sources give different labels. If both tables have a column of the same name, the right
   table's copy gets its table's name in parentheses.
 
 ## Summarize by group

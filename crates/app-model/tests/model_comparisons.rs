@@ -139,6 +139,7 @@ fn evaluate(t: &DataTable, formula: &str) -> Vec<f64> {
 }
 
 fn close(a: f64, b: f64, tol: f64) {
+    stat_core::accuracy::record_value(file!(), "value", a, b, tol * (1.0 + b.abs()));
     assert!((a - b).abs() <= tol * (1.0 + b.abs()), "{a} vs {b}");
 }
 

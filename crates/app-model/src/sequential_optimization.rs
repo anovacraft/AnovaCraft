@@ -215,6 +215,9 @@ pub struct SequentialAnalysis {
     values: Vec<f64>,
     models: Vec<GaussianProcess>,
     proposals: Vec<acquisition::Proposal>,
+    /// Each proposal's factor settings in the factors' units, rounded
+    /// where the rounded run still lies in the constraint region.
+    settings: Vec<Vec<CellSetting>>,
     progress: Progress,
     round_name: Option<String>,
     /// Round given to the proposed runs.
@@ -463,6 +466,7 @@ impl SequentialAnalysis {
             seed: request.seed,
         };
         let proposals = acquisition::propose_batch(&models, &objective, &space, &pending_points, &proposal_options)?;
+        let settings = proposals.iter().map(|p| decode(&factors, &p.point, &region)).collect();
         // Progress by round or by run.
         let score = |v: f64| if single { engine_goal(&goals[0]).score(v) } else { v };
         let (progress, round_name, next_round) = progress(table, request.round, &runs, &values, &score)?;
@@ -478,6 +482,7 @@ impl SequentialAnalysis {
             values,
             models,
             proposals,
+            settings,
             progress,
             round_name,
             next_round,
@@ -538,36 +543,9 @@ impl SequentialAnalysis {
         format!("Sequential Optimization: {}", self.response_names.join(", "))
     }
 
-    /// Factor settings of a proposal in the factors' units (continuous
-    /// settings rounded to four significant digits of the range).
-    fn decoded(&self, p: &Candidate) -> Vec<CellSetting> {
-        let (mut ci, mut li) = (0, 0);
-        self.factors
-            .iter()
-            .map(|f| match &f.space {
-                FactorSpace::Continuous { low, high } => {
-                    let v = low + p.continuous[ci] * (high - low);
-                    ci += 1;
-                    // Four significant digits of the range; dividing by a power
-                    // of ten (rather than multiplying by its inverse) keeps
-                    // the rounded value the nearest double to its decimal.
-                    let e = ((high - low).log10()).floor() as i32 - 3;
-                    let rounded = if e < 0 {
-                        let f = 10f64.powi(-e);
-                        (v * f).round() / f
-                    } else {
-                        let f = 10f64.powi(e);
-                        (v / f).round() * f
-                    };
-                    CellSetting::Number(rounded.clamp(*low, *high))
-                }
-                FactorSpace::Categorical { levels } => {
-                    let l = levels[p.levels[li]].clone();
-                    li += 1;
-                    CellSetting::Level(l)
-                }
-            })
-            .collect()
+    /// Factor settings of proposal `i` in the factors' units.
+    fn decoded(&self, i: usize) -> Vec<CellSetting> {
+        self.settings[i].clone()
     }
 
     /// Report sections.
@@ -755,7 +733,7 @@ impl SequentialAnalysis {
                     CellValue::Text(s) => s.clone(),
                 }));
             }
-            for s in self.decoded(&p.point) {
+            for s in self.decoded(i) {
                 row.push(match s {
                     CellSetting::Number(x) => format_number(x, DIGITS),
                     CellSetting::Level(l) => l,
@@ -905,9 +883,9 @@ impl SequentialAnalysis {
     pub fn new_runs_edit(&self, table: &DataTable) -> Result<Edit> {
         let n = table.n_rows();
         let mut rows = Vec::new();
-        for (i, p) in self.proposals.iter().enumerate() {
+        for i in 0..self.proposals.len() {
             let mut values = table.empty_row();
-            for (f, s) in self.factors.iter().zip(self.decoded(&p.point)) {
+            for (f, s) in self.factors.iter().zip(self.decoded(i)) {
                 let col = table.column(f.column).ok_or_else(|| invalid("a factor column was removed"))?;
                 let numeric = col.as_numeric().is_some();
                 values[f.column] = match s {
@@ -1135,6 +1113,66 @@ pub fn request_from_json(
     Ok(r)
 }
 
+/// A proposal's factor settings in the factors' units. Continuous settings
+/// are rounded to four significant digits of the range, or to more digits
+/// when the rounded run would leave the constraint region (a constrained
+/// optimum usually lies on its boundary), and kept unrounded if no
+/// rounding stays inside.
+fn decode(factors: &[FactorInfo], p: &Candidate, region: &Region) -> Vec<CellSetting> {
+    let ranges: Vec<(f64, f64)> = factors
+        .iter()
+        .filter_map(|f| match f.space {
+            FactorSpace::Continuous { low, high } => Some((low, high)),
+            FactorSpace::Categorical { .. } => None,
+        })
+        .collect();
+    let exact: Vec<f64> = ranges.iter().zip(&p.continuous).map(|(&(low, high), u)| low + u * (high - low)).collect();
+    let inside = |v: &[f64]| {
+        let coded: Vec<f64> = v.iter().zip(&ranges).map(|(x, (low, high))| 2.0 * (x - low) / (high - low) - 1.0).collect();
+        region.contains(&coded)
+    };
+    let values = (4..=12)
+        .map(|digits| {
+            exact
+                .iter()
+                .zip(&ranges)
+                .map(|(&v, &(low, high))| round_in_range(v, low, high, digits))
+                .collect::<Vec<f64>>()
+        })
+        .find(|v| inside(v))
+        .unwrap_or(exact);
+    let (mut ci, mut li) = (0, 0);
+    factors
+        .iter()
+        .map(|f| match &f.space {
+            FactorSpace::Continuous { .. } => {
+                ci += 1;
+                CellSetting::Number(values[ci - 1])
+            }
+            FactorSpace::Categorical { levels } => {
+                li += 1;
+                CellSetting::Level(levels[p.levels[li - 1]].clone())
+            }
+        })
+        .collect()
+}
+
+/// `v` rounded to `digits` significant digits of the range `high − low`,
+/// within the range. Dividing by a power of ten (rather than multiplying
+/// by its inverse) keeps the rounded value the nearest double to its
+/// decimal.
+fn round_in_range(v: f64, low: f64, high: f64, digits: i32) -> f64 {
+    let e = ((high - low).log10()).floor() as i32 - (digits - 1);
+    let rounded = if e < 0 {
+        let f = 10f64.powi(-e);
+        (v * f).round() / f
+    } else {
+        let f = 10f64.powi(e);
+        (v / f).round() * f
+    };
+    rounded.clamp(low, high)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1198,7 +1236,7 @@ mod tests {
         assert_eq!(a.pending, vec![12]);
         assert_eq!(a.proposals().len(), 4);
         // Solvent B is better everywhere; the first proposal uses it.
-        let first = a.decoded(&a.proposals()[0].point);
+        let first = a.decoded(0);
         assert_eq!(first[2], CellSetting::Level("B".to_owned()));
         // Progress: rounds 1 and 2, best never decreasing.
         assert_eq!(a.progress.steps.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["1", "2"]);
@@ -1236,10 +1274,12 @@ mod tests {
         req.constraints = "Temp + 10*Cat <= 90".to_owned();
         req.batch = 2;
         let a = SequentialAnalysis::run(&t, &rows, &req).unwrap();
-        for p in a.proposals() {
-            let s = a.decoded(&p.point);
+        for (i, p) in a.proposals().iter().enumerate() {
+            let s = a.decoded(i);
             let (CellSetting::Number(tt), CellSetting::Number(cc)) = (&s[0], &s[1]) else { panic!() };
-            assert!(tt + 10.0 * cc <= 90.0 + 0.1, "{tt} {cc}");
+            // The rounded settings shown and written still satisfy the
+            // constraint (fix-plan D31, 346).
+            assert!(tt + 10.0 * cc <= 90.0 + 1e-9, "{tt} {cc}");
             assert_eq!(p.means.len(), 2);
         }
         assert!(a.values.iter().all(|d| (0.0..=1.0).contains(d)));

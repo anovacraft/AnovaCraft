@@ -33,6 +33,9 @@ pub const SCALING_LIMIT: usize = 3000;
 /// Most pairs drawn in a Shepard diagram.
 const SHEPARD_PAIRS: usize = 1500;
 
+/// Most rows for which trustworthiness is computed.
+const TRUST_LIMIT: usize = 5000;
+
 /// Which embedding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EmbeddingMethod {
@@ -411,9 +414,12 @@ impl EmbeddingAnalysis {
                 (u.coordinates, fit)
             }
         };
+        // Trustworthiness sorts every row's distances to all others
+        // (n² log n), so it is left out for large tables.
         let k = 10.min((n - 1) / 2);
-        let trust =
-            (k >= 1 && 2 * k < n).then(|| trustworthiness(&proximity, &coordinates, k).ok().map(|t| (t, k))).flatten();
+        let trust = (k >= 1 && 2 * k < n && n <= TRUST_LIMIT)
+            .then(|| trustworthiness(&proximity, &coordinates, k).ok().map(|t| (t, k)))
+            .flatten();
         let shepard = if request.method.scaling() { shepard_pairs(&proximity, &coordinates) } else { Vec::new() };
         let groups = request.color.map(|c| colour_groups(table, c, &rows)).transpose()?;
         Ok(Self {
@@ -567,6 +573,8 @@ impl EmbeddingAnalysis {
         }
         if let Some((t, k)) = self.trust {
             push(&format!("Trustworthiness ({k} neighbours)"), format_number(t, 4));
+        } else if self.rows.len() > TRUST_LIMIT {
+            push("Trustworthiness", format!("not computed above {TRUST_LIMIT} rows"));
         }
         section(SectionKind::EmbeddingSummary, "Fit", SectionContent::Table(t))
     }
@@ -581,8 +589,8 @@ impl EmbeddingAnalysis {
             t.push([
                 (k + 1).to_string(),
                 format_number(l, 6),
-                format!("{:.2}", 100.0 * share),
-                format!("{:.2}", 100.0 * cum),
+                crate::format::format_fixed(100.0 * share, 2),
+                crate::format::format_fixed(100.0 * cum, 2),
             ]);
         }
         section(SectionKind::EmbeddingEigenvalues, "Eigenvalues", SectionContent::Table(t))
@@ -681,8 +689,14 @@ fn colour_groups(table: &DataTable, c: usize, rows: &[usize]) -> Result<(String,
         if categorical {
             let mut labels: Vec<String> = distinct.iter().map(|x| format_number(*x, 6)).collect();
             let missing = labels.len();
-            let membership =
-                rows.iter().map(|&r| distinct.iter().position(|d| *d == v[r]).unwrap_or(missing)).collect::<Vec<_>>();
+            let membership = rows
+                .iter()
+                .map(|&r| {
+                    distinct
+                        .binary_search_by(|d| d.partial_cmp(&v[r]).unwrap_or(std::cmp::Ordering::Less))
+                        .unwrap_or(missing)
+                })
+                .collect::<Vec<_>>();
             if membership.contains(&missing) {
                 labels.push("Missing".to_owned());
             }
@@ -713,7 +727,7 @@ fn colour_groups(table: &DataTable, c: usize, rows: &[usize]) -> Result<(String,
     let mut labels: Vec<String> = rows.iter().map(|&r| text[r].clone()).collect();
     labels.sort();
     labels.dedup();
-    let membership = rows.iter().map(|&r| labels.iter().position(|l| *l == text[r]).unwrap_or(0)).collect();
+    let membership = rows.iter().map(|&r| labels.binary_search(&text[r]).unwrap_or(0)).collect();
     Ok((name, labels, membership))
 }
 

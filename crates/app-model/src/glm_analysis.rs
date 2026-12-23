@@ -82,13 +82,34 @@ impl GlmAnalysis {
     /// Invalid columns, a response unsuited to the family, or errors from
     /// [`fit_glm`].
     pub fn run(table: &DataTable, states: &RowStateManager, request: &GlmRequest) -> Result<Self> {
-        let binary = request.family == Family::Binomial;
-        let data = if binary {
-            ModelData::gather_binary(table, states, request.response, &request.predictors, request.event.as_deref())?
+        Self::run_on(table, states, request, None)
+    }
+
+    /// The rows the model would use under `states` (complete and included).
+    pub(crate) fn rows_used(table: &DataTable, states: &RowStateManager, request: &GlmRequest) -> Result<Vec<usize>> {
+        Ok(Self::gather(table, states, request)?.rows_used)
+    }
+
+    fn gather(table: &DataTable, states: &RowStateManager, request: &GlmRequest) -> Result<ModelData> {
+        if request.family == Family::Binomial {
+            ModelData::gather_binary(table, states, request.response, &request.predictors, request.event.as_deref())
         } else {
-            ModelData::gather(table, states, request.response, &request.predictors, false)?
-        };
-        let (design, x, y) = data.design_with(&request.effective_effects(), &request.splines)?;
+            ModelData::gather(table, states, request.response, &request.predictors, false)
+        }
+    }
+
+    /// [`run`](Self::run) with the design (centres of continuous terms in
+    /// powers and interactions, spline knots, category levels) built from
+    /// `design_rows` instead of the rows fitted: pooling across imputations
+    /// needs one design, so a coefficient means the same in every imputation.
+    pub(crate) fn run_on(
+        table: &DataTable,
+        states: &RowStateManager,
+        request: &GlmRequest,
+        design_rows: Option<&[usize]>,
+    ) -> Result<Self> {
+        let data = Self::gather(table, states, request)?;
+        let (design, x, y) = data.design_with_rows(&request.effective_effects(), &request.splines, design_rows)?;
         let base = GlmOptions { link: request.link, ..GlmOptions::new(request.family) };
         let options = GlmOptions { names: design.column_names().to_vec(), ..base.clone() };
         let fit = fit_glm(&x, &y, &options)?;
@@ -299,7 +320,7 @@ impl GlmAnalysis {
         let mut t = TextTable::new(heads);
         for (i, c) in f.coefficients.iter().enumerate() {
             let mut row = vec![
-                c.name.clone(),
+                self.design.column_label(&c.name).to_owned(),
                 format_number(c.estimate, DIGITS),
                 format_number(c.std_error, DIGITS),
                 format_number(c.statistic, 4),
@@ -318,19 +339,7 @@ impl GlmAnalysis {
             }
             t.push(row);
         }
-        let mut title = "Parameter Estimates (Wald tests)".to_owned();
-        let refs: Vec<String> = self
-            .design
-            .terms()
-            .iter()
-            .filter_map(|term| match &term.kind {
-                stat_linear::TermKind::Categorical { levels } => Some(format!("{} = {}", term.name, levels[0])),
-                stat_linear::TermKind::Continuous => None,
-            })
-            .collect();
-        if !refs.is_empty() {
-            title = format!("{title}; reference levels: {}", refs.join(", "));
-        }
+        let title = format!("Parameter Estimates (Wald tests){}", crate::linear_analysis::coding_note(&self.design));
         ReportSection { kind: SectionKind::GlmEstimates, title, content: SectionContent::Table(t) }
     }
 
@@ -530,6 +539,12 @@ mod tests {
         let SectionContent::Table(lr) = &s[3].content else { panic!() };
         assert_eq!(lr.cell(1, "Term"), Some("group"));
         assert!(s[2].title.contains("reference levels: group = a"));
+        // With dose × group the design is coded sum-to-zero: the title must
+        // not name a reference level (fix-plan D26, 230).
+        let inter = GlmRequest { effects: vec![vec![(0, 1)], vec![(1, 1)], vec![(0, 1), (1, 1)]], ..req.clone() };
+        let b = GlmAnalysis::run(&t, &RowStateManager::new(16), &inter).unwrap();
+        let title = &b.sections()[2].title;
+        assert!(title.contains("sum-to-zero") && !title.contains("reference levels"), "{title}");
         let fitted = s.iter().find(|x| x.kind == SectionKind::FittedValues).unwrap();
         assert_eq!(fitted.title, "Observed vs Fitted");
         let SectionContent::Plot(p) = &fitted.content else { panic!() };

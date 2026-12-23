@@ -22,7 +22,8 @@ use app_model::html_export::{self, HtmlReport, HtmlSource};
 use app_model::project::{PROJECT_EXTENSION, Project, ProjectScript, column_from_json, parse_color, save_project};
 use app_model::report_export::{self, ExportOptions, ExportScope, PaperSize, ReportFormat};
 use app_model::table_ops::{Source, TableOrigin, sort_edit};
-use app_model::{SavedReport, report_from_json, run_report};
+use crate::run_report;
+use app_model::{SavedReport, report_from_json};
 use rhai::{Array, Dynamic, Engine, FnPtr, INT, Map, NativeCallContext};
 use stat_data::{DataTable, JsonValue, MeasurementLevel, RowColor, RowMarker, RowState, RowStateManager};
 
@@ -305,7 +306,7 @@ impl Table {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if ext == PROJECT_EXTENSION {
             let text = save_project(&self.project());
-            return std::fs::write(path, text)
+            return app_model::safe_write::write_file(path, text)
                 .map_err(|e| script_err(format!("could not write {}: {e}", path.display())));
         }
         let ext = if ext == "tab" { "tsv".to_owned() } else { ext };
@@ -432,6 +433,84 @@ fn sort_key(key: Dynamic) -> Dynamic {
     }
 }
 
+/// Change column `name`'s data type in place, as the grid's Data type menu
+/// does (`kind` `"numeric"`, `"text"`, `"date"`, `"datetime"`, `"time"` or
+/// `"duration"`), with the date display in `options` (`offset_minutes`,
+/// `fraction_digits`) and how numbers become dates (`numbers_are`:
+/// `"seconds"` since 1970-01-01, the default, or `"years"`, giving 1 January
+/// of each year). Returns how many values could not be read and became
+/// missing.
+fn set_type(t: &Table, name: &str, kind: &str, options: &Map) -> ScriptResult<INT> {
+    use stat_data::{ColumnData, ColumnKind, TemporalDisplay, TemporalFormat};
+    let j = t.column_index(name)?;
+    let mut column = t.0.borrow().table.columns()[j].clone();
+    let number = |key: &str| -> ScriptResult<Option<f64>> {
+        match options.get(key) {
+            None => Ok(None),
+            Some(v) if v.is_unit() => Ok(None),
+            Some(v) => v
+                .as_float()
+                .or_else(|_| v.as_int().map(|i| i as f64))
+                .map(Some)
+                .map_err(|_| script_err(format!("`{key}` must be a number"))),
+        }
+    };
+    let kind = match kind {
+        "numeric" | "number" | "numbers" => ColumnKind::Numeric,
+        "text" => ColumnKind::Text,
+        other => {
+            let Some(format) = TemporalFormat::from_key(other) else {
+                return fail(format!(
+                    "data types are \"numeric\", \"text\", \"date\", \"datetime\", \"time\" and \"duration\"; got {other:?}"
+                ));
+            };
+            let mut display = column.temporal().filter(|d| d.format == format).unwrap_or_else(|| TemporalDisplay::new(format));
+            if let Some(m) = number("offset_minutes")? {
+                if !(-14.0 * 60.0..=14.0 * 60.0).contains(&m) {
+                    return fail("`offset_minutes` must lie between -840 and 840");
+                }
+                display.offset_minutes = m.round() as i16;
+            }
+            if let Some(d) = number("fraction_digits")? {
+                display.fraction_digits = d.clamp(0.0, f64::from(stat_data::temporal::MAX_FRACTION_DIGITS)) as u8;
+            }
+            ColumnKind::DateTime(display)
+        }
+    };
+    let numbers_are = options.get("numbers_are").and_then(|v| v.clone().into_string().ok());
+    let mut not_years = 0;
+    match numbers_are.as_deref() {
+        None | Some("seconds") => {}
+        Some("years") => {
+            let ColumnData::Numeric(values) = &column.data else {
+                return fail(format!("`numbers_are: \"years\"` needs a column of numbers; {name:?} is not one"));
+            };
+            if !matches!(kind, ColumnKind::DateTime(d) if matches!(d.format, TemporalFormat::Date | TemporalFormat::DateTime)) {
+                return fail("`numbers_are: \"years\"` converts to \"date\" or \"datetime\"");
+            }
+            if column.formula.is_some() {
+                return fail(format!("{name:?} is a formula column; clear its formula first or write make_date(…) in it"));
+            }
+            let years = values
+                .iter()
+                .map(|&y| {
+                    if y.is_finite() && y.fract() == 0.0 && y.abs() < 1.0e6 {
+                        stat_data::temporal::seconds_from_civil(y as i64, 1, 1, 0, 0, 0.0)
+                    } else {
+                        not_years += usize::from(y.is_finite());
+                        f64::NAN
+                    }
+                })
+                .collect();
+            column.data = ColumnData::Numeric(years);
+        }
+        Some(other) => return fail(format!("`numbers_are` is \"seconds\" or \"years\"; got {other:?}")),
+    }
+    let (column, lost) = column.converted(kind);
+    t.apply(Edit::ReplaceColumn { index: j, column })?;
+    Ok(INT::try_from(lost + not_years).unwrap_or(INT::MAX))
+}
+
 fn parse_level(name: &str) -> ScriptResult<MeasurementLevel> {
     match name {
         "continuous" => Ok(MeasurementLevel::Continuous),
@@ -476,10 +555,19 @@ pub(crate) fn open_tables(path: &Path) -> ScriptResult<Vec<Table>> {
 }
 
 /// Open a data or project file as a table: a workbook's first non-empty
-/// sheet, or the sheet named `sheet`.
+/// sheet, or the sheet named `sheet` (for a SAS transport file, the data
+/// set of that name).
 pub(crate) fn open_table(path: &Path, sheet: Option<&str>) -> ScriptResult<Table> {
     match sheet {
         None => Ok(open_tables(path)?.swap_remove(0)),
+        Some(member)
+            if FileKind::from_path(path)
+                == Some(FileKind::Foreign(app_model::foreign_data::ForeignFormat::SasTransport)) =>
+        {
+            let mut options = Map::new();
+            options.insert("member".into(), Dynamic::from(member.to_owned()));
+            open_table_with(path, &options)
+        }
         Some(sheet) => {
             if FileKind::from_path(path) != Some(FileKind::Spreadsheet) {
                 return fail(format!("{} is not a workbook, so it has no sheets", path.display()));
@@ -663,9 +751,10 @@ pub(crate) fn register(engine: &mut Engine, host: &Rc<Host>) {
             let d = t.0.borrow();
             let request =
                 app_model::design_augment::whole_plots_request_from_json(&json, &d.table).map_err(script_err)?;
-            app_model::design_augment::augment_table(&d.table, &request).map_err(script_err)?
+            app_model::design_augment::augment_table(&d.table, &d.rows, &request).map_err(script_err)?
         };
-        let rows = RowStateManager::new(out.table.n_rows());
+        let mut rows = RowStateManager::new(out.table.n_rows());
+        rows.set_excluded(out.excluded.iter().copied(), true);
         Ok(Table::new(out.table, rows, Vec::new()))
     });
     engine.register_fn("simulate_responses", |t: &mut Table, settings: Map| -> ScriptResult<Table> {
@@ -794,6 +883,9 @@ pub(crate) fn register(engine: &mut Engine, host: &Rc<Host>) {
     });
     engine.register_fn("clear_formula", |t: &mut Table, name: &str| -> ScriptResult<()> {
         let j = t.column_index(name)?;
+        if t.0.borrow().table.columns()[j].formula.is_none() {
+            return fail(format!("column {name:?} has no formula"));
+        }
         t.apply(Edit::SetFormula { index: j, formula: None })
     });
     engine.register_fn("remove_column", |t: &mut Table, name: &str| -> ScriptResult<()> {
@@ -819,6 +911,18 @@ pub(crate) fn register(engine: &mut Engine, host: &Rc<Host>) {
     engine.register_fn("set_level", |t: &mut Table, name: &str, level: &str| -> ScriptResult<()> {
         let j = t.column_index(name)?;
         t.apply(Edit::SetLevel { index: j, level: parse_level(level)? })
+    });
+    engine.register_fn("set_type", |t: &mut Table, name: &str, kind: &str| -> ScriptResult<INT> {
+        set_type(t, name, kind, &Map::new())
+    });
+    engine.register_fn("set_type", |t: &mut Table, name: &str, kind: &str, options: Map| -> ScriptResult<INT> {
+        set_type(t, name, kind, &options)
+    });
+    engine.register_fn("swap_day_month", |t: &mut Table, name: &str| -> ScriptResult<INT> {
+        let j = t.column_index(name)?;
+        let (edit, lost) = Edit::swap_day_month(&t.0.borrow().table, j).map_err(|e| script_err(e.to_string()))?;
+        t.apply(edit)?;
+        Ok(INT::try_from(lost).unwrap_or(INT::MAX))
     });
     engine.register_fn("set_value_labels", |t: &mut Table, name: &str, labels: Map| -> ScriptResult<()> {
         let j = t.column_index(name)?;

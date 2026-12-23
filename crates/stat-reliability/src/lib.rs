@@ -101,7 +101,7 @@ pub use kaplan_meier::{
     BandTransform, KaplanMeier, LogRankTest, LogRankTrend, ProductLimitStep, kaplan_meier, log_rank_test,
 };
 pub use life_data::{
-    CensorKind, LifeData, LifeObservation, NonparametricEstimate, TurnbullInterval, censored_anderson_darling, turnbull,
+    CdfLookup, CensorKind, LifeData, LifeObservation, NonparametricEstimate, TurnbullInterval, censored_anderson_darling, turnbull,
 };
 pub use parametric::{LifeDistribution, ParameterEstimate, ParametricFit, fit_life_distribution};
 pub use proportional_hazards::{

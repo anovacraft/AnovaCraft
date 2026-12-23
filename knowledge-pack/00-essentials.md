@@ -77,6 +77,7 @@ links to the **Reference Manual**.
 - **Quality** (control charts with run rules, measurement systems analysis)
 - **Reliability** (survival curves with censoring, life-distribution fits)
 - **Visualize** (graph canvas: drag columns onto shelves, combine layers, linked small multiples; graphs saved as JSON pipeline files reopen on any dataset with the same column names)
+- Menus are written once against `menu_ui::MenuUi` (drawn by egui, or read into a tree of items): on every system they are drawn in a row under the title bar, the analysis menus folded under Analyze (`MenuUi::grouped`), as on the iPad; macOS draws the window's title in a transparent title bar and Windows draws its own title bar with the window buttons (`app::window_frame`), Linux keeps the system's; the macOS setting that moves them to the system menu bar (`app::menu_bar`, `system_menu`, via `muda`) keeps each analysis menu separate, and the window's content then runs under the transparent title bar. Add menu items with `menu_ui::Item`, give an item whose text changes a fixed `.id(…)`, and keep egui-only widgets (number fields) inside `MenuUi::egui_only`.
 
 ## Glossary
 
@@ -115,7 +116,8 @@ easily be due to chance alone.
 
 **p-value.** How surprising the data would be if there were really no
 effect. Small p-values (by convention, below 0.05) suggest a real effect.
-The app marks them with ★. A p-value is not the size or importance of an
+The app marks them with stars: \* below 0.05, \*\* below 0.01 and
+\*\*\* below 0.001. A p-value is not the size or importance of an
 effect.
 
 **Confidence interval.** A range of plausible values for something
@@ -240,7 +242,7 @@ any data of your own.
    beside the table (the **Results** tab above shows the reports alone). The
    *Summary by Group* table gives each fertilizer's average height. The
    *Tests of Equal Centers* table asks whether those averages differ by
-   more than chance: a small *p-value* (below 0.05, marked ★) says they
+   more than chance: a small *p-value* (below 0.05, marked with \*) says they
    do. Further down, *All Pairs* says which fertilizers differ from which,
    and a plot shows every plant's height by group. See the
    Glossary for the words in the report.
@@ -259,7 +261,8 @@ fill in the dialog, read the report.
 ## Finding your way around
 
 When nothing is open, the window shows the **start page**: buttons to make
-a new table, open a file, import or paste data; your recent projects with
+a new table, open a file, import data (text, a spreadsheet, a Parquet,
+Stata or SAS file, a database or a web page) or paste it; your recent projects with
 their notes; six cards for common tasks ("What do you want to do?"; with
 no table open, a card first asks you to open a file, start an empty table
 or pick a sample, then opens its dialog); and
@@ -268,19 +271,36 @@ links to the sample data and the manuals, with a tip of the day.
 (Picture: The parts of the main window)
 
 - **Menu bar** (top). Every command lives here, grouped by what you want to
-  do. The Menus chapter goes through them one by one.
-- **Sidebar** (left). Your open tables, each with its reports and graphs
+  do: File, Edit, Data, Analyze, Design, Visualize, Scripts and Help, in a
+  row under the window's title bar. **Analyze** holds the analysis menus
+  (Describe, Compare, Model, Multivariate, Quality, Reliability, Series and
+  Signals), each opening when you rest the pointer on it; this guide gives
+  each its own page. The Menus chapter goes through them
+  one by one. Drag the title bar above the menus to move the window. (On a
+  Mac, Settings can put the menus in the menu bar at the top of the screen
+  instead, where each analysis menu is a menu of its own.) In every menu
+  the item under the pointer turns blue, a tick (✓) marks the choice that
+  is on, and › means the item opens another menu.
+- **Sidebar** (left, in light grey). Your open tables, the one you are
+  looking at filled in blue, each with its reports and graphs
   listed under it (click one to go to it), then the columns of the current
   table. To tidy a project, right-click its name ▸ **New folder** and drag
   tables, reports or dashboards onto the folder; click a folder to bring
   its windows to the front. The small icon beside each column says what kind of values it
   holds: a ruler for measurements, a tag for categories, a numbered list for
-  ordered categories. Under the columns, the row counts say how many rows
+  ordered categories. At the bottom of the sidebar, the row counts say how many rows
   there are and how many are selected or left out of analyses. Below them,
-  **Notes** is a free-text box saved with the project, for reminders about
-  where the data came from or what you found.
-- **Workspace** (middle). Three tabs along the top: **Data** shows the
-  table, **Results** shows the reports, and **Side by side** shows both.
+  **Notes** (click it to open) is a free-text box saved with the project, for
+  reminders about where the data came from or what you found; drag the bar
+  at the top of the box up or down to make it taller or shorter. Drag the
+  sidebar's right edge to make it narrower or wider; long names are then
+  shortened with "…", and AnovaCraft remembers the width next time.
+- **Toolbar** (above the middle). The table's name at the left, and a
+  three-part switch in the middle: **Data** shows the table, **Results**
+  shows the reports, and **Side by side** shows both. **Open in window** at the
+  right moves the table or the reports into a window of their own.
+- **Workspace** (middle). The table or the reports. Each report starts with
+  a small blue label saying what kind of analysis it is, over its title.
 - **Table tabs** (very bottom). One tab per open table. Click to switch, × to
   close.
 - **Status bar** (just above the table tabs). What just happened, and a reminder of how
@@ -290,6 +310,9 @@ links to the sample data and the manuals, with a tip of the day.
 
 - **Hover over things.** Most buttons and menu items explain themselves in
   a tooltip.
+- **Move dialogs aside.** Each dialog is a window of its own: drag its
+  title bar to move it next to the app, or onto a second screen, so you can
+  see your data while you fill it in.
 - **Right-click things.** Columns, report sections and plots all have menus
   of their own: rename a column, save a plot as a picture, copy a table.
 - **Put a plot in a document or slide.** Right-click the plot and choose
@@ -297,8 +320,8 @@ links to the sample data and the manuals, with a tip of the day.
   vector PDF). **Save plot as…** lets you set its size on paper (for
   example 89 mm, one journal column), a serif font, bigger text or a clear
   background; the plot remembers those choices.
-- **Fold what you are not reading.** Click any report heading to fold it
-  away; **Collapse all** folds everything.
+- **Fold what you are not reading.** Click any report heading (or the
+  chevron before it) to fold it away; **Collapse all** folds everything.
 - **Undo.** ⌘Z (Ctrl+Z on Windows and Linux) undoes edits to the table.
 - **Resize plots.** Drag the strip under a plot to make it taller, the
   strip on its right edge to make it wider, or the corner for both.
@@ -318,8 +341,11 @@ links to the sample data and the manuals, with a tip of the day.
   colours and markers, reference lines, key) and paste onto that plot,
   every plot in the report, or every plot in the project.
 - **The ⋯ Options button** on each report adds or removes extra tables
-  and plots without running the analysis again. Its **Duplicate on another
-  table…** puts the same report, with its look, on another open table.
+  and plots without running the analysis again: each one is a switch
+  under **Show in report** (on when the knob sits at the right, in blue).
+  **Save to the table** adds the report's columns to your data, and
+  **Duplicate on another table…** puts the same report, with its look, on
+  another open table. **Remove report**, in red, is at the bottom.
 - **Drop a column on an axis.** Drag a column from the variables list onto
   the axis of a report's plot that shows the analysed column, and the
   report re-runs on the new column.
@@ -363,15 +389,17 @@ Menus pages say more about each one.
 
 ### "What drives the result?"
 
-- A measurement explained by one or more other columns: **Model ▸ Linear
+- A measurement explained by one or more other columns: **Model ▸ Linear models ▸ Linear
   model…**.
-- A yes/no outcome, or a count: **Model ▸ Generalized linear model…**.
-- Many possible predictors and you want the useful ones: **Model ▸
+- A yes/no outcome, or a count: **Model ▸ Generalized, nonlinear and mixed ▸ Generalized linear model…**.
+- Many possible predictors and you want the useful ones: **Model ▸ Linear models ▸
   Stepwise selection…** or **Model ▸ Penalized regression…**.
 - Prediction is what matters, not explanation: the decision tree, forest
-  and boosting items under **Model**.
+  and boosting items under **Model**. To see afterwards what such a model
+  learned, turn on partial dependence or Shapley values in its report's
+  **⋯ Options** menu.
 - A curve that bends or levels off (growth, decay, a dose–response curve):
-  **Model ▸ Nonlinear regression…**, or **Model ▸ Curve templates…** for a
+  **Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…**, or **Model ▸ Generalized, nonlinear and mixed ▸ Curve templates…** for a
   laboratory assay such as an immunoassay standard curve or enzyme
   kinetics.
 
@@ -383,38 +411,38 @@ Menus pages say more about each one.
 
 ### "How do many columns relate?"
 
-- Which columns move together: **Multivariate ▸ Correlations…**.
-- Boil many columns down to a few: **Multivariate ▸ Principal
+- Which columns move together: **Multivariate ▸ Relationships ▸ Correlations…**.
+- Boil many columns down to a few: **Multivariate ▸ Reduce dimensions ▸ Principal
   components…**.
 - Find natural groups of rows: the clustering items under **Multivariate**.
 
 ### "What are people saying?"
 
-- The words and themes in a column of comments: **Multivariate ▸ Text
-  exploration…** or **Multivariate ▸ Topic model…**.
-- Whether the comments are positive or negative: **Multivariate ▸
+- The words and themes in a column of comments: **Multivariate ▸ Text ▸ Text
+  exploration…** or **Multivariate ▸ Text ▸ Topic model…**.
+- Whether the comments are positive or negative: **Multivariate ▸ Text ▸
   Sentiment scores…**.
 
 ### "How should I run my experiment?"
 
 Use the **Design** menu. It makes a new table listing the runs to do. You
 do not need any data to start. After the experiment, fill in the results
-and analyse them, usually with **Model ▸ Linear model…** or **Model ▸
+and analyse them, usually with **Model ▸ Linear models ▸ Linear model…** or **Model ▸ Linear models ▸
 Response surface (second-order model)…**.
 
 ### "Is my process stable and capable?"
 
-- Watch a process over time: **Quality ▸ Control chart…**.
-- Does it meet its specification limits: **Quality ▸ Process
+- Watch a process over time: **Quality ▸ Control charts ▸ Control chart…**.
+- Does it meet its specification limits: **Quality ▸ Process capability ▸ Process
   capability…**.
 - Can we trust our measuring device: the gauge study items under
   **Quality**.
 
 ### "How long until it fails?"
 
-- Time until an event, with some units still running: **Reliability ▸
+- Time until an event, with some units still running: **Reliability ▸ Life data ▸
   Survival curves…**.
-- Fit a life distribution (such as Weibull): **Reliability ▸ Life
+- Fit a life distribution (such as Weibull): **Reliability ▸ Life data ▸ Life
   distributions…**.
 
 ### "What happens next month?"
@@ -438,7 +466,10 @@ name) if it does not start in the top-left corner, choose the sheets to
 open, and press **Open**. Pictures (PNG, JPEG, TIFF, BMP) open as a table
 with one row per pixel: its position `x` and `y` and its brightness, or
 red, green and blue. A large picture asks whether to shrink it, cut out a
-part, or keep every pixel. New data opens showing just the table; no
+part, or keep every pixel. Data files from other statistics programs open
+straight away as a table: Parquet (`.parquet`), Stata (`.dta`) and SAS
+transport (`.xpt`) files. Stata's value labels come along, so a column coded
+1, 2, 3 shows its levels as "Control", "Low dose" and so on. New data opens showing just the table; no
 analysis runs until you pick one from a menu. Saved projects and sample
 data open with their reports, as they were saved.
 
@@ -522,12 +553,17 @@ More detail: Dashboards.
 
 **Settings…** changes the colour scheme (light, dark, or follow the system), the text size,
 how long the pointer rests on something before its explanation pops up, how numbers and p-values are shown in reports, whether the
-getting-started tips appear, and whether simple files open without the
-preview.
+getting-started tips appear, whether simple files open without the
+preview, and (on a Mac) whether the menus sit in the window or in the menu
+bar at the top of the screen. Its **AI agents…** button lets an AI assistant
+such as Claude open data, run analyses and read the results in this window
+(off until you turn it on). On the iPad, Settings offers, in place of AI agents, **How to use AI with AnovaCraft…**, which
+explains the Shortcuts and Siri actions.
 
 **Quit AnovaCraft** closes the app, asking first about unsaved work.
 
-More detail: Settings.
+More detail: Settings,
+AI agents and Shortcuts.
 
 ## Edit
 
@@ -698,6 +734,8 @@ Multiple imputation.
 
 ## Describe
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Getting to know your data before testing anything: what is typical, how
 spread out it is, what shape it has.
 
@@ -725,7 +763,7 @@ sample *Seal strength*.
 More detail
 
 **Bivariate…** looks at two columns together: a scatter plot and the
-correlation for two measurements (for a fitted line, use **Model ▸ Linear
+correlation for two measurements (for a fitted line, use **Model ▸ Linear models ▸ Linear
 model…**), a
 side-by-side comparison for a measurement and a category, or a table of
 counts for two categories. *Try it:* sample *Norris calibration*.
@@ -769,6 +807,8 @@ distribution lies above 2?". It draws the curve and shades the area.
 More detail
 
 ## Compare
+
+*In the window's menu bar, find this menu under **Analyze**.*
 
 Testing whether there is a real difference: between a group and a target,
 between groups, or before and after. Each report gives the size of the
@@ -895,12 +935,17 @@ More detail
 
 ## Model
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Explaining or predicting one column (the *response*) from others (the
 *predictors* or *factors*). A model is an equation; the report says how
 well it fits, which predictors matter, and lets you try "what if"
 settings.
 
 (Picture: The Model menu)
+
+Each heading below is a submenu of the Model menu: rest the pointer on its
+name to see its items.
 
 ### Linear models
 
@@ -947,11 +992,46 @@ effect against its strength of evidence; any response's full report opens
 from ⋯ Options. *Try it:* sample *Transcript counts*.
 More detail
 
+**Quantile regression…** fits lines for the median or other quantiles of
+the response instead of its mean, such as the 10th and 90th percentiles of
+food spending at each income, and shows how each slope changes across the
+quantiles. *Try it:* sample *Food spending*.
+More detail
+
+**Robust regression…** fits a straight-line or multiple regression that
+gives outlying responses little or no weight (Huber or bisquare), shows it
+beside ordinary least squares and plots each row's weight, so gross errors
+stand out. *Try it:* sample *Sensor calibration*.
+More detail
+
 ### Generalized, nonlinear and mixed
 
 **Generalized linear model…** handles responses a linear model cannot:
 yes/no outcomes (logistic regression), counts (Poisson regression), and
 positive skewed measurements. *Try it:* sample *Customer churn*.
+More detail
+
+**Count regression (overdispersed, extra zeros)…** models counts that vary
+more than a Poisson model allows (negative binomial) or have more zeros
+than it expects, because some units never have an event (zero-inflated) or
+one process decides zero or not and another how many (hurdle). *Try it:*
+samples *Doctor visits* and *Fishing trips*.
+More detail
+
+**Beta regression…** models rates and proportions between 0 and 1, such
+as a school's pass rate, where a linear model could predict impossible
+values. *Try it:* sample *School pass rates*.
+More detail
+
+**Tweedie regression…** models amounts that are often exactly zero and
+otherwise positive and skewed, such as insurance claims or daily rainfall.
+*Try it:* sample *Storm damage*.
+More detail
+
+**Firth logistic regression…** is logistic regression for yes/no outcomes
+with few events, or where a predictor separates the outcomes perfectly,
+when ordinary estimates are biased or run off to infinity. *Try it:*
+sample *Surgical complications*.
 More detail
 
 **Ordinal or nominal logistic regression…** predicts a category with more
@@ -1074,6 +1154,16 @@ beyond them. It suits small experiments and computer simulations. *Try it:*
 sample *Reaction yield (simulated)*.
 More detail
 
+**Why did the model predict that?** Every predictive model report above
+(penalized regression to Gaussian process) can explain itself from its
+**⋯ Options** menu. *Partial dependence* plots show how the prediction
+changes, on average, as one predictor changes, with a thin line per row
+that shows whether the effect is the same for every row. *Shapley values*
+split each row's prediction among the predictors: how much each one pushed
+that prediction up or down from the average. *Try it:* sample *Home
+heating energy (simulated)*.
+More detail
+
 **Discriminant analysis…** assigns rows to known groups from their
 measurements, such as telling honey's origin from its chemistry. (Also on
 the Multivariate menu.) *Try it:* sample *Honey origins*.
@@ -1099,10 +1189,16 @@ sample *Coating formulation*. More detail
 
 ## Multivariate
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Looking at many columns at once: how they move together, how to sum them
 up in a few numbers, and how rows fall into groups.
 
 (Picture: The Multivariate menu)
+
+Each heading below except *Curves* is a submenu of the Multivariate menu:
+rest the pointer on its name to see its items. **Functional data…**, the
+only item under *Curves*, sits in the menu itself.
 
 ### Relationships
 
@@ -1216,17 +1312,21 @@ Planning an experiment: which combinations of settings to run so that a
 small number of runs tells you as much as possible. Each design item makes
 a new table listing the runs in a random order, with an empty column for
 each result. You need no data to start. Run the experiment, type in the
-results, then analyse them with **Model ▸ Linear model…**, **Response
+results, then analyse them with **Model ▸ Linear models ▸ Linear model…**, **Response
 surface**, **Mixture model** or **Several responses** (a split-plot design
-fills in **Model ▸ Mixed model…** for you). The items under *This table*
+fills in **Model ▸ Generalized, nonlinear and mixed ▸ Mixed model…** for you). The items under *This table*
 work on a table you already have.
+
+Each group of designs (Factorial, Screening, Response surface, Optimal,
+Space filling, Mixture) is a submenu: rest the pointer on its name to see
+its designs.
 
 (Picture: The Design menu)
 
 More detail on everything here: Design in the Reference
 Manual.
 
-### Factorial and screening designs
+### Factorial
 
 **Full factorial (2 levels)…** tries every combination of a low and a high
 setting of each factor. Clear and simple for up to about five factors.
@@ -1240,6 +1340,8 @@ settings, which shows curvature.
 **Full factorial (mixed levels)…** allows a different number of settings
 per factor (for example, 3 machines × 2 temperatures × 4 materials).
 
+### Screening
+
 **Plackett–Burman…** and **Definitive screening…** check many factors in
 very few runs, to find the handful that matter. Definitive screening also
 spots curvature; you can add a few extra runs or center runs, and compare
@@ -1249,14 +1351,14 @@ the choices, for a more reliable answer.
 are categories, such as three suppliers or two machines, mixed with
 numeric ones.
 
-### Response surface designs
+### Response surface
 
 **Central composite…** and **Box–Behnken…** are designs for fitting a
 curved model and finding the best settings, once you know which factors
-matter. Analyse them with **Model ▸ Response surface (second-order
+matter. Analyse them with **Model ▸ Linear models ▸ Response surface (second-order
 model)…**.
 
-### Custom designs
+### Optimal
 
 **D-optimal (coordinate exchange)…** and **I-optimal (coordinate
 exchange)…** build a design for exactly the model, number of runs and
@@ -1267,7 +1369,7 @@ estimating effects, I-optimal for predicting.
 factor, such as an oven temperature, is slow to change, so runs are
 grouped by it.
 
-### Space-filling designs
+### Space filling
 
 For computer simulations and other experiments with no random error, these
 spread the runs evenly through the region: **Latin hypercube
@@ -1279,16 +1381,16 @@ spread the runs evenly through the region: **Latin hypercube
 For recipes whose ingredients add up to 100%: **Simplex lattice…** and
 **Simplex centroid…** cover the whole range of blends, and **Extreme
 vertices…** handles lower and upper limits on each ingredient. Analyse
-them with **Model ▸ Mixture model…**.
+them with **Model ▸ Linear models ▸ Mixture model…**.
 
-### Robust design
+### Robust design and measurement
+
+These two sit in the Design menu itself, below the submenus.
 
 **Robust design (orthogonal arrays)…** plans an experiment to find
 settings that work well despite noise you cannot control, such as
 humidity. **Signal-to-noise analysis…** analyses it. *Try it:* sample
 *Moulding shrinkage*.
-
-### Measurement
 
 **Gauge study worksheet…** makes the run sheet for a measurement-system
 study: which operator measures which part, and when. (Also on the Quality
@@ -1323,10 +1425,17 @@ More detail
 
 ## Quality
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Keeping a process stable, checking it meets its specifications, and making
 sure your measurements can be trusted.
 
 (Picture: The Quality menu)
+
+Each heading below except *Acceptance sampling* is a submenu of the
+Quality menu: rest the pointer on its name to see its items. **Acceptance
+sampling plan…**, the only item under *Acceptance sampling*, sits at the
+end of the menu itself.
 
 ### Control charts
 
@@ -1450,11 +1559,17 @@ More detail
 
 ## Reliability
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 How long things last, and when they fail. Life data are special because
 some units are often still working when the study ends (*censored*): we
 know they lasted at least that long. These methods use those rows too.
 
 (Picture: The Reliability menu)
+
+Each heading below except *Planning* is a submenu of the Reliability menu:
+rest the pointer on its name to see its items. **Test plans…**, the only
+item under *Planning*, sits at the end of the menu itself.
 
 ### Life data
 
@@ -1519,6 +1634,8 @@ More detail
 
 ## Series and Signals
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Data recorded in order: series over time (daily sales, monthly demand),
 signals sampled along an axis (spectra, vibration traces) and images.
 Describe the pattern, forecast what comes next, filter out noise and find
@@ -1526,6 +1643,9 @@ the frequencies hidden in the data. The rows must be in time (or x)
 order.
 
 (Picture: The Series and Signals menu)
+
+Each heading below is a submenu of the Series and Signals menu: rest the
+pointer on its name to see its items.
 
 ### Explore
 
@@ -1649,14 +1769,25 @@ menu is for pictures you design yourself.)
 
 (Picture: The Visualize menu)
 
-**Graph canvas…** opens a blank graph. Drag columns onto the X and Y
-shelves, and onto colour, size or panel shelves to split the picture by
-group. Then add layers such as points, lines, box plots, histograms or a
-fitted curve. Points you select are highlighted everywhere, as in reports.
+**Graph canvas…** opens a blank graph: an empty plot area waiting for
+data. Drag a column from the Variables list and drop it on the plot: on the
+strip at its left for the vertical axis, on the strip below or anywhere
+else for the horizontal axis, and the graph appears. Or press **Choose
+variables…**, pick the columns from lists and press **Draw**. You can also
+drag columns onto the boxes along the top: X axis, Y axis, Color and
+Facets (small panels, one per group); **More encodings** shows the rest,
+such as marker size and shape. Then add layers with the buttons in the
+**Layers** row (points, smoother, fit line, box plot, violin, bars,
+histogram, contours; **More…** has the rest). Each layer that is on gets a
+chip whose ⚙ holds its settings. Points you select are highlighted everywhere, as in reports.
 You can also drop a column straight onto the graph: while you drag, the
 edges and centre light up (bottom for the horizontal axis, left for the
 vertical axis, top and right to split into panels, centre for colour).
-The **Row filter** can step through a column one level at a time, with a
+To take a column off again, drag its chip on the shelf (or its axis title
+on the graph) away from the graph and let go; drag it onto another shelf or
+edge to move it instead. Graphs with several columns up the side stack
+their panels with the plot areas lined up on the left.
+The **Filter** in the row under the layers can step through a column one level at a time, with a
 **▶ Play** button, to watch the graph change level by level.
 The canvas's **Chart** list also offers pie and donut charts, radar,
 polar and ternary charts, wind roses, waterfall charts, ridgeline plots and
@@ -1679,14 +1810,21 @@ On the canvas, the **Chart** list also offers ready-made pictures: a
 put together), an *estimation plot* (how far each group's average is from a
 reference group, with a range of plausible values), and *Sankey*, *chord*
 and *network* diagrams of flows between categories. The *Brackets* layer
-marks which groups differ, with p-values or stars (its **…** menu picks
+marks which groups differ, with p-values or stars (its ⚙ settings pick
 which pairs to show, the star cut-offs and an "ns" label); the *Hulls* layer draws
-an outline around each group of points. *Try them:* samples *Reading
-trial*, *Parcel flows* and *Regional climate*.
+an outline around each group of points. *Scatter with margin histograms*
+adds a histogram of each axis's column beside a scatter plot. Under one
+column, the *ECDF* layer shows the share of rows at or below each value,
+and the *Line* layer's ⚙ settings can shade under the lines or stack the
+groups as a stacked area chart. *Try them:* samples *Reading trial*,
+*Parcel flows*, *Regional climate* and *Energy mix*.
 
 Right-click a graph to **add text, an arrow, a line or a rectangle**; drag
 it to move it, double-click to edit it, or click it and nudge it with the
-arrow keys. **Drawing order** (at the end of the layers) puts one layer in
+arrow keys. The *Summary* layer's ⚙ settings can write numbers beside each
+group's point (mean, standard deviation, standard error, confidence
+interval, median, n and others); summary points are drawn on top of the
+data. **Drawing order** (in the ⋯ at the end of the layers) puts one layer in
 front of another, and **Edit key…** renames, hides or reorders the entries
 of the key.
 
@@ -1758,6 +1896,15 @@ More detail: Scripting and recording.
 
 (Picture: The Help menu)
 
+**Ask the manual…** (F1) answers a question typed in your own words,
+such as *how do I compare two groups?* or *bell curve*. It lists the five
+sections of this guide and the Reference Manual that fit best, with the
+matching sentence, and shows the one you click in full. Everyday words
+work: *average* also finds *mean*, and small spelling slips are fixed. When
+a section describes a menu item, a button opens that item's dialog straight
+away. It works offline and uses no AI: the answers are the manuals' own
+words. More detail
+
 **Quick guide** opens this guide as a PDF in your computer's PDF viewer
 (Preview on a Mac, your default PDF app on Windows or Linux). The guide is
 built into AnovaCraft, so it needs no internet connection and always matches
@@ -1768,15 +1915,23 @@ Reference Manual the same way: a PDF that
 describes every option, report section and method in detail. Its contents
 page and bookmarks link to every chapter.
 
+**Validation study** opens a paper, also as a PDF, that reports how the
+accuracy of AnovaCraft's results was checked: every analysis compared with
+certified or independently computed reference values, how many digits agree,
+and the problems the checks found and fixed. It describes the version you
+have. More detail
+
 **Keyboard shortcuts** lists every shortcut key.
 
 **Show crash reports** opens the folder where AnovaCraft writes a short
 report each time it stops on an internal error. If you report a problem,
 attach the newest file there.
 
-If AnovaCraft ever closes unexpectedly, your work is not lost: every couple
-of minutes it keeps a copy of each project with unsaved changes, and the next
-time it starts it offers **Restore unsaved work**. Click **Restore** to open
+If AnovaCraft ever closes unexpectedly, your work is not lost: a couple of
+seconds after each change (and at once when you switch to another app) it
+keeps a copy of each project with unsaved changes and of unsaved text in the
+Script window, and the next time it starts it offers **Restore unsaved
+work**. Click **Restore** to open
 the copies (save them to keep the changes), **Discard** to delete them, or
 **Decide later** to be asked again next time.
 
@@ -1823,7 +1978,8 @@ easily be due to chance alone.
 
 **p-value.** How surprising the data would be if there were really no
 effect. Small p-values (by convention, below 0.05) suggest a real effect.
-The app marks them with ★. A p-value is not the size or importance of an
+The app marks them with stars: \* below 0.05, \*\* below 0.01 and
+\*\*\* below 0.001. A p-value is not the size or importance of an
 effect.
 
 **Confidence interval.** A range of plausible values for something
@@ -1907,4 +2063,7 @@ Crate directories and package names use hyphens (Cargo convention). No crate may
 - `crates/stat-script`: Rhai scripting engine (tables, row states, table operations, analyses via `app_model::run_report`, report sections as data, file output; operation/size limits and cancellation) used by automation scripts, script notebooks (`NotebookSession`: cells sharing variables and functions) and replaying recorded actions; the `anovacraft-run` headless runner. (Formula columns use the same language through `app_model::formula`, which edits call, so it lives below this crate.) Script API reference: `docs/scripting.md`.
 - `crates/stat-strd`: NIST StRD reference datasets with certified values, the StRD file parser, and the accuracy (log relative error) verification suite.
 - `crates/app-model`: GUI-independent application logic — data edits with undo, formula columns (`formula`: per-row Rhai expressions recomputed after edits; reference `docs/formulas.md`), analysis runs bound to row state, report section content (formatted tables, plot data tagged with row indices), brushing gestures → `RowStateManager` updates. Fully unit tested; `app-gui` stays a thin rendering layer over it.
+- `crates/app-agent`: Tools for AI agents (list/open/describe/read tables, run any analysis through `app_model::run_report`, read reports, edit data, row states, designs, exports, manual search, the recorded Rhai script), with safety classes (read, change, files, script), allowed folders (`Policy`) and a headless `Session`; changes run as Rhai on workspace copies and come back as `DocumentChange`s, which the app merges like a script run. The `ffi` feature is the C interface for the in-app Shortcuts actions (App Intents; a documented `unsafe` exception).
+- `crates/app-mcp`: Model Context Protocol server (rmcp) over the app-agent tools: the stdio server's command line (`cli`: own session, `--folder`, `--allow-scripts`, `connect` relay), which the app runs as `AnovaCraft mcp` and the MCP bundle's `anovacraft-mcp` program runs, the localhost Streamable HTTP endpoint app-gui serves from Settings ▸ AI agents (bearer token, loopback Host, browser Origin refused), resources and prompts. Bundle manifest: `packaging/mcpb`.
+- `crates/app-intents`: static library the iPad and Mac App Store app targets link (feature `app`: the whole application via `app_gui::run`, called from `apple/AnovaCraftIntents/main.swift`, plus the app-agent C interface the in-app Shortcuts actions call); built by `scripts/build-intents-lib.sh` from the Xcode projects. `app-gui` is a library with a thin `app-gui` program.
 - `crates/app-gui`: `egui` desktop frontend featuring cross-chart brushing, collapsible hierarchical report trees, and interactive response explorers (see GUI Architecture & Interaction Model).

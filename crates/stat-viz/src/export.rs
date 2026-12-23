@@ -6,7 +6,9 @@
 //! panel headers), the marks clipped to each panel, and the key below. Text
 //! is set in Helvetica, or Times for a serif figure ([`PlotFont`]): PDF and
 //! EPS use the standard fonts without embedding (characters outside their
-//! Latin-1 set are spelled out, e.g. `≤` → `<=`), SVG names the font and its
+//! Latin-1 set are spelled out, e.g. `≤` → `<=` and `C⁺` → `C+`, accented
+//! letters lose their accents, and scripts with no Latin form, such as
+//! Cyrillic or Chinese, print as `?`), SVG names the font and its
 //! common stand-ins, and PNG draws the metric-compatible Liberation Sans or
 //! Liberation Serif.
 //!
@@ -104,18 +106,27 @@ pub fn panel_views(
 /// `height` area shows one unit the same length across and up.
 #[must_use]
 pub fn equal_aspect_view(view: PanelView, width: f64, height: f64) -> PanelView {
+    aspect_view(view, width, height, 1.0)
+}
+
+/// `view` widened about its centre along one axis so that a `width` ×
+/// `height` area shows `aspect` times as many horizontal units per point as
+/// vertical ones (the Equal scale setting's [`crate::axis_settings::PlotAxes::data_aspect`];
+/// 1 for one unit the same length across and up).
+#[must_use]
+pub fn aspect_view(view: PanelView, width: f64, height: f64, aspect: f64) -> PanelView {
     let ([x0, x1], [y0, y1]) = view;
     let (w, h) = (x1 - x0, y1 - y0);
-    if !(w > 0.0 && h > 0.0 && width > 0.0 && height > 0.0) {
+    if !(w > 0.0 && h > 0.0 && width > 0.0 && height > 0.0 && aspect > 0.0 && aspect.is_finite()) {
         return view;
     }
     let (per_x, per_y) = (w / width, h / height);
-    if per_x > per_y {
-        let half = 0.5 * per_x * height;
+    if per_x > per_y * aspect {
+        let half = 0.5 * per_x / aspect * height;
         let c = 0.5 * (y0 + y1);
         ([x0, x1], [c - half, c + half])
     } else {
-        let half = 0.5 * per_y * width;
+        let half = 0.5 * per_y * aspect * width;
         let c = 0.5 * (x0 + x1);
         ([c - half, c + half], [y0, y1])
     }
@@ -279,6 +290,7 @@ pub(crate) fn styled_canvas(format: VectorFormat, width: f64, height: f64, style
         alphas: Vec::new(),
         cmyk: style.cmyk,
         background: white(!pdf),
+        clear: style.white == Some(false),
         symbol: false,
         serif: style.font == PlotFont::Serif,
         images: Vec::new(),
@@ -308,6 +320,9 @@ pub fn cmyk(r: f64, g: f64, b: f64) -> [f64; 4] {
 }
 
 impl Canvas for Raster {
+    fn clear_page(&self) -> bool {
+        Raster::clear(self)
+    }
     fn polyline(&mut self, pts: &[[f64; 2]], color: Rgba, width: f64, dash: &[f64], closed: bool) {
         Raster::polyline(self, pts, color, width, dash, closed);
     }
@@ -379,6 +394,11 @@ pub(crate) trait Canvas {
     /// Advance width of `text` at `size` points (for setting math runs).
     fn measure(&self, text: &str, size: f64) -> f64 {
         text_width(text, size)
+    }
+    /// Whether the page was asked to be left clear (a transparent figure),
+    /// so nothing is painted in white to cover what lies behind.
+    fn clear_page(&self) -> bool {
+        false
     }
 }
 
@@ -476,11 +496,29 @@ fn svg_family(font: PlotFont) -> &'static str {
     }
 }
 
+/// `s` for SVG text and attributes: markup characters escaped, and control
+/// characters XML 1.0 does not allow (all below U+0020 but tab, line feed
+/// and carriage return) written as spaces.
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if c < ' ' || c == '\u{fffe}' || c == '\u{ffff}' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl Canvas for Svg {
+    fn clear_page(&self) -> bool {
+        !self.background
+    }
     fn polyline(&mut self, pts: &[[f64; 2]], color: Rgba, width: f64, dash: &[f64], closed: bool) {
         let pts = &finite_points(pts);
         if pts.len() < 2 {
@@ -662,7 +700,10 @@ impl Canvas for Svg {
 }
 
 /// Text for the standard Helvetica font: Latin-1 kept, a few symbols spelled
-/// out, anything else replaced by `?`. Returns bytes in WinAnsi encoding.
+/// out, subscript and superscript digits and signs written plainly, accented
+/// letters outside Latin-1 written without their accents (`ł` → `l`,
+/// `ő` → `o`), and anything else (Cyrillic, CJK) replaced by `?`. Returns
+/// bytes in WinAnsi encoding.
 fn latin1_bytes(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for c in text.chars() {
@@ -674,8 +715,25 @@ fn latin1_bytes(text: &str) -> Vec<u8> {
             '…' => Some("..."),
             '›' => Some(">"),
             '‹' => Some("<"),
-            '₀' => Some("0"),
+            '₀' | '⁰' => Some("0"),
             '₁' => Some("1"),
+            '₂' => Some("2"),
+            '₃' => Some("3"),
+            '₄' | '⁴' => Some("4"),
+            '₅' | '⁵' => Some("5"),
+            '₆' | '⁶' => Some("6"),
+            '₇' | '⁷' => Some("7"),
+            '₈' | '⁸' => Some("8"),
+            '₉' | '⁹' => Some("9"),
+            '⁺' | '₊' => Some("+"),
+            '⁻' | '₋' => Some("-"),
+            'ł' => Some("l"),
+            'Ł' => Some("L"),
+            'đ' => Some("d"),
+            'Đ' => Some("D"),
+            'ı' => Some("i"),
+            'œ' => Some("oe"),
+            'Œ' => Some("OE"),
             '√' => Some("sqrt"),
             '∈' => Some(" in "),
             '“' | '”' => Some("\""),
@@ -686,7 +744,24 @@ fn latin1_bytes(text: &str) -> Vec<u8> {
             Some(s) => out.extend_from_slice(s.as_bytes()),
             None => {
                 let u = c as u32;
-                out.push(if u < 256 { u as u8 } else { b'?' });
+                if u < 256 {
+                    out.push(u as u8);
+                } else {
+                    // An accented letter: its base letter when that is Latin-1.
+                    use unicode_normalization::UnicodeNormalization;
+                    let base: Vec<u8> = std::iter::once(c)
+                        .nfd()
+                        .filter(|d| !unicode_normalization::char::is_combining_mark(*d))
+                        .map(|d| d as u32)
+                        .filter(|&d| d < 256)
+                        .map(|d| d as u8)
+                        .collect();
+                    if base.is_empty() || base.len() > 2 {
+                        out.push(b'?');
+                    } else {
+                        out.extend(base);
+                    }
+                }
             }
         }
     }
@@ -711,6 +786,16 @@ fn symbol_code(c: char) -> Option<u8> {
         '≈' => Some(0xBB),
         '∞' => Some(0xA5),
         '∂' => Some(0xB6),
+        '→' => Some(0xAE),
+        '←' => Some(0xAC),
+        '↑' => Some(0xAD),
+        '↓' => Some(0xAF),
+        '↔' => Some(0xAB),
+        '∑' => Some(0xE5),
+        '∏' => Some(0xD5),
+        '∫' => Some(0xF2),
+        '≡' => Some(0xBA),
+        '∝' => Some(0xB5),
         _ => None,
     }
 }
@@ -772,6 +857,8 @@ struct PostScriptLike {
     cmyk: bool,
     /// A white page under the drawing.
     background: bool,
+    /// The page was asked to be left clear ([`Canvas::clear_page`]).
+    clear: bool,
     /// Text in Times instead of Helvetica.
     serif: bool,
     /// PDF: the image XObjects the content draws (`/Im0`, `/Im1`, …).
@@ -830,13 +917,7 @@ impl PostScriptLike {
             return;
         }
         if self.pdf {
-            let k = match self.alphas.iter().position(|&x| x == a) {
-                Some(k) => k,
-                None => {
-                    self.alphas.push(a);
-                    self.alphas.len() - 1
-                }
-            };
+            let k = self.alpha_state(a);
             let _ = writeln!(self.ops, "/GS{k} gs");
             let _ = writeln!(self.ops, "{} {} {} {}", fmt3(r), fmt3(g), fmt3(b), if stroke { "RG" } else { "rg" });
         } else {
@@ -918,6 +999,9 @@ fn fmt3(v: f64) -> String {
 }
 
 impl Canvas for PostScriptLike {
+    fn clear_page(&self) -> bool {
+        self.clear
+    }
     fn polyline(&mut self, pts: &[[f64; 2]], color: Rgba, width: f64, dash: &[f64], closed: bool) {
         let pts = &finite_points(pts);
         if pts.len() < 2 {
@@ -1410,10 +1494,12 @@ fn axis_ticks_n(axis: &crate::frame::AxisSpec, lo: f64, hi: f64, target: usize) 
     scaled_ticks(axis.scale, lo, hi).into_iter().map(|t| (t, tick_label(axis, t))).collect()
 }
 
-const GRID: Rgba = Rgba([220, 222, 228, 255]);
-const FRAME: Rgba = Rgba([140, 144, 156, 255]);
-const INK: Rgba = Rgba([30, 32, 40, 255]);
-const MUTED: Rgba = Rgba([90, 94, 106, 255]);
+pub(crate) const GRID: Rgba = Rgba([220, 222, 228, 255]);
+/// Minor grid rules.
+pub(crate) const GRID_MINOR: Rgba = Rgba([236, 237, 241, 255]);
+pub(crate) const FRAME: Rgba = Rgba([140, 144, 156, 255]);
+pub(crate) const INK: Rgba = Rgba([30, 32, 40, 255]);
+pub(crate) const MUTED: Rgba = Rgba([90, 94, 106, 255]);
 
 /// The mark where an axis is broken (a pair of slashes or a zigzag, as
 /// `mark` says), across the spine through `at`: along a vertical spine
@@ -1421,7 +1507,11 @@ const MUTED: Rgba = Rgba([90, 94, 106, 255]);
 /// over in the page colour.
 pub(crate) fn break_marks(c: &mut dyn Canvas, at: [f64; 2], vertical: bool, mark: crate::BreakMark) {
     let (half, gap, slant) = (4.5, 1.6, 1.8);
-    c.fill(&mark.cover(at, vertical, half, gap, slant), Rgba::rgb(255, 255, 255));
+    // On a clear page nothing is covered in white (the axis lines show
+    // through the gap).
+    if !c.clear_page() {
+        c.fill(&mark.cover(at, vertical, half, gap, slant), COVER_WHITE);
+    }
     for stroke in mark.strokes(at, vertical, half, gap, slant) {
         c.polyline(&stroke, FRAME, 0.8, &[], false);
     }
@@ -1685,6 +1775,18 @@ impl Default for GridRules {
     }
 }
 
+impl GridRules {
+    /// The rules a graph's own plot style asks for (the on-screen default
+    /// when it has none), so a graph saved from a report or a script looks
+    /// like the one on screen.
+    pub fn of(axes: &crate::axes::GraphAxes) -> Self {
+        let on = |g| g != crate::axis_settings::GridLines::None;
+        axes.style
+            .as_ref()
+            .map_or_else(Self::default, |s| Self { vertical: on(s.axes.x.grid), horizontal: on(s.axes.y.grid) })
+    }
+}
+
 /// Draw the whole graph with the default grid (horizontal rules only) and
 /// return the file's bytes. `views` gives each panel's visible range (see
 /// [`panel_views`]).
@@ -1725,7 +1827,6 @@ pub struct RightView<'a> {
 /// graph has one), the user's titles and axis breaks from
 /// [`GraphSpec::axes`], with math markup set as on screen.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn export_graph_full(
     spec: &GraphSpec,
     frame: &Frame,
@@ -1735,9 +1836,42 @@ pub fn export_graph_full(
     grid: GridRules,
     right: Option<RightView<'_>>,
 ) -> Vec<u8> {
-    let Figure { title, format, width, height } = figure;
-    let (width, height) = (width.max(200.0), height.max(150.0));
-    let mut canvas = new_canvas(format, width, height);
+    let (width, height) = (figure.width.max(200.0), figure.height.max(150.0));
+    let figure = Figure { width, height, ..figure };
+    draw_graph(new_canvas(figure.format, width, height), spec, frame, layers, views, figure, grid, right)
+}
+
+/// [`export_graph_full`] for a dark screen: the same picture on a dark page
+/// ([`crate::dark_page`]), for showing, not for files.
+#[must_use]
+pub fn export_graph_dark(
+    spec: &GraphSpec,
+    frame: &Frame,
+    layers: &[Vec<Layer>],
+    views: &[PanelView],
+    figure: Figure<'_>,
+    grid: GridRules,
+    right: Option<RightView<'_>>,
+) -> Vec<u8> {
+    let (width, height) = (figure.width.max(200.0), figure.height.max(150.0));
+    let figure = Figure { width, height, ..figure };
+    let page = crate::dark_page::DarkCanvas::new(new_canvas(figure.format, width, height), width, height);
+    draw_graph(Box::new(page), spec, frame, layers, views, figure, grid, right)
+}
+
+/// Draw the graph on `canvas`, a blank page of the figure's size.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn draw_graph(
+    mut canvas: Box<dyn Canvas>,
+    spec: &GraphSpec,
+    frame: &Frame,
+    layers: &[Vec<Layer>],
+    views: &[PanelView],
+    figure: Figure<'_>,
+    grid: GridRules,
+    right: Option<RightView<'_>>,
+) -> Vec<u8> {
+    let Figure { title, width, height, .. } = figure;
     let c = canvas.as_mut();
     let margin = 18.0;
     let mut top = margin;
@@ -1764,45 +1898,18 @@ pub fn export_graph_full(
         c.text([width / 2.0, top + 9.0], &page, 9.5, MUTED, 0.5, false);
         top += 14.0;
     }
-    // Key size: wrap entries into rows.
-    let (entries, ramps) = if spec.legend == crate::element::LegendPlacement::Hidden {
-        (Vec::new(), Vec::new())
-    } else {
-        let mut all: Vec<Vec<Layer>> = layers.to_vec();
-        if let Some(r) = right {
-            all.extend(r.axis.layers.iter().flatten().cloned());
-        }
-        let (_, ramps) = key_entries(frame, &all);
-        // The entries as the user edited them.
-        let e: Vec<KeyItem> = spec
-            .key_shown(frame, layers, right.map(|r| r.axis))
-            .into_iter()
-            .map(|(_, label, color, glyph)| (label, color, glyph))
-            .collect();
-        (e, ramps)
-    };
-    let key_texts: Vec<MathText> = entries.iter().map(|e| MathText::new(&e.0, markup)).collect();
-    let key_font = 7.5;
-    let mut rows: Vec<Vec<(f64, usize)>> = vec![Vec::new()];
-    let mut x = margin;
-    for (i, label) in key_texts.iter().enumerate() {
-        let w = 22.0 + math_width(label, key_font) + 12.0;
-        if x + w > width - margin && x > margin {
-            rows.push(Vec::new());
-            x = margin;
-        }
-        rows.last_mut().expect("a row").push((x, i));
-        x += w;
-    }
-    let key_rows = rows.iter().filter(|r| !r.is_empty()).count();
-    let key_height =
-        key_rows as f64 * 12.0 + ramps.len() as f64 * 14.0 + if key_rows + ramps.len() > 0 { 8.0 } else { 0.0 };
+    let GraphKey { entries, ramps, texts: key_texts, rows, height: key_height } =
+        graph_key(spec, frame, layers, right, width);
+    let key_font = GRAPH_KEY_FONT;
     let bottom = height - margin - key_height;
     // Panel grid.
-    let (n_rows, n_cols) = (frame.n_rows.max(1), frame.n_cols.max(1));
+    let n_cols = frame.n_cols.max(1);
     let has_headers =
         frame.column_headers.iter().any(|h| !h.is_empty()) || frame.panels.iter().any(|p| p.title.is_some());
-    let row_header_w = if frame.row_headers.iter().any(|h| !h.is_empty()) { 70.0 } else { 0.0 };
+    // A scatterplot matrix names its rows by the vertical axis titles, so it
+    // needs no room for row headers.
+    let matrix = is_matrix(frame);
+    let row_header_w = if !matrix && frame.row_headers.iter().any(|h| !h.is_empty()) { 70.0 } else { 0.0 };
     // The graph's own axis settings (Plot settings), drawn as on screen.
     let look = axes.style.as_ref().map(|s| &s.axes);
     let (gap_x, gap_y) = look.map_or((0.0, 0.0), |a| {
@@ -1811,22 +1918,66 @@ pub fn export_graph_full(
     let (left_pad, bottom_pad, header_h) = (48.0 + gap_y, 34.0 + gap_x, if has_headers { 14.0 } else { 0.0 });
     // Room for the right axis's ticks and title.
     let right_pad = if right.is_some() { 44.0 } else { 0.0 };
-    let cell_w = (width - 2.0 * margin - row_header_w) / n_cols as f64;
-    let cell_h = (bottom - top) / n_rows as f64;
+    // Grid columns and rows take their shares of the room (equal unless the
+    // form says otherwise, like the narrow margins of margin histograms).
+    let (row_shares, col_shares) = frame.grid_shares();
+    let grid_w = width - 2.0 * margin - row_header_w;
+    let grid_h = bottom - top;
+    let mut col_x: Vec<f64> = std::iter::once(0.0).chain(col_shares.iter().scan(0.0, |a, c| {
+        *a += c * grid_w;
+        Some(*a)
+    })).collect();
+    let mut row_y: Vec<f64> = std::iter::once(0.0).chain(row_shares.iter().scan(0.0, |a, r| {
+        *a += r * grid_h;
+        Some(*a)
+    })).collect();
+    // A matrix's plots are square, as large as the page allows, the grid
+    // centred across the page ([`matrix_figure_height`] gives the height
+    // at which they take the full width).
+    // Columns share their horizontal axis, so only the bottom row labels
+    // it; inner columns keep a narrow gutter for their vertical ticks (the
+    // diagonal counts rows, so rows do not share one).
+    let gutters = MatrixGutters { left: left_pad, inner: 24.0 + gap_y, right: 4.0 + right_pad, top: 6.0, between: 8.0, bottom: bottom_pad };
+    let n_rows = frame.n_rows.max(1);
+    let mut matrix_side = 0.0;
+    let mut grid_x0 = 0.0;
+    if matrix {
+        let side = gutters.side(n_cols, n_rows, grid_w, Some(grid_h));
+        col_x = (0..=n_cols).map(|k| gutters.col_start(k, side)).collect();
+        row_y = (0..=n_rows).map(|k| gutters.row_start(k, n_rows, side)).collect();
+        grid_x0 = (0.5 * (grid_w - col_x[n_cols])).max(0.0);
+        matrix_side = side;
+    }
+    // Markers shrink with a matrix's small plots, so points stay apart.
+    let marker_scale = if matrix { (matrix_side / 240.0).clamp(0.35, 1.0) } else { 1.0 };
     let axes_hidden = spec.form.draws_own_axes();
     for (i, panel) in frame.panels.iter().enumerate() {
         let Some(&([x0, x1], [y0, y1])) = views.get(i) else { continue };
-        let cx = margin + panel.grid_col as f64 * cell_w;
-        let cy = top + panel.grid_row as f64 * cell_h;
-        let plot = [cx + left_pad, cy + header_h + 6.0, cx + cell_w - 8.0 - right_pad, cy + cell_h - bottom_pad];
+        let (gc, gr) = (panel.grid_col.min(col_shares.len() - 1), panel.grid_row.min(row_shares.len() - 1));
+        let cell_w = col_x[gc + 1] - col_x[gc];
+        let cell_h = row_y[gr + 1] - row_y[gr];
+        let cx = margin + grid_x0 + col_x[gc];
+        let cy = top + row_y[gr];
+        let plot = if matrix {
+            let l = if gc == 0 { gutters.left } else { gutters.inner };
+            [cx + l, cy + gutters.top, cx + l + matrix_side, cy + gutters.top + matrix_side]
+        } else {
+            [cx + left_pad, cy + header_h + 6.0, cx + cell_w - 8.0 - right_pad, cy + cell_h - bottom_pad]
+        };
+        let matrix_inner_row = matrix && gr + 1 < n_rows;
         if plot[2] <= plot[0] || plot[3] <= plot[1] || x1 <= x0 || y1 <= y0 {
             continue;
         }
-        // Round forms keep one unit the same length across and up.
-        let ([x0, x1], [y0, y1]) = if spec.form.equal_aspect() {
-            equal_aspect_view(([x0, x1], [y0, y1]), plot[2] - plot[0], plot[3] - plot[1])
+        // Round forms keep one unit the same length across and up, and so
+        // does Equal scale (at its scale ratio), as on screen.
+        let aspect = if spec.form.equal_aspect() {
+            Some(1.0)
         } else {
-            ([x0, x1], [y0, y1])
+            spec.axes.style.as_ref().and_then(|s| s.axes.data_aspect())
+        };
+        let ([x0, x1], [y0, y1]) = match aspect {
+            Some(a) => aspect_view(([x0, x1], [y0, y1]), plot[2] - plot[0], plot[3] - plot[1], a),
+            None => ([x0, x1], [y0, y1]),
         };
         let map = |p: [f64; 2]| -> [f64; 2] {
             [
@@ -1864,18 +2015,42 @@ pub fn export_graph_full(
             let minor_grid = |s: Option<&crate::axis_settings::AxisSettings>| {
                 s.is_some_and(|s| s.grid == crate::axis_settings::GridLines::MajorAndMinor)
             };
+            // Crowded category names stay level, every k-th one written, so
+            // they never run into each other.
+            let label_step = if panel.x.is_categorical() && x1 > x0 {
+                let positions: Vec<f64> = x_ticks.iter().filter(|t| t.label.is_some()).map(|t| t.value).collect();
+                let widest = x_ticks.iter().filter_map(|t| t.label.as_ref()).map(|l| math_width(l, 7.0)).fold(0.0, f64::max);
+                let spacing = crate::category_labels::least_spacing(&positions) * (plot[2] - plot[0]) / (x1 - x0);
+                crate::category_labels::category_layout(crate::CategoryLabels::Horizontal, spacing, widest, 7.0 * 1.15)
+                    .step
+                    .max(1)
+            } else {
+                1
+            };
+            let mut labelled = 0usize;
             for t in x_ticks {
                 let px = map([t.value, y0])[0];
                 if grid.vertical && !panel.x.is_categorical() && (!t.minor || minor_grid(look.map(|a| &a.x))) {
-                    let color = if t.minor { Rgba([236, 237, 241, 255]) } else { GRID };
+                    let color = if t.minor { GRID_MINOR } else { GRID };
                     c.polyline(&[[px, plot[1]], [px, plot[3]]], color, 0.5, &[], false);
                 }
+                // Graph exports keep the horizontal axis at the bottom (marks,
+                // labels and title together).
                 match look {
-                    Some(a) => crate::export_axes::mark(c, &a.x, px, plot, false, t.minor),
+                    Some(a) => {
+                        let bottom = crate::axis_settings::AxisSettings {
+                            side: crate::axis_settings::AxisSide::Standard,
+                            ..a.x.clone()
+                        };
+                        crate::export_axes::mark(c, &bottom, px, plot, false, t.minor);
+                    }
                     None => c.polyline(&[[px, plot[3]], [px, plot[3] + 3.0]], FRAME, 0.6, &[], false),
                 }
-                if let Some(label) = &t.label {
-                    math_text(c, [px, plot[3] + gap_x + 11.0], label, 7.0, MUTED, 0.5, false, false);
+                if let Some(label) = t.label.as_ref().filter(|_| !matrix_inner_row) {
+                    labelled += 1;
+                    if (labelled - 1) % label_step == 0 {
+                        math_text(c, [px, plot[3] + gap_x + 11.0], label, 7.0, MUTED, 0.5, false, false);
+                    }
                 }
             }
             let parallel = matches!(spec.form, crate::forms::GraphForm::Parallel);
@@ -1897,7 +2072,7 @@ pub fn export_graph_full(
                 for t in y_ticks {
                     let py = map([x0, t.value])[1];
                     if grid.horizontal && (!t.minor || minor_grid(look.map(|a| &a.y))) {
-                        let color = if t.minor { Rgba([236, 237, 241, 255]) } else { GRID };
+                        let color = if t.minor { GRID_MINOR } else { GRID };
                         c.polyline(&[[plot[0], py], [plot[2], py]], color, 0.5, &[], false);
                     }
                     // Graph exports keep the vertical axis on the left.
@@ -1943,11 +2118,22 @@ pub fn export_graph_full(
             if let Some(r) = right {
                 let to_left = crate::axes::RightAxis::to_left((y0, y1), r.range);
                 let mut right_width: f64 = 0.0;
+                // The right axis's own tick-mark and tick-label settings.
+                let y2 = look.map(|a| crate::axis_settings::AxisSettings {
+                    side: crate::axis_settings::AxisSide::Opposite,
+                    offset: 0.0,
+                    ..a.y2.clone()
+                });
                 for (t, label) in axis_ticks(&r.axis.axis, r.range.0, r.range.1) {
-                    right_width = right_width.max(text_width(&label, 7.0));
                     let py = map([x0, to_left(t)])[1];
-                    c.polyline(&[[plot[2], py], [plot[2] + 3.0, py]], FRAME, 0.6, &[], false);
-                    c.text([plot[2] + 5.0, py + 2.5], &label, 7.0, MUTED, 0.0, false);
+                    match &y2 {
+                        Some(s) => crate::export_axes::mark(c, s, py, plot, true, false),
+                        None => c.polyline(&[[plot[2], py], [plot[2] + 3.0, py]], FRAME, 0.6, &[], false),
+                    }
+                    if y2.as_ref().is_none_or(|s| s.tick_labels) {
+                        right_width = right_width.max(text_width(&label, 7.0));
+                        c.text([plot[2] + 5.0, py + 2.5], &label, 7.0, MUTED, 0.0, false);
+                    }
                 }
                 let last_col =
                     !frame.panels.iter().any(|q| q.grid_row == panel.grid_row && q.grid_col > panel.grid_col);
@@ -1964,12 +2150,18 @@ pub fn export_graph_full(
                 let at = [(plot[0] + plot[2]) / 2.0, plot[3] + gap_x + 24.0];
                 math_text(c, at, &x_title, 8.5, INK, 0.5, false, false);
             }
-            let y_title = axes.title_text(axes.y_title.as_deref(), &spec.y_title(&panel.y));
+            // A matrix's rows are named by their columns (the diagonal's
+            // vertical axis counts rows, so its own title would not say).
+            let row_name = frame.row_headers.get(panel.grid_row).filter(|h| matrix && !h.is_empty());
+            let y_title = match row_name {
+                Some(name) => MathText::new(name, markup),
+                None => axes.title_text(axes.y_title.as_deref(), &spec.y_title(&panel.y)),
+            };
             if panel.grid_col == 0 && !y_title.is_empty() && !parallel {
                 y_axis_title(c, &y_title, plot, tick_width + gap_y, 4.0);
             }
         }
-        if panel.grid_col + 1 == n_cols {
+        if panel.grid_col + 1 == n_cols && !matrix {
             if let Some(h) = frame.row_headers.get(panel.grid_row).filter(|h| !h.is_empty() && **h != panel.y.name) {
                 c.text([plot[2] + 12.0 + right_pad, (plot[1] + plot[3]) / 2.0], h, 8.0, INK, 0.0, true);
             }
@@ -1981,8 +2173,19 @@ pub fn export_graph_full(
             i,
             ([x0, x1], [y0, y1]),
         );
+        // In a matrix, correlation labels go in a block in the plot's top
+        // left corner, clear of the edges, instead of above each ellipse.
+        let mut corner: Vec<(String, Rgba)> = Vec::new();
         for layer in &placed {
-            draw_layer(c, layer, &map, ([x0, x1], [y0, y1]), markup);
+            if matrix {
+                let layer = matrix_layer(layer, marker_scale, &mut corner);
+                draw_layer(c, &layer, &map, ([x0, x1], [y0, y1]), markup);
+            } else {
+                draw_layer(c, layer, &map, ([x0, x1], [y0, y1]), markup);
+            }
+        }
+        if !corner.is_empty() {
+            corner_labels(c, &corner, plot);
         }
         if let Some(r) = right {
             for layer in &r.axis.panel_layers(i, (y0, y1), r.range) {
@@ -2027,6 +2230,213 @@ pub fn export_graph_full(
         y += 14.0;
     }
     canvas.finish(width, height)
+}
+
+/// Space around a graph figure, in points.
+const GRAPH_MARGIN: f64 = 18.0;
+/// Text size of a graph figure's key.
+const GRAPH_KEY_FONT: f64 = 7.5;
+
+/// A graph figure's key: its entries, colour ramps, the entries' texts,
+/// where each entry sits (rows of `(x, entry)`), and the height it takes.
+struct GraphKey {
+    entries: Vec<KeyItem>,
+    ramps: Vec<RampItem>,
+    texts: Vec<MathText>,
+    rows: Vec<Vec<(f64, usize)>>,
+    height: f64,
+}
+
+/// The key of a graph figure `width` points wide, entries wrapped into rows.
+fn graph_key(
+    spec: &GraphSpec,
+    frame: &Frame,
+    layers: &[Vec<Layer>],
+    right: Option<RightView<'_>>,
+    width: f64,
+) -> GraphKey {
+    let margin = GRAPH_MARGIN;
+    let (entries, ramps) = if spec.legend == crate::element::LegendPlacement::Hidden {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut all: Vec<Vec<Layer>> = layers.to_vec();
+        if let Some(r) = right {
+            all.extend(r.axis.layers.iter().flatten().cloned());
+        }
+        let (_, ramps) = key_entries(frame, &all);
+        // The entries as the user edited them.
+        let mut e: Vec<KeyItem> = spec
+            .key_shown(frame, layers, right.map(|r| r.axis))
+            .into_iter()
+            .map(|(_, label, color, glyph)| (label, color, glyph))
+            .collect();
+        // What marker size means, as the key on screen says.
+        if let Some((title, lo, hi)) = &frame.legend.size {
+            let (lo, hi) = (crate::view::format_value(*lo), crate::view::format_value(*hi));
+            e.push((
+                format!("Marker size: {title}, from {lo} (smallest) to {hi} (largest)"),
+                INK,
+                KeyGlyph::Marker(MarkShape::Circle, false),
+            ));
+        }
+        (e, ramps)
+    };
+    let texts: Vec<MathText> = entries.iter().map(|e| MathText::new(&e.0, spec.axes.markup_labels)).collect();
+    let mut rows: Vec<Vec<(f64, usize)>> = vec![Vec::new()];
+    let mut x = margin;
+    for (i, label) in texts.iter().enumerate() {
+        let w = 22.0 + math_width(label, GRAPH_KEY_FONT) + 12.0;
+        if x + w > width - margin && x > margin {
+            rows.push(Vec::new());
+            x = margin;
+        }
+        rows.last_mut().expect("a row").push((x, i));
+        x += w;
+    }
+    let key_rows = rows.iter().filter(|r| !r.is_empty()).count();
+    let height =
+        key_rows as f64 * 12.0 + ramps.len() as f64 * 14.0 + if key_rows + ramps.len() > 0 { 8.0 } else { 0.0 };
+    GraphKey { entries, ramps, texts, rows, height }
+}
+
+/// Whether `frame` is a scatterplot matrix.
+fn is_matrix(frame: &Frame) -> bool {
+    frame.panels.iter().any(|p| matches!(p.extra, crate::frame::PanelExtra::MatrixDiagonal))
+}
+
+/// The height of a graph figure `width` points wide at which a scatterplot
+/// matrix's square plots take the full width (title, key and the axes'
+/// room included), or `None` for any other graph, which takes the height it
+/// is given. [`export_graph_full`] lays the matrix out so.
+#[must_use]
+pub fn matrix_figure_height(
+    spec: &GraphSpec,
+    frame: &Frame,
+    layers: &[Vec<Layer>],
+    title: &str,
+    width: f64,
+    right: Option<RightView<'_>>,
+) -> Option<f64> {
+    if !is_matrix(frame) {
+        return None;
+    }
+    let width = width.max(200.0);
+    let margin = GRAPH_MARGIN;
+    // The heading, measured as export_graph_full draws it.
+    let mut top = margin;
+    let t = spec.axes.title_text(spec.axes.title.as_deref(), title);
+    if let Some(plain) = t.as_plain() {
+        top += 16.0 * wrap_text(plain, 13.0, (width - 2.0 * margin) / 1.08, 2).len() as f64;
+        if !plain.is_empty() {
+            top += 6.0;
+        }
+    } else {
+        let size = 13.0;
+        let l = t.layout(size, &text_width);
+        top += l.ascent.max(size * 0.72) + l.descent.max(size * 0.25) + 6.0;
+    }
+    if frame.page_title(&spec.encoding).is_some() {
+        top += 14.0;
+    }
+    let key = graph_key(spec, frame, layers, right, width).height;
+    let look = spec.axes.style.as_ref().map(|s| &s.axes);
+    let (gap_x, gap_y) =
+        look.map_or((0.0, 0.0), |a| (crate::export_axes::label_gap(&a.x), crate::export_axes::label_gap(&a.y)));
+    let gutters = MatrixGutters {
+        left: 48.0 + gap_y,
+        inner: 24.0 + gap_y,
+        right: 4.0 + if right.is_some() { 44.0 } else { 0.0 },
+        top: 6.0,
+        between: 8.0,
+        bottom: 34.0 + gap_x,
+    };
+    let (n_cols, n_rows) = (frame.n_cols.max(1), frame.n_rows.max(1));
+    let side = gutters.side(n_cols, n_rows, width - 2.0 * margin, None);
+    // A little slack, so rounding never makes the height the limit.
+    Some(top + gutters.row_start(n_rows, n_rows, side) + key + margin + 1.0)
+}
+
+/// The room around a scatterplot matrix's square plots: `left` of the first
+/// column (ticks and title), `inner` of the others (ticks), `right` of
+/// each, `top` of each row, `between` rows, and `bottom` below the last
+/// (ticks and titles).
+struct MatrixGutters {
+    left: f64,
+    inner: f64,
+    right: f64,
+    top: f64,
+    between: f64,
+    bottom: f64,
+}
+
+impl MatrixGutters {
+    /// The side of the largest square plots that fit `width` (and
+    /// `height`, when given).
+    fn side(&self, n_cols: usize, n_rows: usize, width: f64, height: Option<f64>) -> f64 {
+        let (nc, nr) = (n_cols as f64, n_rows as f64);
+        let across = (width - self.left - (nc - 1.0) * self.inner - nc * self.right) / nc;
+        let down = height.map_or(f64::INFINITY, |h| {
+            (h - nr * self.top - (nr - 1.0) * self.between - self.bottom) / nr
+        });
+        across.min(down).max(1.0)
+    }
+
+    /// Where column `k` starts (`k == n` gives the grid's width).
+    fn col_start(&self, k: usize, side: f64) -> f64 {
+        if k == 0 {
+            return 0.0;
+        }
+        self.left + (k as f64 - 1.0) * self.inner + k as f64 * (side + self.right)
+    }
+
+    /// Where row `k` of `n` starts (`k == n` gives the grid's height).
+    fn row_start(&self, k: usize, n: usize, side: f64) -> f64 {
+        let kf = k as f64;
+        let below = if k == n { self.bottom } else { 0.0 };
+        kf * (self.top + side) + kf.min(n as f64 - 1.0).max(0.0) * self.between + below
+    }
+}
+
+/// `layer` for a matrix plot: markers scaled by `scale`, and correlation
+/// labels (texts placed above density ellipses) taken out into `corner`.
+fn matrix_layer(layer: &Layer, scale: f64, corner: &mut Vec<(String, Rgba)>) -> Layer {
+    let mut out = layer.clone();
+    out.marks.retain_mut(|m| match m {
+        Mark::Points { radius, .. } => {
+            *radius = (f64::from(*radius) * scale) as f32;
+            true
+        }
+        Mark::Text { text, color, movable: Some(id), .. } if id.starts_with("ellipse/") => {
+            corner.push((std::mem::take(text), *color));
+            false
+        }
+        _ => true,
+    });
+    out
+}
+
+/// The white of an axis-break cover: left out on a clear page (also when a
+/// recorded drawing is replayed onto one, which tells it by this colour).
+pub(crate) const COVER_WHITE: Rgba = Rgba([255, 255, 255, 254]);
+
+/// The pale backing of corner labels, left out on a clear page like
+/// [`COVER_WHITE`].
+pub(crate) const BACKING_WHITE: Rgba = Rgba([255, 255, 255, 235]);
+
+/// Labels stacked in the top-left corner of `plot`, on a pale backing so
+/// they read over the data.
+fn corner_labels(c: &mut dyn Canvas, labels: &[(String, Rgba)], plot: [f64; 4]) {
+    let size = 6.5;
+    let line = size * 1.25;
+    let w = (labels.iter().map(|(t, _)| text_width(t, size)).fold(0.0, f64::max) + 6.0).min(plot[2] - plot[0] - 4.0);
+    let h = labels.len() as f64 * line + 4.0;
+    let (x, y) = (plot[0] + 2.0, plot[1] + 2.0);
+    if !c.clear_page() {
+        c.fill(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], BACKING_WHITE);
+    }
+    for (k, (text, color)) in labels.iter().enumerate() {
+        c.text([x + 3.0, y + (k as f64 + 1.0) * line + 0.5], text, size, *color, 0.0, false);
+    }
 }
 
 /// One plot of a chart figure ([`export_chart`]): marks in data
@@ -2238,12 +2648,24 @@ pub fn export_chart_grid(panels: &[ChartPanel], columns: usize, figure: Figure<'
         };
         let (x_layout, strip) = x_label_layout(panel, &x_ticks, cell_w - 56.0 - bar_w);
         let look = panel.axes.as_ref().filter(|_| !panel.bare);
+        // Named categories up the side (an effect Pareto's effects) take the
+        // room their longest name needs, up to two fifths of the cell, so a
+        // name is never cut at the page edge.
+        let names = panel.y_ticks.as_ref().map_or(0.0, |t| t.iter().map(|(_, l)| text_width(l, 7.0)).fold(0.0, f64::max));
+        let named_side = |least: f64| {
+            if names > 0.0 && panel.y_title.is_empty() { (names + 12.0).clamp(least, (0.4 * cell_w).max(least)) } else { least }
+        };
         let plot = if panel.bare {
             [cx + 4.0, cy + header_h + 4.0, cx + cell_w - 4.0 - bar_w, cy + cell_h - 4.0]
         } else if let Some(axes) = look {
-            crate::export_axes::plot_rect(axes, [cx, cy, cx + cell_w, cy + cell_h], header_h, bar_w, strip)
+            let mut plot =
+                crate::export_axes::plot_rect(axes, [cx, cy, cx + cell_w, cy + cell_h], header_h, bar_w, strip);
+            if axes.y.side != crate::axis_settings::AxisSide::Opposite {
+                plot[0] = cx + named_side(plot[0] - cx);
+            }
+            plot
         } else {
-            [cx + 48.0, cy + header_h + 6.0, cx + cell_w - 8.0 - bar_w, cy + cell_h - strip - 23.0]
+            [cx + named_side(48.0), cy + header_h + 6.0, cx + cell_w - 8.0 - bar_w, cy + cell_h - strip - 23.0]
         };
         if plot[2] <= plot[0]
             || plot[3] <= plot[1]
@@ -2355,7 +2777,7 @@ pub fn export_chart_grid(panels: &[ChartPanel], columns: usize, figure: Figure<'
 }
 
 /// Size of tick labels on chart figures, in points.
-const TICK_FONT: f64 = 7.0;
+pub(crate) const TICK_FONT: f64 = 7.0;
 
 /// A plain continuous axis, for ticks of a chart panel's broken axis.
 pub(crate) fn plain_axis() -> crate::frame::AxisSpec {
@@ -2529,6 +2951,35 @@ pub fn to_tsv(table: &[Vec<String>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SVG text has no control characters XML forbids.
+    #[test]
+    fn svg_text_drops_forbidden_control_characters() {
+        assert_eq!(xml_escape("a\u{b}b<c>&\"\td"), "a b&lt;c&gt;&amp;&quot;\td");
+    }
+
+    /// PDF and EPS text: signs, script digits and accented letters keep a
+    /// readable form; arrows go to the Symbol font.
+    #[test]
+    fn standard_font_text_keeps_signs_and_letters() {
+        assert_eq!(latin1_bytes("C⁺ (upward)"), b"C+ (upward)");
+        assert_eq!(latin1_bytes("−C⁻"), b"-C-");
+        assert_eq!(latin1_bytes("log₂ C"), b"log2 C");
+        assert_eq!(latin1_bytes("Łódź"), b"L\xf3dz");
+        assert_eq!(latin1_bytes("Ж"), b"?");
+        assert_eq!(symbol_code('→'), Some(0xAE));
+    }
+
+    /// Equal scale at a ratio: the view widens so that `aspect` horizontal
+    /// units per point match one vertical unit per point.
+    #[test]
+    fn views_take_the_equal_scale_aspect() {
+        let ([x0, x1], [y0, y1]) = aspect_view(([0.0, 10.0], [0.0, 10.0]), 200.0, 100.0, 1.0);
+        assert_eq!(([x0, x1], [y0, y1]), ([-5.0, 15.0], [0.0, 10.0]));
+        let ([x0, x1], [y0, y1]) = aspect_view(([0.0, 10.0], [0.0, 10.0]), 100.0, 100.0, 2.0);
+        assert!(((x1 - x0) / 100.0 / ((y1 - y0) / 100.0) - 2.0).abs() < 1e-12);
+        assert_eq!(equal_aspect_view(([0.0, 1.0], [0.0, 4.0]), 100.0, 100.0), ([-1.5, 2.5], [0.0, 4.0]));
+    }
 
     #[test]
     fn long_titles_wrap_then_shorten() {
@@ -2829,6 +3280,21 @@ mod tests {
         panel
     }
 
+    /// Long names up the side keep their room when the figure carries the
+    /// plot's axis settings (as figures saved from the app do).
+    #[test]
+    fn long_side_names_fit_with_axis_settings() {
+        let name = "Temperature × Catalyst concentration × Time";
+        let mut panel = categories(3, "a", crate::CategoryLabels::Automatic);
+        panel.y_ticks = Some(vec![(1.0, name.into()), (2.0, "B".into()), (3.0, "C".into())]);
+        panel.axes = Some(crate::axis_settings::PlotAxes::default());
+        let figure = Figure { title: "", format: VectorFormat::Svg, width: 500.0, height: 300.0 };
+        let svg = text_of(export_chart(std::slice::from_ref(&panel), figure));
+        let line = svg.lines().find(|l| l.ends_with(&format!(">{name}</text>"))).expect("the name");
+        let x: f64 = line.split("x=\"").nth(1).and_then(|r| r.split('"').next()).unwrap().parse().unwrap();
+        assert!(x - text_width(name, 7.0) >= 0.0, "{line}");
+    }
+
     /// Crowded category labels are slanted or stood upright in every format
     /// (Automatic), each one written; a few short ones stay level.
     #[test]
@@ -3045,6 +3511,21 @@ mod tests {
                 ));
             }
         }
+        // The right axis's tick labels follow its own setting.
+        let mut style = crate::plot_style::PlotStyle::default();
+        style.axes.y2.tick_labels = false;
+        let mut hidden = spec.clone();
+        hidden.axes.style = Some(style);
+        let svg = text_of(export_graph_full(
+            &hidden,
+            &frame,
+            &layers,
+            &views,
+            figure(VectorFormat::Svg),
+            GridRules::default(),
+            Some(view),
+        ));
+        assert!(!svg.contains(">4000</text>"), "right-axis tick labels hidden");
     }
 
     /// The summary table kept one row for every position from 9.22·10⁹ up

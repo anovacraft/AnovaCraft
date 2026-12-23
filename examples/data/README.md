@@ -29,3 +29,6 @@ any column type.
 | `bearing_life_test.csv` | comma-separated, censored lifetimes | Reliability ▸ Survival: Hours, status Suspended (non-zero = censored), by Supplier |
 | `leukemia_remission.acraft` | project with a survival report | reopens with Kaplan–Meier curves by treatment, log-rank test and Weibull fits |
 | `sleep_drug_trial.csv` | stacked: all values in one column, with Drug and Patient columns | Compare ▸ Paired samples (stacked: Extra sleep, condition Drug, subject Patient); Compare ▸ Two or more groups (Extra sleep by Drug) |
+| `clinic_study.dta` | Stata format 118 (`make_clinic_study.py`): Arm coded 1–3 with value labels, a `%td` date, two missing week-8 readings | opens with Arm nominal and labelled; Compare ▸ Two or more groups (sbp_week8 by arm); Model ▸ Linear model sbp_week8 ~ arm + age + sbp_base |
+| `clinic_study.parquet` | Apache Parquet, Zstandard pages, Arm as a category | the same table; Arm opens as text |
+| `clinic_study.xpt` | SAS transport version 5, `ENROLLED` with the `DATE9.` format | the same table with SAS names (SBPWK8 by ARM) |

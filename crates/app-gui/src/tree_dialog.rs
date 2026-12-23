@@ -255,7 +255,7 @@ impl ValidationChoice {
             ui.add(crate::dialog_kit::seed_value(&mut self.seed));
         });
         if self.method == Method::Holdout {
-            ui.checkbox(&mut self.stratify, "Stratify by the response")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.stratify, "Stratify by the response"))
                 .on_hover_text("Each role gets the same share of every class (quartiles of a continuous response)");
             ui.horizontal(|ui| {
                 ui.label("Keep groups together:");

@@ -37,6 +37,7 @@ fn opt(case: &JsonValue, key: &str) -> Option<f64> {
 }
 
 fn close(got: f64, want: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, got, want, rel * want.abs().max(1e-300));
     let scale = want.abs().max(1e-300);
     assert!(
         (got - want).abs() <= rel * scale,
@@ -52,6 +53,7 @@ fn close_all(got: &[f64], want: &[f64], rel: f64, what: &str) {
     let rms = (want.iter().map(|v| v * v).sum::<f64>() / want.len() as f64).sqrt();
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let scale = w.abs().max(rms);
+        stat_core::accuracy::record_value(file!(), &format!("{what}[{i}]"), *g, *w, rel * scale);
         assert!((g - w).abs() <= rel * scale, "{what}[{i}]: got {g}, reference {w}");
     }
 }

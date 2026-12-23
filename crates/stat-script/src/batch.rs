@@ -215,7 +215,8 @@ fn collect(value: &Dynamic) -> Vec<(String, BatchValue)> {
     if value.is_unit() {
         Vec::new()
     } else if let Some(map) = value.read_lock::<rhai::Map>() {
-        map.iter().map(|(k, v)| (k.to_string(), batch_value(v))).collect()
+        // `()` is a missing value: left out, so the column stays numeric.
+        map.iter().filter(|(_, v)| !v.is_unit()).map(|(k, v)| (k.to_string(), batch_value(v))).collect()
     } else {
         vec![("Result".to_owned(), batch_value(value))]
     }
@@ -316,6 +317,23 @@ mod tests {
         let names: Vec<&str> = table.columns().iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["File", "Status", "Result", "Result_", "File_"]);
         assert!(names.iter().all(|n| !n.trim().is_empty()));
+    }
+
+    /// A result of `()` is missing: the column stays numeric with a gap,
+    /// instead of turning into text.
+    #[test]
+    fn missing_results_keep_a_column_numeric() {
+        let dir = folder("missing");
+        for (f, v) in [("a.csv", "1"), ("b.csv", "2"), ("c.csv", "3")] {
+            std::fs::write(dir.join(f), format!("x\n{v}\n")).unwrap();
+        }
+        let source = r#"let v = open_table(batch_file).column("x")[0]; #{ p: if v == 2.0 { () } else { v / 10.0 } }"#;
+        let run = run_batch(source, &dir, &BatchOptions::default(), |_, _| {}).unwrap();
+        let t = run.table("Results");
+        let p = t.column(t.find("p").unwrap()).unwrap().as_numeric().expect("a numeric column").to_vec();
+        assert_eq!(p[0], 0.1);
+        assert!(p[1].is_nan());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

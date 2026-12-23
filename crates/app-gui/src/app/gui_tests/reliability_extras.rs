@@ -1,4 +1,4 @@
-//! Reliability ▸ Competing risks… and Reliability ▸ Warranty returns….
+//! Reliability ▸ Life data ▸ Competing risks… and Reliability ▸ Field and repair data ▸ Warranty returns….
 
 use super::*;
 

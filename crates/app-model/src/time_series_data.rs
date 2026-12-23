@@ -112,9 +112,9 @@ pub(crate) fn json_column(v: &JsonValue, key: &str, table: &DataTable) -> Result
 /// How consecutive time stamps step, for extending them into the future.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum TimeStep {
-    /// Calendar months (1 monthly, 3 quarterly, 12 yearly), keeping the day
-    /// of the month (or the month's last day).
-    Months(i64),
+    /// Calendar months (1 monthly, 3 quarterly, 12 yearly) on the given day
+    /// of the month (or the month's last day when it is shorter).
+    Months(i64, u32),
     /// A fixed step in the time column's units (seconds for date-times).
     Fixed(f64),
 }
@@ -137,6 +137,7 @@ fn ymd(seconds: f64) -> (i64, u32, u32) {
 
 /// `seconds` moved by `months` calendar months, keeping the time of day and
 /// the day of the month (or the last day, when the start is a month's last).
+#[cfg(test)]
 fn add_months(seconds: f64, months: i64) -> f64 {
     let day_start = (seconds / SECONDS_PER_DAY).floor() * SECONDS_PER_DAY;
     let time_of_day = seconds - day_start;
@@ -148,8 +149,22 @@ fn add_months(seconds: f64, months: i64) -> f64 {
     days_from_civil(ny, nm, nd) as f64 * SECONDS_PER_DAY + time_of_day
 }
 
-/// The step between consecutive stamps `x` and the period it implies.
-fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, usize)> {
+/// `seconds` moved by `months` calendar months onto day `anchor` of the
+/// month (the month's last day when it is shorter), keeping the time of
+/// day.
+fn add_months_on(seconds: f64, months: i64, anchor: u32) -> f64 {
+    let day_start = (seconds / SECONDS_PER_DAY).floor() * SECONDS_PER_DAY;
+    let time_of_day = seconds - day_start;
+    let (y, m, _) = ymd(seconds);
+    let total = y * 12 + i64::from(m) - 1 + months;
+    let (ny, nm) = (total.div_euclid(12), u32::try_from(total.rem_euclid(12)).unwrap_or(0) + 1);
+    days_from_civil(ny, nm, anchor.min(days_in_month(ny, nm))) as f64 * SECONDS_PER_DAY + time_of_day
+}
+
+/// The step between consecutive stamps `x`, the period it implies, and the
+/// position of the first step that differs from it (`None` when every
+/// step is the same).
+fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, usize, Option<usize>)> {
     if x.len() < 2 {
         return None;
     }
@@ -158,18 +173,28 @@ fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, us
     if !(step.is_finite() && step > 0.0) {
         return None;
     }
+    let first_irregular = diffs.iter().position(|d| (d - step).abs() > 1e-6 * step.max(1.0));
     let date = temporal.is_some_and(|t| matches!(t.format, TemporalFormat::Date | TemporalFormat::DateTime));
     if date {
         let days = step / SECONDS_PER_DAY;
-        // Calendar months: every step lands the same number of months later.
+        // Calendar months: every step lands the same number of months
+        // later, on the series' own day of the month (its largest, so that
+        // stamps on the 30th that fall on 28 February still count).
+        let anchor = x.iter().map(|&v| ymd(v).2).max().unwrap_or(1);
         for (months, lo, hi, period) in [(1, 28.0, 31.0, 12), (3, 89.0, 92.0, 4), (12, 365.0, 366.0, 1)] {
-            if (lo - 0.01..=hi + 0.01).contains(&days)
-                && x.windows(2).all(|w| (add_months(w[0], months) - w[1]).abs() < 1.0)
-            {
-                return Some((TimeStep::Months(months), period));
+            if (lo - 0.01..=hi + 0.01).contains(&days) {
+                let off = x.windows(2).position(|w| (add_months_on(w[0], months, anchor) - w[1]).abs() >= 1.0);
+                // Mostly whole months: the first step that is not one is a gap.
+                let misses = x.windows(2).filter(|w| (add_months_on(w[0], months, anchor) - w[1]).abs() >= 1.0).count();
+                if off.is_none() {
+                    return Some((TimeStep::Months(months, anchor), period, None));
+                }
+                if misses * 2 < diffs.len() {
+                    return Some((TimeStep::Months(months, anchor), 1, off));
+                }
             }
         }
-        let regular = diffs.iter().all(|d| (d - step).abs() <= 1e-6 * step.max(1.0));
+        let regular = first_irregular.is_none();
         let period = if !regular {
             1
         } else if (days - 7.0).abs() < 1e-9 {
@@ -181,10 +206,12 @@ fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, us
         } else {
             1
         };
-        return Some((TimeStep::Fixed(step), period));
+        return Some((TimeStep::Fixed(step), period, first_irregular));
     }
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b;
-    let period = if temporal.is_some() && close(step, 3600.0) {
+    let period = if first_irregular.is_some() {
+        1
+    } else if temporal.is_some() && close(step, 3600.0) {
         24
     } else if temporal.is_none() && close(step, 1.0 / 12.0) {
         12
@@ -193,7 +220,7 @@ fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, us
     } else {
         1
     };
-    Some((TimeStep::Fixed(step), period))
+    Some((TimeStep::Fixed(step), period, first_irregular))
 }
 
 /// Seasonal period implied by the time column's spacing over the rows that
@@ -204,7 +231,11 @@ fn spacing(x: &[f64], temporal: Option<TemporalDisplay>) -> Option<(TimeStep, us
 pub fn default_period(table: &DataTable, time: Option<usize>) -> usize {
     let Some(c) = time.and_then(|t| table.column(t)) else { return 1 };
     let Some(values) = c.as_numeric() else { return 1 };
-    let x: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let mut x: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    // A newest-first table is read bottom up, as the analyses do.
+    if x.len() >= 2 && x.windows(2).all(|w| w[1] < w[0]) {
+        x.reverse();
+    }
     spacing(&x, c.temporal()).map_or(1, |s| s.1)
 }
 
@@ -235,6 +266,9 @@ pub struct Series {
     /// column decreases down the table.
     pub reversed: bool,
     step: Option<TimeStep>,
+    /// Position of the first time step that differs from the others (a
+    /// missing period, or irregular stamps), when there is one.
+    irregular_at: Option<usize>,
 }
 
 impl Series {
@@ -311,12 +345,12 @@ impl Series {
                 )));
             }
         }
-        let (x, x_time, x_label, step, implied) = match stamps {
+        let (x, x_time, x_label, step, implied, irregular_at) = match stamps {
             Some((x, temporal, name)) => {
                 let s = spacing(&x, temporal);
-                (x, temporal, name, s.map(|s| s.0), s.map_or(1, |s| s.1))
+                (x, temporal, name, s.map(|s| s.0), s.map_or(1, |s| s.1), s.and_then(|s| s.2))
             }
-            None => ((1..=rows.len()).map(|i| i as f64).collect(), None, "Observation".to_owned(), None, 1),
+            None => ((1..=rows.len()).map(|i| i as f64).collect(), None, "Observation".to_owned(), None, 1, None),
         };
         let resolved = period.unwrap_or(implied).max(1);
         Ok(data
@@ -333,6 +367,7 @@ impl Series {
                 n_trimmed: n - rows.len(),
                 reversed,
                 step,
+                irregular_at,
             })
             .collect())
     }
@@ -357,7 +392,7 @@ impl Series {
         let last = self.x.last().copied().unwrap_or(0.0);
         (1..=h)
             .map(|k| match self.step {
-                Some(TimeStep::Months(m)) => add_months(last, m * k as i64),
+                Some(TimeStep::Months(m, anchor)) => add_months_on(last, m * k as i64, anchor),
                 Some(TimeStep::Fixed(s)) => last + s * k as f64,
                 None => last + k as f64,
             })
@@ -380,8 +415,8 @@ impl Series {
     pub fn season_label(&self, j: usize) -> String {
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         match (self.step, self.x.get(j)) {
-            (Some(TimeStep::Months(1)), Some(&x)) if self.period == 12 => MONTHS[ymd(x).1 as usize - 1].to_owned(),
-            (Some(TimeStep::Months(3)), Some(&x)) if self.period == 4 => format!("Q{}", (ymd(x).1 - 1) / 3 + 1),
+            (Some(TimeStep::Months(1, _)), Some(&x)) if self.period == 12 => MONTHS[ymd(x).1 as usize - 1].to_owned(),
+            (Some(TimeStep::Months(3, _)), Some(&x)) if self.period == 4 => format!("Q{}", (ymd(x).1 - 1) / 3 + 1),
             _ => format!("Season {}", j + 1),
         }
     }
@@ -437,6 +472,16 @@ impl Series {
         if self.reversed {
             text.push_str("; rows taken from the bottom of the table up (the time column runs backwards)");
         }
+        if let Some(k) = self.irregular_at {
+            text.push_str(&format!(
+                "; the time steps are not all equal (first between {} and {}, rows {} and {}), so the \
+                 observations are treated as equally spaced",
+                self.x_text(self.x[k]),
+                self.x_text(self.x[k + 1]),
+                self.rows[k] + 1,
+                self.rows[k + 1] + 1
+            ));
+        }
         text
     }
 }
@@ -482,6 +527,35 @@ mod tests {
         let next = s.future_x(2);
         assert_eq!(ymd(next[0]), (2022, 1, 1));
         assert_eq!(ymd(next[1]), (2022, 2, 1));
+    }
+
+    /// Stamps on the 30th (28 or 29 in February) are monthly (fix-plan
+    /// D33, 640); a newest-first table gives the same default period
+    /// (279); a missing month is named in the row description (641).
+    #[test]
+    fn thirtieth_of_month_newest_first_and_missing_months() {
+        let day = |y: i64, m: u32| days_from_civil(y, m, 30.min(days_in_month(y, m))) as f64 * SECONDS_PER_DAY;
+        let stamps: Vec<f64> = (0..36_i64).map(|k| day(2020 + k / 12, (k % 12) as u32 + 1)).collect();
+        let y = Column::numeric("y", (0..36).map(f64::from).collect());
+        let date = |v: Vec<f64>| Column::date_time("Month", v, TemporalDisplay::new(TemporalFormat::Date));
+        let t = DataTable::new("t", vec![date(stamps.clone()), y.clone()]).unwrap();
+        assert_eq!(default_period(&t, Some(0)), 12);
+        let s = Series::extract(&t, &RowStateManager::new(36), &SeriesInput { column: 1, time: Some(0), period: None })
+            .unwrap();
+        assert_eq!(s.period, 12);
+        assert_eq!(ymd(s.future_x(2)[1]), (2023, 2, 28));
+        let mut newest_first = stamps.clone();
+        newest_first.reverse();
+        let t = DataTable::new("t", vec![date(newest_first), y.clone()]).unwrap();
+        assert_eq!(default_period(&t, Some(0)), 12);
+        // March 2021 missing from the table.
+        let mut gap = stamps;
+        gap.remove(14);
+        let t = DataTable::new("t", vec![date(gap), Column::numeric("y", (0..35).map(f64::from).collect())]).unwrap();
+        let s = Series::extract(&t, &RowStateManager::new(35), &SeriesInput { column: 1, time: Some(0), period: None })
+            .unwrap();
+        assert_eq!(s.period, 1);
+        assert!(s.describe_rows().contains("rows 14 and 15"), "{}", s.describe_rows());
     }
 
     #[test]

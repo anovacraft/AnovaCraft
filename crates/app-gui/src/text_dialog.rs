@@ -217,8 +217,8 @@ impl TextDialog {
     }
 
     fn term_options(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.remove_stop_words, "Leave out common words (the, and, of, …)");
-        ui.checkbox(&mut self.stem, "Combine word forms (Porter stems: price, prices, priced)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.remove_stop_words, "Leave out common words (the, and, of, …)"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.stem, "Combine word forms (Porter stems: price, prices, priced)"));
         ui.horizontal(|ui| {
             ui.label("Keep terms found in at least");
             ui.add(egui::DragValue::new(&mut self.min_document_frequency).range(1..=1000));
@@ -233,8 +233,8 @@ impl TextDialog {
                         .desired_width(kit::em(ui) * 16.0),
                 );
             });
-            ui.checkbox(&mut self.case_fold, "Lower-case every word");
-            ui.checkbox(&mut self.keep_numbers, "Keep numbers as terms");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.case_fold, "Lower-case every word"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.keep_numbers, "Keep numbers as terms"));
             ui.horizontal(|ui| {
                 ui.label("Shortest term (characters):");
                 ui.add(egui::DragValue::new(&mut self.min_length).range(1..=20));
@@ -272,7 +272,7 @@ impl TextDialog {
             ui.add(egui::DragValue::new(&mut self.chart_terms).range(5..=60));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.phrases, "List phrases of up to");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.phrases, "List phrases of up to"));
             ui.add_enabled(self.phrases, egui::DragValue::new(&mut self.phrase_length).range(2..=6));
             ui.label("words seen at least");
             ui.add_enabled(self.phrases, egui::DragValue::new(&mut self.min_phrase_count).range(1..=1000));
@@ -331,7 +331,7 @@ impl TextDialog {
         self.term_options(ui);
         kit::more_options(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.custom_alpha, "Document–topic prior α:");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.custom_alpha, "Document–topic prior α:"));
                 if !self.custom_alpha {
                     self.alpha = 50.0 / self.topics.max(1) as f64;
                 }
@@ -372,7 +372,7 @@ impl TextDialog {
 
     fn sentiment(&mut self, ui: &mut egui::Ui) -> Readiness<ReportRequest> {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.negation, "Reverse words after a negation within");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.negation, "Reverse words after a negation within"));
             ui.add_enabled(self.negation, egui::DragValue::new(&mut self.negation_window).range(1..=6));
             ui.label("words");
         });

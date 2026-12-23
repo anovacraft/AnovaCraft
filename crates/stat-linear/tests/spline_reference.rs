@@ -12,6 +12,7 @@ const X: [f64; 12] = [1.2, 2.5, 3.1, 4.8, 5.0, 6.7, 7.3, 8.9, 9.4, 10.6, 11.2, 1
 const AT: [f64; 6] = [-1.0, 1.2, 3.0, 6.0, 12.8, 15.0];
 
 fn close(a: f64, b: f64, tol: f64) {
+    stat_core::accuracy::record_value(file!(), "value", a, b, tol * (1.0 + b.abs()));
     assert!((a - b).abs() <= tol * (1.0 + b.abs()), "{a} vs {b}");
 }
 

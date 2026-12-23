@@ -384,6 +384,23 @@ impl StatsApp {
         }
     }
 
+    /// Project `id` as [`project_file`](Self::project_file) writes it with
+    /// its layout, but each table without its values, and the tables
+    /// themselves (shared, not copied) in the same order: what recovery
+    /// saves hand to their writer thread, which puts the values back.
+    pub(super) fn project_file_shared(&self, id: u64) -> (ProjectFile, Vec<Arc<DataTable>>) {
+        let file = self.project_file_with(id, true, |d| ProjectTable {
+            id: d.table_id.clone(),
+            table: columns_only(&d.table),
+            rows: d.rows.clone(),
+            reports: d.reports.iter().map(Report::saved).collect(),
+            external: d.external.clone(),
+            lineage: d.lineage.clone(),
+        });
+        let tables = self.documents.iter().filter(|d| d.project == id).map(|d| Arc::clone(&d.table)).collect();
+        (file, tables)
+    }
+
     /// What decides whether project `id` has unsaved changes, cheaply:
     /// each table's data and row-state revisions (unique in the process, so
     /// equal numbers mean equal contents; the selection does not count) and
@@ -414,11 +431,12 @@ impl StatsApp {
     /// Project `id` as it is now counts as saved.
     pub(super) fn mark_project_saved(&mut self, id: u64) {
         let state = self.saved_state(id);
+        let state_for_recovery = state.clone();
         if let Some(p) = self.project_mut(id) {
             p.saved_state = Some(state);
         }
         self.modified_marks.remove(&id);
-        self.recovery_baseline(id);
+        self.recovery_baseline(id, state_for_recovery);
     }
 
     /// The lineage of a table made by `origin` from document `primary` (by
@@ -537,7 +555,18 @@ impl StatsApp {
         let Some(index) = self.documents.iter().position(|d| d.id == id) else { return };
         let doc = &self.documents[index];
         let name = doc.name().to_owned();
-        let file = self.project_file(doc.project, false);
+        // Only the sources' values are needed: other tables go without rows
+        // and no table carries its reports.
+        let sources: Vec<&TableId> =
+            doc.lineage.iter().flat_map(|l| l.sources.iter().flatten().map(|s| &s.table)).collect();
+        let file = self.project_file_with(doc.project, false, |d| ProjectTable {
+            id: d.table_id.clone(),
+            table: if sources.contains(&&d.table_id) { (*d.table).clone() } else { columns_only(&d.table) },
+            rows: if sources.contains(&&d.table_id) { d.rows.clone() } else { RowStateManager::new(0) },
+            reports: Vec::new(),
+            external: None,
+            lineage: d.lineage.clone(),
+        });
         let rerun = match file.rerun_origin(&doc.table_id) {
             Ok(rerun) => rerun,
             Err(e) => return self.error(format!("Could not update “{name}”: {e}")),
@@ -792,13 +821,12 @@ impl StatsApp {
             let edited = self.project_shows_modified(id);
             let name = self.project_name(id);
             let mut toggle = false;
-            ui.horizontal(|ui| {
-                let arrow = if collapsed { "▸" } else { "▾" };
+            crate::dialog_kit::sidebar_row(ui, |ui| {
                 let fold = if collapsed { "Show this project's tables" } else { "Fold this project's tables away" };
-                if ui.add(egui::Button::new(arrow).frame(false)).on_hover_text(fold).clicked() {
+                if crate::dialog_kit::fold_toggle(ui, !collapsed, &format!("Fold {name}’s tables")).on_hover_text(fold).clicked() {
                     toggle = true;
                 }
-                let label = format!("{name}{}", if edited { "\u{a0}•" } else { "" });
+                let mark = if edited { "\u{a0}•" } else { "" };
                 let dashboards = match n_dashboards {
                     0 => String::new(),
                     n => format!(" and {}", count(n, "dashboard", "dashboards")),
@@ -819,8 +847,14 @@ impl StatsApp {
                 if renaming::field(ui, target, Place::Sidebar, ui.available_width().min(220.0), actions) {
                     return;
                 }
+                // The name cut to the row's room (the unsaved mark kept after
+                // it): a name wider than the sidebar would widen every row.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let mark_width =
+                    ui.fonts(|f| f.layout_no_wrap(mark.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
+                let shown = crate::dialog_kit::fit_distinct(ui, &name, [], &font, ui.available_width() - mark_width - 2.0);
                 let response = ui
-                    .add(egui::Label::new(RichText::new(label).strong()).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(format!("{shown}{mark}")).strong()).sense(egui::Sense::click()))
                     .on_hover_text(tip);
                 if response.double_clicked() {
                     renaming::start(ui.ctx(), target, Place::Sidebar, &name);
@@ -829,7 +863,7 @@ impl StatsApp {
                 }
                 // Dropped on the project's name: out of every folder.
                 super::folders::drop_target(ui, &response, id, None, actions);
-                response.context_menu(|ui| project_menu(ui, members[0], id, (&name, Place::Sidebar), actions));
+                response.styled_context_menu(|ui| project_menu(ui, members[0], id, (&name, Place::Sidebar), actions));
             });
             if toggle {
                 if let Some(p) = self.project_mut(id) {
@@ -858,15 +892,14 @@ impl StatsApp {
         let doc = &self.documents[i];
         let edited = !in_tree && self.shows_modified(doc);
         let shown = i == self.shown && self.shown_dashboard().is_none();
-        let marker = if shown { "▶" } else { "  " };
         // A non-breaking space keeps the unsaved mark with the name's last word.
-        let label = format!("{marker} {}{}", doc.name(), if edited { "\u{a0}•" } else { "" });
+        let label = format!("{}{}", doc.name(), if edited { "\u{a0}•" } else { "" });
         let tip = edited_tooltip(
             format!("{}\nDouble-click to rename; right-click for save, export, rename and close", doc.tooltip(self.project(doc.project))),
             edited,
         );
         let scripts = self.project(doc.project).map_or(&[][..], |p| p.scripts.as_slice());
-        ui.horizontal(|ui| {
+        crate::dialog_kit::sidebar_row(ui, |ui| {
             if depth > 0 {
                 ui.add_space(12.0 * depth as f32);
             }
@@ -875,22 +908,33 @@ impl StatsApp {
             if renaming::field(ui, target, Place::Sidebar, ui.available_width().min(220.0), actions) {
                 return;
             }
-            let response =
-                ui.selectable_label(shown, label).interact(egui::Sense::click_and_drag()).on_hover_text(tip);
+            // The marks after the name (source changed, in a window) go at
+            // the right end first and the entry fills the room left, so the
+            // row never comes out wider than the sidebar (which would widen
+            // it every frame).
+            let response = ui
+                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.window_mark(ui, doc);
+                    self.stale_mark(ui, doc.id);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        crate::dialog_kit::sidebar_item(ui, shown, &label, self.documents.iter().map(Document::name))
+                    })
+                    .inner
+                })
+                .inner
+                .on_hover_text(tip);
             if response.double_clicked() {
                 renaming::start(ui.ctx(), target, Place::Sidebar, doc.name());
             } else if response.clicked() {
                 actions.push(Action::Activate(i));
             }
             self.table_drag(ui, &response, doc);
-            response.context_menu(|ui| {
+            response.styled_context_menu(|ui| {
                 renaming::menu_item(ui, target, Place::Sidebar, doc.name(), "this table");
                 document_context_menu(ui, i, scripts, several, actions);
                 ui.separator();
                 self.move_to_folder_menu(ui, doc.project, super::folders::TreeItem::Table(doc.id), actions);
             });
-            self.stale_mark(ui, doc.id);
-            self.window_mark(ui, doc);
         });
     }
 
@@ -929,10 +973,9 @@ impl StatsApp {
         let visuals = ui.visuals().clone();
         let accent = if holds_shown { theme::DIVIDER_ACTIVE } else { visuals.widgets.noninteractive.fg_stroke.color };
         egui::Frame::new()
-            .fill(visuals.extreme_bg_color)
-            .stroke(egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color))
-            .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 })
-            .inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 3 })
+            .stroke(egui::Stroke::new(1.0_f32, theme::Chrome::of(ui).separator))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let arrow = if folded { "▸" } else { "▾" };
@@ -966,7 +1009,7 @@ impl StatsApp {
                         } else if header.clicked() {
                             toggle = true;
                         }
-                        header.context_menu(|ui| project_menu(ui, members[0], id, (&name, Place::Tabs), actions));
+                        header.styled_context_menu(|ui| project_menu(ui, members[0], id, (&name, Place::Tabs), actions));
                     }
                     for &i in &members {
                         if !folded || (shown_dashboard.is_none() && i == self.shown) {
@@ -991,18 +1034,20 @@ impl StatsApp {
         let has_dashboards = self.project(doc.project).is_some_and(|p| !p.dashboards.is_empty());
         let grouped = (members.len() > 1 || has_dashboards).then_some(doc.project);
         let selected = i == self.shown && self.shown_dashboard().is_none();
-        let fill = if selected { ui.visuals().selection.bg_fill } else { ui.visuals().faint_bg_color };
-        let stroke = if selected {
-            egui::Stroke::new(1.5_f32, theme::DIVIDER_ACTIVE)
+        // The shown tab is raised on the strip like a selected segment; the
+        // others sit flat on it.
+        let chrome = theme::Chrome::of(ui);
+        let (fill, stroke) = if selected {
+            (chrome.control, egui::Stroke::new(1.0_f32, chrome.control_edge))
         } else {
-            ui.visuals().widgets.noninteractive.bg_stroke
+            (egui::Color32::TRANSPARENT, egui::Stroke::NONE)
         };
         let scripts = self.project(doc.project).map_or(&[][..], |p| p.scripts.as_slice());
         egui::Frame::new()
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 })
-            .inner_margin(egui::Margin::symmetric(8, 3))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let edited = grouped.is_none() && self.shows_modified(doc);
@@ -1022,7 +1067,7 @@ impl StatsApp {
                         if tab.middle_clicked() {
                             actions.push(Action::Close(i));
                         }
-                        tab.context_menu(|ui| {
+                        tab.styled_context_menu(|ui| {
                             renaming::menu_item(ui, target, Place::Tabs, doc.name(), "this table");
                             document_context_menu(ui, i, scripts, several, actions);
                         });
@@ -1031,7 +1076,10 @@ impl StatsApp {
                     self.window_mark(ui, doc);
                     let close =
                         if several.is_some() { "Remove this table from the project" } else { "Close this dataset" };
-                    if ui.small_button("×").on_hover_text(close).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("×").color(chrome.tertiary)).frame(false).small())
+                        .on_hover_text(close)
+                        .clicked()
+                    {
                         actions.push(Action::Close(i));
                     }
                 });
@@ -1070,7 +1118,7 @@ impl StatsApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 if !made.is_empty() {
                     let (tables, were, keep) = if made.len() == 1 {
                         ("Another table", "was", "keeps its")
@@ -1127,7 +1175,7 @@ impl StatsApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.label(message);
                 ui.add_space(8.0);

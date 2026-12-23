@@ -266,16 +266,27 @@ impl DeclaredDesign {
         // levels, which become 0 and 1 in sorted order.
         let mut labels: Vec<Option<(String, String)>> = Vec::new();
         let mut owned: Vec<(String, Vec<f64>)> = Vec::new();
+        // Whether each row has a setting of each factor (an excluded run's
+        // label that is not one of the two levels still counts as a setting).
+        let mut present: Vec<Vec<bool>> = Vec::new();
         for f in &request.factors {
             let c = table.column(f.column).ok_or_else(|| invalid(format!("no column {}", f.column)))?;
             match c.as_numeric().filter(|_| c.level == stat_data::MeasurementLevel::Continuous) {
                 Some(v) => {
+                    present.push(v.iter().map(|x| x.is_finite()).collect());
                     owned.push((c.name.clone(), v.to_vec()));
                     labels.push(None);
                 }
                 None => {
                     let text: Vec<String> = (0..table.n_rows()).map(|r| c.level_text(r)).collect();
-                    let mut distinct: Vec<&String> = text.iter().filter(|t| !t.is_empty()).collect();
+                    // Levels of the runs in use: excluding a run with a
+                    // mistyped level removes that level.
+                    let mut distinct: Vec<&String> = text
+                        .iter()
+                        .enumerate()
+                        .filter(|(r, t)| !t.is_empty() && !states.is_excluded(*r))
+                        .map(|(_, t)| t)
+                        .collect();
                     distinct.sort_by(|a, b| stat_data::table_ops::natural_order(a, b));
                     distinct.dedup();
                     if distinct.len() != 2 {
@@ -289,15 +300,16 @@ impl DeclaredDesign {
                     let v = text
                         .iter()
                         .map(|t| {
-                            if t.is_empty() {
-                                f64::NAN
-                            } else if *t == lo {
+                            if *t == lo {
                                 0.0
-                            } else {
+                            } else if *t == hi {
                                 1.0
+                            } else {
+                                f64::NAN
                             }
                         })
                         .collect();
+                    present.push(text.iter().map(|t| !t.is_empty()).collect());
                     owned.push((c.name.clone(), v));
                     labels.push(Some((lo, hi)));
                 }
@@ -355,7 +367,9 @@ impl DeclaredDesign {
                 .iter()
                 .map(|(_, v)| rows.iter().filter(|&&r| v[r].is_finite()).count())
                 .collect(),
-            n_excluded: complete.len() - rows.len(),
+            n_excluded: (0..table.n_rows())
+                .filter(|&r| states.is_excluded(r) && present.iter().all(|p| p[r]))
+                .count(),
             plots: None,
         }
         .with_plots(table, request, &rows)
@@ -750,6 +764,14 @@ mod tests {
         assert!(note.contains("orthogonal"), "the 2² is orthogonal: {note}");
         let e = DeclaredDesign::run(&t, &states, &DesignDeclarationRequest::new(&[2], &[])).unwrap_err();
         assert!(e.to_string().contains("3 levels"), "{e}");
+        // Excluding the one run with the stray level leaves two levels
+        // (fix-plan D27, 236).
+        let mut states = RowStateManager::new(4);
+        states.set_excluded([1], true);
+        let d = DeclaredDesign::run(&t, &states, &DesignDeclarationRequest::new(&[0, 2], &[])).unwrap();
+        assert_eq!(d.coded_runs().len(), 3);
+        let SectionContent::Table(roles) = &d.sections()[0].content else { panic!() };
+        assert_eq!((roles.rows[1][2].as_str(), roles.rows[1][3].as_str()), ("x", "z"));
     }
 
     /// A declared split-split-plot design: the plots, the factors fixed

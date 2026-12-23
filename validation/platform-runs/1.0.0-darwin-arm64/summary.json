@@ -1,0 +1,1797 @@
+{
+ "environment": {
+  "version": "1.0.0",
+  "commit": "d2ad2078",
+  "platform": "darwin-arm64",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "profile": "dist",
+  "app": "dist/AnovaCraft.app/Contents/MacOS/AnovaCraft",
+  "app_sha256": "00681abd159fd1947217da15a97611cb287e760471275ee5ec20aa74377e6f82",
+  "os": "macOS 27.2.1",
+  "cpu": "Apple M6",
+  "python": "3.15.2",
+  "date": "2026-12-22",
+  "scope": "full"
+ },
+ "totals": {
+  "checks": 197815,
+  "pass": 197815,
+  "fail": 0,
+  "min_lre": 0.0,
+  "median_lre": 13.97,
+  "min_margin": 0.0
+ },
+ "layers": {
+  "direct": {
+   "checks": 143,
+   "pass": 143,
+   "fail": 0,
+   "min_lre": 9.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "reference agreement": {
+   "checks": 1009,
+   "pass": 1009,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "report (display-rounded)": {
+   "checks": 254,
+   "pass": 254,
+   "fail": 0,
+   "min_lre": 0.87,
+   "median_lre": 6.49,
+   "min_margin": 0.16
+  },
+  "report (full precision)": {
+   "checks": 254,
+   "pass": 254,
+   "fail": 0,
+   "min_lre": 2.17,
+   "median_lre": 15.0,
+   "min_margin": 0.87
+  },
+  "unit and integration tests": {
+   "checks": 196155,
+   "pass": 196155,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 13.96,
+   "min_margin": 0.0
+  }
+ },
+ "sections": {
+  "Additions of 2026-10-19 (roadmap §23–30 and fixes)": {
+   "checks": 86518,
+   "pass": 86518,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 13.96,
+   "min_margin": 0.0
+  },
+  "Bayesian analysis (`stat-bayes`)": {
+   "checks": 345,
+   "pass": 345,
+   "fail": 0,
+   "min_lre": 1.36,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Compare": {
+   "checks": 136,
+   "pass": 136,
+   "fail": 0,
+   "min_lre": 1.45,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Count, proportion, cost, rare-event, quantile and robust regression (Model menu, `regression-model`)": {
+   "checks": 5808,
+   "pass": 5808,
+   "fail": 0,
+   "min_lre": 3.59,
+   "median_lre": 8.02,
+   "min_margin": 0.05
+  },
+  "Describe": {
+   "checks": 76,
+   "pass": 76,
+   "fail": 0,
+   "min_lre": 3.27,
+   "median_lre": 13.0,
+   "min_margin": 0.12
+  },
+  "Design of experiments": {
+   "checks": 54,
+   "pass": 54,
+   "fail": 0,
+   "min_lre": 1.39,
+   "median_lre": 15.0,
+   "min_margin": 0.09
+  },
+  "Graph builder statistics (`stat-viz`)": {
+   "checks": 2880,
+   "pass": 2880,
+   "fail": 0,
+   "min_lre": 0.97,
+   "median_lre": 15.0,
+   "min_margin": 0.07
+  },
+  "Images (Series and Signals ▸ Images)": {
+   "checks": 46988,
+   "pass": 46988,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 13.43,
+   "min_margin": 0.0
+  },
+  "Independent black-box validation": {
+   "checks": 651,
+   "pass": 651,
+   "fail": 0,
+   "min_lre": 0.87,
+   "median_lre": 15.0,
+   "min_margin": 0.16
+  },
+  "Model": {
+   "checks": 5976,
+   "pass": 5976,
+   "fail": 0,
+   "min_lre": 3.27,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Model explanations (`stat_predictive::explain`, `app_model::model_explanation`)": {
+   "checks": 1214,
+   "pass": 1214,
+   "fail": 0,
+   "min_lre": 13.75,
+   "median_lre": 15.0,
+   "min_margin": 3.04
+  },
+  "Multivariate": {
+   "checks": 19115,
+   "pass": 19115,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "NIST Statistical Reference Datasets": {
+   "checks": 976,
+   "pass": 976,
+   "fail": 0,
+   "min_lre": 2.7,
+   "median_lre": 11.11,
+   "min_margin": 0.12
+  },
+  "Probability distributions and numerical kernels (`stat-core`)": {
+   "checks": 1623,
+   "pass": 1623,
+   "fail": 0,
+   "min_lre": 11.82,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Quality": {
+   "checks": 766,
+   "pass": 766,
+   "fail": 0,
+   "min_lre": 3.0,
+   "median_lre": 14.53,
+   "min_margin": 0.0
+  },
+  "Statistics file import (`app_model::foreign_data`; File ▸ Open)": {
+   "checks": 757,
+   "pass": 757,
+   "fail": 0,
+   "min_lre": 7.4,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Text analysis": {
+   "checks": 1294,
+   "pass": 1294,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "Time Series": {
+   "checks": 26197,
+   "pass": 26197,
+   "fail": 0,
+   "min_lre": 2.35,
+   "median_lre": 14.56,
+   "min_margin": 0.0
+  }
+ },
+ "sources": {
+  "blackbox-validation/01_distributions": {
+   "checks": 39,
+   "pass": 39,
+   "fail": 0,
+   "min_lre": 14.28,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/07_direct_functions": {
+   "checks": 35,
+   "pass": 35,
+   "fail": 0,
+   "min_lre": 12.88,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/11_signal_numerical": {
+   "checks": 11,
+   "pass": 11,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/12_p2_noncentral_dists": {
+   "checks": 15,
+   "pass": 15,
+   "fail": 0,
+   "min_lre": 13.32,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/24_doe": {
+   "checks": 3,
+   "pass": 3,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/25_resamp_sig_img": {
+   "checks": 23,
+   "pass": 23,
+   "fail": 0,
+   "min_lre": 9.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/26_subvariants": {
+   "checks": 1,
+   "pass": 1,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/27_data_formulas_mi": {
+   "checks": 16,
+   "pass": 16,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": null
+  },
+  "blackbox-validation/acceptance_sampling": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.52,
+   "median_lre": 9.76,
+   "min_margin": 2.01
+  },
+  "blackbox-validation/adaptive_splines_mars": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 13.0
+  },
+  "blackbox-validation/adv_n2_onesample": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/adv_scale_1e100": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 6.13,
+   "median_lre": 15.0,
+   "min_margin": 3.13
+  },
+  "blackbox-validation/adv_scale_1e_100": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 6.13,
+   "median_lre": 15.0,
+   "min_margin": 3.13
+  },
+  "blackbox-validation/anom_means": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 6.02,
+   "median_lre": 15.0,
+   "min_margin": 3.03
+  },
+  "blackbox-validation/anova_shifted_1e8": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.65,
+   "median_lre": 15.0,
+   "min_margin": 2.65
+  },
+  "blackbox-validation/anova_unbalanced_biv": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 6.13,
+   "median_lre": 10.56,
+   "min_margin": 3.43
+  },
+  "blackbox-validation/anova_unbalanced_lm": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 0.87,
+   "median_lre": 15.0,
+   "min_margin": 0.22
+  },
+  "blackbox-validation/attr_chart_c": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/attribute_agreement": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/attribute_capability": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.88,
+   "median_lre": 14.42,
+   "min_margin": 1.89
+  },
+  "blackbox-validation/attribute_chart_p": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/attribute_gauge": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/auc_bailer": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.64,
+   "median_lre": 15.0,
+   "min_margin": 1.95
+  },
+  "blackbox-validation/bayes_mean_jeffreys": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/bayes_prop_flat": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.45,
+   "median_lre": 10.32,
+   "min_margin": 2.88
+  },
+  "blackbox-validation/bayes_prop_jeffreys": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.26,
+   "median_lre": 10.13,
+   "min_margin": 2.56
+  },
+  "blackbox-validation/bayes_rate_jeffreys": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/bayes_two_prop_diff": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.0,
+   "median_lre": 10.0,
+   "min_margin": 2.3
+  },
+  "blackbox-validation/bayesian_linear_model": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.84,
+   "median_lre": 9.92,
+   "min_margin": 1.84
+  },
+  "blackbox-validation/bayesian_model_hmc": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 2.5,
+   "median_lre": 2.9,
+   "min_margin": 1.41
+  },
+  "blackbox-validation/bf_onesample_jzs": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.02,
+   "median_lre": 7.66,
+   "min_margin": 1.73
+  },
+  "blackbox-validation/bootstrap_dist": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/clustering_hier": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/clustering_kmeans": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/cmp_fieller": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.73,
+   "median_lre": 10.36,
+   "min_margin": 3.03
+  },
+  "blackbox-validation/competing_risks": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.33,
+   "median_lre": 10.16,
+   "min_margin": 2.63
+  },
+  "blackbox-validation/contingency_2x2_biv": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 6.31,
+   "median_lre": 10.66,
+   "min_margin": 3.61
+  },
+  "blackbox-validation/contingency_2x2_exact": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 2.85,
+   "median_lre": 8.61,
+   "min_margin": 0.16
+  },
+  "blackbox-validation/control_chart_xbar_r": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 13.32,
+   "median_lre": 14.16,
+   "min_margin": 10.62
+  },
+  "blackbox-validation/correlations_3var": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.32,
+   "median_lre": 9.71,
+   "min_margin": 1.44
+  },
+  "blackbox-validation/cox_ph_breslow": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.24,
+   "median_lre": 10.12,
+   "min_margin": 2.55
+  },
+  "blackbox-validation/cox_ph_efron": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.77,
+   "median_lre": 9.9,
+   "min_margin": 2.1
+  },
+  "blackbox-validation/crossover_bioeq": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 4.5,
+   "median_lre": 10.57,
+   "min_margin": 1.9
+  },
+  "blackbox-validation/curve_calculus_rep": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.73,
+   "median_lre": 9.48,
+   "min_margin": 1.74
+  },
+  "blackbox-validation/cusum_chart": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.08,
+   "median_lre": 10.04,
+   "min_margin": 2.1
+  },
+  "blackbox-validation/design_evaluation": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/dose_response_probit": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.82,
+   "median_lre": 14.78,
+   "min_margin": 3.12
+  },
+  "blackbox-validation/edge_constant": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/edge_missing": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/embedding_mds": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/ewma_chart": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.08,
+   "median_lre": 15.0,
+   "min_margin": 2.09
+  },
+  "blackbox-validation/factorial_rm": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.64,
+   "median_lre": 9.76,
+   "min_margin": 1.94
+  },
+  "blackbox-validation/gauge_linearity": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/gauge_repeatability": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 3.88,
+   "median_lre": 9.79,
+   "min_margin": 1.21
+  },
+  "blackbox-validation/gauge_study_crossed": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 14.76,
+   "median_lre": 15.0,
+   "min_margin": 12.27
+  },
+  "blackbox-validation/glm_gamma_log": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 6.35,
+   "median_lre": 10.71,
+   "min_margin": 3.65
+  },
+  "blackbox-validation/glm_logistic": {
+   "checks": 10,
+   "pass": 10,
+   "fail": 0,
+   "min_lre": 5.53,
+   "median_lre": 10.63,
+   "min_margin": 2.83
+  },
+  "blackbox-validation/glm_poisson": {
+   "checks": 10,
+   "pass": 10,
+   "fail": 0,
+   "min_lre": 5.72,
+   "median_lre": 10.49,
+   "min_margin": 3.02
+  },
+  "blackbox-validation/glm_probit": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.63,
+   "median_lre": 9.57,
+   "min_margin": 2.93
+  },
+  "blackbox-validation/goodness_of_fit_mendel": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.07,
+   "median_lre": 10.04,
+   "min_margin": 2.38
+  },
+  "blackbox-validation/hald_best_subsets": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 14.7,
+   "median_lre": 14.85,
+   "min_margin": 8.7
+  },
+  "blackbox-validation/hf_quantile_type_1": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_2": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_3": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_4": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_5": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_6": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_7": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/hf_quantile_type_8": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.93,
+   "median_lre": 15.0,
+   "min_margin": 2.93
+  },
+  "blackbox-validation/hf_quantile_type_9": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/imputation_em": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.49,
+   "median_lre": 4.49,
+   "min_margin": 1.79
+  },
+  "blackbox-validation/intraclass_corr": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.86,
+   "median_lre": 9.97,
+   "min_margin": 2.34
+  },
+  "blackbox-validation/item_analysis_alpha": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.32,
+   "median_lre": 9.66,
+   "min_margin": 1.63
+  },
+  "blackbox-validation/manova_oneway": {
+   "checks": 8,
+   "pass": 8,
+   "fail": 0,
+   "min_lre": 4.72,
+   "median_lre": 10.19,
+   "min_margin": 2.03
+  },
+  "blackbox-validation/many_tests_welch": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/method_comparison": {
+   "checks": 8,
+   "pass": 8,
+   "fail": 0,
+   "min_lre": 5.65,
+   "median_lre": 15.0,
+   "min_margin": 2.95
+  },
+  "blackbox-validation/mi_pooled_lm": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 2.17,
+   "median_lre": 2.17,
+   "min_margin": 0.87
+  },
+  "blackbox-validation/mixed_oneway_reml": {
+   "checks": 8,
+   "pass": 8,
+   "fail": 0,
+   "min_lre": 6.21,
+   "median_lre": 8.7,
+   "min_margin": 3.51
+  },
+  "blackbox-validation/mixed_paired_reml": {
+   "checks": 10,
+   "pass": 10,
+   "fail": 0,
+   "min_lre": 6.04,
+   "median_lre": 7.39,
+   "min_margin": 3.34
+  },
+  "blackbox-validation/mixture_model_quad": {
+   "checks": 8,
+   "pass": 8,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/model_comparison": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 14.42,
+   "median_lre": 14.71,
+   "min_margin": 10.42
+  },
+  "blackbox-validation/multi_vari": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/multiple_response": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.0,
+   "median_lre": 5.15,
+   "min_margin": 1.06
+  },
+  "blackbox-validation/multiway_table": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/nested_comparison": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/nist_longley": {
+   "checks": 18,
+   "pass": 18,
+   "fail": 0,
+   "min_lre": 5.52,
+   "median_lre": 11.53,
+   "min_margin": 2.82
+  },
+  "blackbox-validation/nist_norris": {
+   "checks": 10,
+   "pass": 10,
+   "fail": 0,
+   "min_lre": 5.5,
+   "median_lre": 10.29,
+   "min_margin": 1.52
+  },
+  "blackbox-validation/nist_numacc_dist": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 7.7,
+   "median_lre": 11.63,
+   "min_margin": 0.88
+  },
+  "blackbox-validation/nist_wampler1": {
+   "checks": 12,
+   "pass": 12,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/nl_exponential": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.71,
+   "median_lre": 9.42,
+   "min_margin": 3.02
+  },
+  "blackbox-validation/nl_michaelis_menten": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.86,
+   "median_lre": 8.55,
+   "min_margin": 3.17
+  },
+  "blackbox-validation/nominal_logistic": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.97,
+   "median_lre": 11.04,
+   "min_margin": 3.27
+  },
+  "blackbox-validation/one_sample_t": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 2.55,
+   "median_lre": 9.77,
+   "min_margin": 0.26
+  },
+  "blackbox-validation/ordinal_logistic": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.87,
+   "median_lre": 8.17,
+   "min_margin": 3.17
+  },
+  "blackbox-validation/outlier_distances": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.87,
+   "median_lre": 9.94,
+   "min_margin": 2.21
+  },
+  "blackbox-validation/paired_sleep": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 1.94,
+   "median_lre": 14.31,
+   "min_margin": 0.23
+  },
+  "blackbox-validation/paired_sleep_stacked": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 1.94,
+   "median_lre": 14.31,
+   "min_margin": 0.23
+  },
+  "blackbox-validation/pareto_chart": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/pca_cor_3var": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.39,
+   "median_lre": 10.19,
+   "min_margin": 2.69
+  },
+  "blackbox-validation/pca_cov_3var": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.93,
+   "median_lre": 10.46,
+   "min_margin": 3.23
+  },
+  "blackbox-validation/permutation_test_exact": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/pk_nca_linear": {
+   "checks": 10,
+   "pass": 10,
+   "fail": 0,
+   "min_lre": 4.53,
+   "median_lre": 15.0,
+   "min_margin": 1.84
+  },
+  "blackbox-validation/power_one_sample_z": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.42,
+   "median_lre": 9.71,
+   "min_margin": 1.74
+  },
+  "blackbox-validation/power_one_sample_z_n": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/power_t1": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.11,
+   "median_lre": 10.05,
+   "min_margin": 2.43
+  },
+  "blackbox-validation/principal_coords": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/process_capability": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 3.45,
+   "median_lre": 7.46,
+   "min_margin": 0.83
+  },
+  "blackbox-validation/proportions_one_sample": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/rates_one_sample": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.3
+  },
+  "blackbox-validation/reliability_growth": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.04,
+   "median_lre": 10.26,
+   "min_margin": 2.35
+  },
+  "blackbox-validation/reliability_test_plan": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/repairable_systems": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.7,
+   "median_lre": 9.85,
+   "min_margin": 1.71
+  },
+  "blackbox-validation/report": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 5.72,
+   "median_lre": 10.36,
+   "min_margin": null
+  },
+  "blackbox-validation/response_surface": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/screening_linear": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/sentiment_analysis": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/several_responses": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/signal_to_noise": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 4.8,
+   "median_lre": 9.9,
+   "min_margin": 2.11
+  },
+  "blackbox-validation/spectrum_peaks_rep": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 9.0
+  },
+  "blackbox-validation/stratified_cmh": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.48,
+   "median_lre": 10.49,
+   "min_margin": 2.78
+  },
+  "blackbox-validation/surv_reg_exp": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.46,
+   "median_lre": 10.59,
+   "min_margin": 2.76
+  },
+  "blackbox-validation/survival_km_logrank": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.45,
+   "median_lre": 15.0,
+   "min_margin": 2.76
+  },
+  "blackbox-validation/survival_regression_weib": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.19,
+   "median_lre": 7.58,
+   "min_margin": 2.49
+  },
+  "blackbox-validation/treatment_effects_dr": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 3.3,
+   "median_lre": 3.3,
+   "min_margin": 1.3
+  },
+  "blackbox-validation/trend_models_lin": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/ts_arima_100": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 4.34,
+   "median_lre": 6.99,
+   "min_margin": 2.04
+  },
+  "blackbox-validation/ts_decomp_add": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 12.0
+  },
+  "blackbox-validation/ts_series_desc": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 4.25,
+   "median_lre": 10.0,
+   "min_margin": 1.56
+  },
+  "blackbox-validation/two_sample_bivariate": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 4.08,
+   "median_lre": 10.22,
+   "min_margin": 1.13
+  },
+  "blackbox-validation/two_sample_compare": {
+   "checks": 6,
+   "pass": 6,
+   "fail": 0,
+   "min_lre": 5.45,
+   "median_lre": 10.58,
+   "min_margin": 2.6
+  },
+  "blackbox-validation/warranty_returns": {
+   "checks": 2,
+   "pass": 2,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 11.0
+  },
+  "blackbox-validation/weibull_mle_placebo": {
+   "checks": 4,
+   "pass": 4,
+   "fail": 0,
+   "min_lre": 5.36,
+   "median_lre": 8.92,
+   "min_margin": 2.66
+  },
+  "crates/app-model/tests/foreign_files.rs": {
+   "checks": 757,
+   "pass": 757,
+   "fail": 0,
+   "min_lre": 7.4,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/app-model/tests/model_comparisons.rs": {
+   "checks": 73,
+   "pass": 73,
+   "fail": 0,
+   "min_lre": 1.37,
+   "median_lre": 6.61,
+   "min_margin": 0.43
+  },
+  "crates/app-model/tests/screening.rs": {
+   "checks": 88,
+   "pass": 88,
+   "fail": 0,
+   "min_lre": 6.89,
+   "median_lre": 14.56,
+   "min_margin": 1.16
+  },
+  "crates/stat-bayes/tests/bayes_factor_reference.rs": {
+   "checks": 28,
+   "pass": 28,
+   "fail": 0,
+   "min_lre": 2.49,
+   "median_lre": 12.75,
+   "min_margin": 0.06
+  },
+  "crates/stat-bayes/tests/nuts_simulation.rs": {
+   "checks": 317,
+   "pass": 317,
+   "fail": 0,
+   "min_lre": 1.36,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-core/tests/distribution_sweep.rs": {
+   "checks": 1623,
+   "pass": 1623,
+   "fail": 0,
+   "min_lre": 11.82,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-discrete/tests/negative_binomial_reference.rs": {
+   "checks": 16,
+   "pass": 16,
+   "fail": 0,
+   "min_lre": 5.92,
+   "median_lre": 7.47,
+   "min_margin": 1.94
+  },
+  "crates/stat-discrete/tests/probit_reference.rs": {
+   "checks": 232,
+   "pass": 232,
+   "fail": 0,
+   "min_lre": 5.49,
+   "median_lre": 11.39,
+   "min_margin": 1.49
+  },
+  "crates/stat-discrete/tests/regression_models_reference.rs": {
+   "checks": 5594,
+   "pass": 5594,
+   "fail": 0,
+   "min_lre": 3.59,
+   "median_lre": 7.98,
+   "min_margin": 0.05
+  },
+  "crates/stat-discrete/tests/stratified_reference.rs": {
+   "checks": 49,
+   "pass": 49,
+   "fail": 0,
+   "min_lre": 12.85,
+   "median_lre": 15.0,
+   "min_margin": 3.0
+  },
+  "crates/stat-discrete/tests/treatment_effects_reference.rs": {
+   "checks": 2192,
+   "pass": 2192,
+   "fail": 0,
+   "min_lre": 2.76,
+   "median_lre": 15.0,
+   "min_margin": 1.25
+  },
+  "crates/stat-doe/tests/published_optimal_designs.rs": {
+   "checks": 54,
+   "pass": 54,
+   "fail": 0,
+   "min_lre": 1.39,
+   "median_lre": 15.0,
+   "min_margin": 0.09
+  },
+  "crates/stat-functional/tests/reference.rs": {
+   "checks": 17888,
+   "pass": 17888,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-inference/tests/bootstrap_simulation.rs": {
+   "checks": 23,
+   "pass": 23,
+   "fail": 0,
+   "min_lre": 1.45,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-inference/tests/nca_reference.rs": {
+   "checks": 951,
+   "pass": 951,
+   "fail": 0,
+   "min_lre": 13.36,
+   "median_lre": 15.0,
+   "min_margin": 3.36
+  },
+  "crates/stat-inference/tests/resampling.rs": {
+   "checks": 64,
+   "pass": 64,
+   "fail": 0,
+   "min_lre": 13.45,
+   "median_lre": 15.0,
+   "min_margin": 3.0
+  },
+  "crates/stat-linear/tests/curve_fitting_reference.rs": {
+   "checks": 41,
+   "pass": 41,
+   "fail": 0,
+   "min_lre": 6.69,
+   "median_lre": 9.12,
+   "min_margin": 0.01
+  },
+  "crates/stat-linear/tests/marginal_reference.rs": {
+   "checks": 203,
+   "pass": 203,
+   "fail": 0,
+   "min_lre": 1.98,
+   "median_lre": 14.61,
+   "min_margin": 1.2
+  },
+  "crates/stat-linear/tests/method_stability_reference.rs": {
+   "checks": 66,
+   "pass": 66,
+   "fail": 0,
+   "min_lre": 3.92,
+   "median_lre": 13.51,
+   "min_margin": 0.15
+  },
+  "crates/stat-linear/tests/nonlinear_reference.rs": {
+   "checks": 183,
+   "pass": 183,
+   "fail": 0,
+   "min_lre": 8.02,
+   "median_lre": 10.38,
+   "min_margin": 0.58
+  },
+  "crates/stat-linear/tests/quantile_robust_reference.rs": {
+   "checks": 214,
+   "pass": 214,
+   "fail": 0,
+   "min_lre": 7.06,
+   "median_lre": 14.68,
+   "min_margin": 2.77
+  },
+  "crates/stat-linear/tests/spline_reference.rs": {
+   "checks": 127,
+   "pass": 127,
+   "fail": 0,
+   "min_lre": 13.14,
+   "median_lre": 15.0,
+   "min_margin": 1.04
+  },
+  "crates/stat-mixed/tests/extensions.rs": {
+   "checks": 96,
+   "pass": 96,
+   "fail": 0,
+   "min_lre": 2.48,
+   "median_lre": 7.0,
+   "min_margin": 0.14
+  },
+  "crates/stat-mixed/tests/reference.rs": {
+   "checks": 16,
+   "pass": 16,
+   "fail": 0,
+   "min_lre": 6.52,
+   "median_lre": 7.68,
+   "min_margin": 1.08
+  },
+  "crates/stat-multivariate/src/multiple_imputation/tests.rs": {
+   "checks": 646,
+   "pass": 646,
+   "fail": 0,
+   "min_lre": 1.65,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-multivariate/tests/imputation_reference.rs": {
+   "checks": 468,
+   "pass": 468,
+   "fail": 0,
+   "min_lre": 9.93,
+   "median_lre": 15.0,
+   "min_margin": 2.48
+  },
+  "crates/stat-multivariate/tests/kmeans_reference.rs": {
+   "checks": 113,
+   "pass": 113,
+   "fail": 0,
+   "min_lre": 14.07,
+   "median_lre": 15.0,
+   "min_margin": 3.0
+  },
+  "crates/stat-predictive/tests/explain_reference.rs": {
+   "checks": 1214,
+   "pass": 1214,
+   "fail": 0,
+   "min_lre": 13.75,
+   "median_lre": 15.0,
+   "min_margin": 3.04
+  },
+  "crates/stat-predictive/tests/gaussian_process_reference.rs": {
+   "checks": 71,
+   "pass": 71,
+   "fail": 0,
+   "min_lre": 8.67,
+   "median_lre": 13.32,
+   "min_margin": 2.1
+  },
+  "crates/stat-predictive/tests/neural_reference.rs": {
+   "checks": 946,
+   "pass": 946,
+   "fail": 0,
+   "min_lre": 10.29,
+   "median_lre": 15.0,
+   "min_margin": 2.0
+  },
+  "crates/stat-predictive/tests/seeded_reproducibility.rs": {
+   "checks": 2462,
+   "pass": 2462,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-predictive/tests/sklearn_reference.rs": {
+   "checks": 1812,
+   "pass": 1812,
+   "fail": 0,
+   "min_lre": 5.16,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-quality/tests/attribute_agreement_reference.rs": {
+   "checks": 248,
+   "pass": 248,
+   "fail": 0,
+   "min_lre": 3.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-quality/tests/gauge_reference.rs": {
+   "checks": 77,
+   "pass": 77,
+   "fail": 0,
+   "min_lre": 4.61,
+   "median_lre": 7.16,
+   "min_margin": 1.61
+  },
+  "crates/stat-quality/tests/monitoring_limits_reference.rs": {
+   "checks": 27,
+   "pass": 27,
+   "fail": 0,
+   "min_lre": 4.17,
+   "median_lre": 9.21,
+   "min_margin": 0.17
+  },
+  "crates/stat-quality/tests/pca_chart_reference.rs": {
+   "checks": 414,
+   "pass": 414,
+   "fail": 0,
+   "min_lre": 10.89,
+   "median_lre": 14.28,
+   "min_margin": 1.89
+  },
+  "crates/stat-signal/tests/curves_reference.rs": {
+   "checks": 6065,
+   "pass": 6065,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-signal/tests/image2d_reference.rs": {
+   "checks": 46988,
+   "pass": 46988,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 13.43,
+   "min_margin": 0.0
+  },
+  "crates/stat-signal/tests/reference.rs": {
+   "checks": 72362,
+   "pass": 72362,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 13.84,
+   "min_margin": 0.0
+  },
+  "crates/stat-strd/tests/anova_certified.rs": {
+   "checks": 55,
+   "pass": 55,
+   "fail": 0,
+   "min_lre": 3.27,
+   "median_lre": 10.59,
+   "min_margin": 0.9
+  },
+  "crates/stat-strd/tests/nls_certified.rs": {
+   "checks": 680,
+   "pass": 680,
+   "fail": 0,
+   "min_lre": 2.7,
+   "median_lre": 10.94,
+   "min_margin": 0.2
+  },
+  "crates/stat-strd/tests/ols_certified.rs": {
+   "checks": 163,
+   "pass": 163,
+   "fail": 0,
+   "min_lre": 7.63,
+   "median_lre": 14.92,
+   "min_margin": 0.63
+  },
+  "crates/stat-strd/tests/summarize_certified.rs": {
+   "checks": 14,
+   "pass": 14,
+   "fail": 0,
+   "min_lre": 8.25,
+   "median_lre": 15.0,
+   "min_margin": 0.12
+  },
+  "crates/stat-strd/tests/univariate_certified.rs": {
+   "checks": 21,
+   "pass": 21,
+   "fail": 0,
+   "min_lre": 8.25,
+   "median_lre": 15.0,
+   "min_margin": 0.12
+  },
+  "crates/stat-strd/tests/wilkinson_quiz.rs": {
+   "checks": 43,
+   "pass": 43,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 3.0
+  },
+  "crates/stat-text/tests/semantic_reference.rs": {
+   "checks": 755,
+   "pass": 755,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "crates/stat-text/tests/topic_model_reference.rs": {
+   "checks": 539,
+   "pass": 539,
+   "fail": 0,
+   "min_lre": 15.0,
+   "median_lre": 15.0,
+   "min_margin": 3.0
+  },
+  "crates/stat-timeseries/tests/arima_reference.rs": {
+   "checks": 1887,
+   "pass": 1887,
+   "fail": 0,
+   "min_lre": 2.35,
+   "median_lre": 13.31,
+   "min_margin": 0.03
+  },
+  "crates/stat-timeseries/tests/decompose_reference.rs": {
+   "checks": 12934,
+   "pass": 12934,
+   "fail": 0,
+   "min_lre": 4.05,
+   "median_lre": 11.75,
+   "min_margin": 0.0
+  },
+  "crates/stat-timeseries/tests/smoothing_reference.rs": {
+   "checks": 3899,
+   "pass": 3899,
+   "fail": 0,
+   "min_lre": 10.24,
+   "median_lre": 15.0,
+   "min_margin": 3.51
+  },
+  "crates/stat-timeseries/tests/spectral_reference.rs": {
+   "checks": 4846,
+   "pass": 4846,
+   "fail": 0,
+   "min_lre": 12.51,
+   "median_lre": 15.0,
+   "min_margin": 1.4
+  },
+  "crates/stat-timeseries/tests/transfer_reference.rs": {
+   "checks": 675,
+   "pass": 675,
+   "fail": 0,
+   "min_lre": 4.9,
+   "median_lre": 14.62,
+   "min_margin": 1.35
+  },
+  "crates/stat-timeseries/tests/trend_reference.rs": {
+   "checks": 1163,
+   "pass": 1163,
+   "fail": 0,
+   "min_lre": 6.3,
+   "median_lre": 15.0,
+   "min_margin": 1.3
+  },
+  "crates/stat-timeseries/tests/unit_root_reference.rs": {
+   "checks": 793,
+   "pass": 793,
+   "fail": 0,
+   "min_lre": 11.8,
+   "median_lre": 15.0,
+   "min_margin": 2.47
+  },
+  "crates/stat-viz/tests/smoother_reference.rs": {
+   "checks": 2880,
+   "pass": 2880,
+   "fail": 0,
+   "min_lre": 0.97,
+   "median_lre": 15.0,
+   "min_margin": 0.07
+  },
+  "validation/second-reference/python": {
+   "checks": 595,
+   "pass": 595,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  },
+  "validation/second-reference/r": {
+   "checks": 414,
+   "pass": 414,
+   "fail": 0,
+   "min_lre": 0.0,
+   "median_lre": 15.0,
+   "min_margin": 0.0
+  }
+ },
+ "registry": {
+  "routines": 536,
+  "routines_with_recorded_checks": 142,
+  "reference_kinds": {
+   "Certified": 12,
+   "Exact": 146,
+   "Independent software": 214,
+   "Property": 65,
+   "Published": 48,
+   "not stated": 51
+  },
+  "routines_without_kind": [
+   "Effect sizes (Cohen's d, Hedges' g, paired d; Glass's Δ below)",
+   "Storey q-values (`storey_q_values`, λ = 0.5 default)",
+   "p-value adjustment report, `p_adjust` formula function and Rhai `p_adjust` / `q_values` / `combine_p_values` (`app_model::pvalue_analysis`, `formula`, `stat-script`)",
+   "Area under a curve: trapezoid area above a baseline, areas above and below split at crossings, peaks (`area::area_under_curve`)",
+   "Curve transforms: % of range, fraction of total, baseline subtraction (`app_model::area_analysis::curve_transform`; formula functions)",
+   "Power: equivalence (TOST)",
+   "2×2 crossover: treatment, period, carryover, ANOVA, TOST on difference or ratio (`stat_inference::crossover`); paired ratio equivalence (`tost_paired_ratio`)",
+   "Bootstrap of a report table (`app_model::resampling`)",
+   "Score test of parallel lines (proportional odds) (`OrdinalLogitFit::parallel_lines`)",
+   "Generalized linear mixed models: binomial, Poisson, Gamma, negative binomial; Laplace and adaptive Gauss–Hermite (`fit_mixed`)",
+   "Model comparison report",
+   "Symmetric eigen-decomposition (Householder tridiagonalization and implicit QL)",
+   "Multiple imputation under the multivariate normal model by data augmentation (Schafer 1997: I-step conditional normal draws, P-step Σ ~ W⁻¹(n − 1, A) by Bartlett's decomposition and μ ~ N(x̄, Σ/n), started from the EM fit) (`multiple_imputation::normal_data_augmentation`)",
+   "Design evaluation: power of each term (`evaluate_design`)",
+   "Factorial analysis report (`FactorialAnalysis`): coding, terms, GLM responses, plots",
+   "Centered L2 discrepancy (`space_filling::centered_l2_discrepancy`, Hickernell 1998)",
+   "Laney p′ and u′ charts (`attribute_chart`, `LaneyP` / `LaneyU`)",
+   "t chart (`attribute_chart`, `T`)",
+   "Expanded gauge R&R by REML (`gauge_rr_expanded`): random and fixed factors, crossed or nested, two-factor interactions, unbalanced data; variance components with standard errors and Satterthwaite intervals, totals' standard errors from the variance-component covariance (`MixedFit::variance_covariance`); random factors nested within parts counted as within-part (product) variation, added to part-to-part variation and kept out of gauge R&R (AIAG MSA; Burdick, Borror & Montgomery 2005, ch. 9); fixed terms whose columns are partly inestimable are tested on the columns kept, with a note",
+   "Capability by group (`CapabilityAnalysis` with a by column)",
+   "Gauge hysteresis (Welch difference of two directions) and drift (OLS slope over time) (`hysteresis`, `drift`)",
+   "Confidence bands (plain, log, log–log) and median interval",
+   "Weibull and lognormal maximum likelihood with censoring (`fit_life_distribution`)",
+   "Censored maximum likelihood for 14 families: exact, right-, left- and interval-censored observations with frequencies, threshold forms by profile search (`censored_fit::fit_censored`)",
+   "Likelihood-ratio (profile) limits for parameters, percentiles and failure probabilities; Wald limits (`CensoredFit::parameters`, `quantile`, `failure_probability`)",
+   "Exponential with threshold at its boundary (earliest time an exact failure)",
+   "Censoring-adjusted Anderson–Darling distance (`censored_anderson_darling`)",
+   "Weibull with known shape (`weibull_known_shape`)",
+   "Parametric survival (accelerated failure time) regression: Weibull, lognormal, log-logistic and exponential log-location-scale models with exact, right-, left- and interval-censored observations and frequencies; estimates, observed-information SEs, profile limits, quantile and failure-probability predictions with Wald limits, likelihood-ratio drop tests, Cox–Snell residuals (`survival_regression::fit_survival_regression`)",
+   "Crow–AMSAA power-law process: MLE and unbiased shape, scale, exact chi-square shape limits, intensity and MTBF with Wald limits, time- and failure-terminated (`growth::fit_power_law`)",
+   "Cramér–von Mises goodness of fit for the power law (`growth::cramer_von_mises_test`)",
+   "Aalen–Johansen cumulative incidence with delta-method variance and log(−log) limits (`competing_risks::aalen_johansen`)",
+   "Gray's test (ρ = 0) of equal cumulative incidence across groups (`gray_test`)",
+   "Fine–Gray subdistribution hazards regression: IPCW weights, Breslow ties, robust sandwich variance with the censoring term, baseline and predicted incidence (`fine_gray`)",
+   "Series system of failure modes: per-mode censored fits, F = 1 − Π(1 − Fⱼ) with delta-method standard error and logit limits, quantile (`fit_failure_modes`, `SeriesSystem`)",
+   "Warranty returns: shipment/return counts as interval- and right-censored ages, fit, conditional forecast per period with planned shipments, prediction SD with parameter (delta-method) uncertainty (`warranty::WarrantyData`, `forecast_returns`)",
+   "Demonstration test plans for a Weibull life: units or test time for zero or c failures, probability of passing (`test_plans::demonstration_units`, `demonstration_time_ratio`, `demonstration_pass_probability`)",
+   "Location-scale Fisher information under type I censoring (SEV, normal) and percentile variance factor; estimation plans (`location_scale_information`, `percentile_variance_factor`, `EstimationSetup`)",
+   "Simple accelerated life test plans: optimum two-level (Nelson & Kielpinski 1976) and 4:2:1 compromise (Meeker & Hahn 1985) (`AcceleratedSetup::optimum_plan`, `compromise_plan`)",
+   "Life–stress regression: Weibull, lognormal, log-logistic and exponential location–scale models with μ linear in Arrhenius, Eyring, inverse-power or exponential stress terms (one or two stresses, optional interaction), optional ln σ linear in the stresses; exact, right-, left- and interval-censored data with frequencies (`life_regression::fit_regression`, `life_stress::fit_life_stress`)",
+   "Life–stress profile (likelihood-ratio) and Wald limits for coefficients, use-condition percentiles and failure probabilities, and acceleration factors (`RegressionFit::linear_function`, `quantile`, `failure_probability`; `LifeStressFit::acceleration_factor`)",
+   "Likelihood-ratio checks of a life–stress model: equal scales, the relationship, and individual fits per level; constant scale (`LevelComparison`, `LifeStressFit::scale_test`)",
+   "Degradation unit paths: linear on log/square-root scales, asymptotic and power paths by least squares, pseudo failure times with censoring of units that never reach (or start past) the threshold (`degradation::fit_unit_path`)",
+   "Life distribution of pseudo failure times (`censored_fit::fit_censored`)",
+   "Random-effects degradation paths (REML via `stat-mixed`), implied F(t) = Φ(±(β₀ + β₁h(t) − D′)/√v(t)) and its quantiles, seeded parametric bootstrap bands (`degradation::fit_random_paths`, `RandomPathFit`)",
+   "Destructive degradation: location–scale regression of g(y) on h(t) with an Arrhenius (or other) stress acting on the rate, β₁·exp(β₂(x − x_use)); time-to-threshold quantiles and probabilities with delta-method Wald limits (`degradation::fit_destructive`)",
+   "Document–term counts, vocabulary order, document frequencies and TF-IDF with unit-length rows (`DocumentTermMatrix`)",
+   "Topic model: latent Dirichlet allocation by collapsed Gibbs sampling (`topic_model::fit_topic_model`)",
+   "Gradient-boosted trees, model search",
+   "Best settings under linear constraints (`MultipleResponsesAnalysis::best_settings` with `constraints`)",
+   "Stata `.dta` (`foreign_data::stata`): formats 113, 114, 115, 117, 118, 119, both byte orders, `strL`, value labels, extended missing values, `%td`/`%tc` dates"
+  ],
+  "routines_without_test_path": []
+ },
+ "unregistered_sources": [
+  "validation/second-reference/python",
+  "validation/second-reference/r"
+ ],
+ "failures": []
+}

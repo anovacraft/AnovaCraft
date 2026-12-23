@@ -28,6 +28,9 @@ use stat_discrete::multiple_response::{
 
 const DIGITS: usize = 4;
 
+/// Most different items a list column may hold.
+const MAX_ITEMS: usize = 1000;
+
 /// Where the answers are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseSource {
@@ -225,16 +228,39 @@ impl MultipleResponseAnalysis {
             ResponseSource::Lists { column, delimiter } => {
                 let c = table.column(*column).ok_or_else(|| invalid("no such column"))?;
                 let mut items: Vec<String> = Vec::new();
+                let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 let cells: Vec<Vec<String>> = used.iter().map(|&r| split_items(&c.level_text(r), delimiter)).collect();
+                // Each cell's item numbers, found once.
+                let mut picked: Vec<Vec<usize>> = Vec::with_capacity(cells.len());
                 for cell in &cells {
+                    let mut numbers = Vec::with_capacity(cell.len());
                     for item in cell {
-                        if !items.contains(item) {
+                        let k = *index.entry(item.clone()).or_insert_with(|| {
                             items.push(item.clone());
-                        }
+                            items.len() - 1
+                        });
+                        numbers.push(k);
+                    }
+                    picked.push(numbers);
+                    // A comments column or a wrong delimiter: refuse before
+                    // building a cases × items table of every text.
+                    if items.len() > MAX_ITEMS {
+                        return Err(invalid(format!(
+                            "{} has more than {MAX_ITEMS} different items; check the column and the delimiter",
+                            c.name
+                        )));
                     }
                 }
-                let picks: Vec<Vec<bool>> =
-                    cells.iter().map(|cell| items.iter().map(|i| cell.contains(i)).collect()).collect();
+                let picks: Vec<Vec<bool>> = picked
+                    .iter()
+                    .map(|numbers| {
+                        let mut row = vec![false; items.len()];
+                        for &k in numbers {
+                            row[k] = true;
+                        }
+                        row
+                    })
+                    .collect();
                 (c.name.clone(), items, picks)
             }
             ResponseSource::Indicators { columns } => {
@@ -441,6 +467,24 @@ mod tests {
         assert_eq!(split_items(" a ;b;; a ;c ", ";"), ["a", "b", "c"]);
         assert!(split_items("   ", ";").is_empty());
         assert_eq!(split_items("a, b", ","), ["a", "b"]);
+    }
+
+    /// A free-text column (every answer different) is refused instead of
+    /// building a cases × items table (fix plan E12, finding 254).
+    #[test]
+    fn too_many_different_items_are_refused() {
+        let n = MAX_ITEMS + 1;
+        let notes: Vec<String> = (0..n).map(|i| format!("comment {i}")).collect();
+        let t = DataTable::new("Notes", vec![Column::text("Notes", notes)]).unwrap();
+        let err = MultipleResponseAnalysis::run(&t, &RowStateManager::new(n), &MultipleResponseRequest::lists(0))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more than 1000 different items"), "{err}");
+        // At the limit it still runs.
+        let notes: Vec<String> = (0..MAX_ITEMS).map(|i| format!("comment {i}")).collect();
+        let t = DataTable::new("Notes", vec![Column::text("Notes", notes)]).unwrap();
+        let a = MultipleResponseAnalysis::run(&t, &RowStateManager::new(MAX_ITEMS), &MultipleResponseRequest::lists(0));
+        assert_eq!(a.unwrap().items.len(), MAX_ITEMS);
     }
 
     #[test]

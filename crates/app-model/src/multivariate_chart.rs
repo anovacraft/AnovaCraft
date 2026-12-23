@@ -162,7 +162,6 @@ pub struct MultivariateChartAnalysis {
     n_excluded: usize,
     n_missing: usize,
     leftover: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -213,17 +212,14 @@ impl MultivariateChartAnalysis {
         let point_rows: Vec<Vec<usize>> = match (subgrouped, id_col) {
             (false, _) => usable.iter().map(|&r| vec![r]).collect(),
             (true, Some(c)) => {
-                let mut ids: Vec<String> = Vec::new();
+                let mut ids = crate::level_index::LevelIndex::new();
                 let mut members: Vec<Vec<usize>> = Vec::new();
                 for &r in &usable {
-                    let id = c.level_text(r);
-                    match ids.iter().position(|x| *x == id) {
-                        Some(k) => members[k].push(r),
-                        None => {
-                            ids.push(id);
-                            members.push(vec![r]);
-                        }
+                    let k = ids.number(&c.level_text(r));
+                    if k == members.len() {
+                        members.push(Vec::new());
                     }
+                    members[k].push(r);
                 }
                 members
             }
@@ -273,7 +269,6 @@ impl MultivariateChartAnalysis {
             n_excluded,
             n_missing,
             leftover,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -281,12 +276,6 @@ impl MultivariateChartAnalysis {
     #[must_use]
     pub fn request(&self) -> &MultivariateChartRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion has changed since the chart was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title, e.g. `"Hotelling T² Chart of Width, Height"`.
@@ -477,9 +466,13 @@ impl MultivariateChartAnalysis {
 
     fn rows_text(&self, i: usize) -> String {
         let rows = &self.point_rows[i];
+        // A range only for consecutive rows: a subgroup by ID can gather
+        // rows from anywhere in the table.
+        let consecutive = rows.windows(2).all(|w| w[1] == w[0] + 1);
         match (rows.first(), rows.last()) {
             (Some(a), Some(b)) if a == b => (a + 1).to_string(),
-            (Some(a), Some(b)) => format!("{}–{}", a + 1, b + 1),
+            (Some(a), Some(b)) if consecutive => format!("{}–{}", a + 1, b + 1),
+            (Some(_), Some(_)) => rows.iter().map(|r| (r + 1).to_string()).collect::<Vec<_>>().join(", "),
             _ => "—".to_owned(),
         }
     }
@@ -678,6 +671,12 @@ mod tests {
         let g = p.groups.as_ref().unwrap();
         assert!(g.key_label(0).starts_with("Point "), "{}", g.key_label(0));
         assert!(a.title().starts_with("Hotelling T² Chart of Fill volume"));
+        // Rows of a subgroup that are not consecutive are listed, not shown
+        // as a range (fix-plan D30, 592).
+        let mut scattered = a.clone();
+        scattered.point_rows[0] = vec![0, 4, 8];
+        assert_eq!(scattered.rows_text(0), "1, 5, 9");
+        assert_eq!(a.rows_text(22), "89–92");
     }
 
     #[test]
@@ -688,7 +687,6 @@ mod tests {
         let r = request(MultivariateChartKind::Mewma);
         let a = MultivariateChartAnalysis::run(&t, &rows, &r).unwrap();
         assert_eq!(a.points().len(), 99);
-        assert!(a.is_stale(&RowStateManager::new(t.n_rows())));
         let SectionContent::Table(summary) = &a.sections()[0].content else { panic!() };
         assert!(summary.rows.iter().any(|row| row[0] == "Rows excluded" && row[1] == "1"));
         // Subgroups of four with one row excluded: the last run is incomplete.

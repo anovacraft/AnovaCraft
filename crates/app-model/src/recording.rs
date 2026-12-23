@@ -59,6 +59,16 @@ struct Tracked {
     /// Report identities (the application's ids), aligned with `reports`.
     report_ids: Vec<u64>,
     closed: bool,
+    /// Whether the script already says that the application lists the
+    /// reports in another order (said once, until the orders agree again).
+    order_noted: bool,
+    /// The application's table revision and the row states' saved and redraw
+    /// revisions at the last [`Recorder::sync`] (the saved one is unique
+    /// across the process, so row states replaced by others cannot match it
+    /// by chance): while they stand, the data and row states need no
+    /// comparing (a whole-table comparison every frame made large tables
+    /// sluggish while recording).
+    synced: Option<(u64, u64, u64)>,
 }
 
 /// Writes a script while the person works. See the module documentation.
@@ -68,6 +78,12 @@ pub struct Recorder {
     tracked: Vec<Tracked>,
     /// Number of `let` variables written.
     variables: usize,
+}
+
+/// `text` on one line, for a `//` comment: line breaks and other control
+/// characters become spaces.
+fn one_line(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 fn states(rows: &RowStateManager) -> Vec<RowState> {
@@ -172,7 +188,7 @@ impl Recorder {
         } else {
             format!("open_tables()[{position}]")
         };
-        self.lines.push(format!("let {var} = {find};  // {}", table.name()));
+        self.lines.push(format!("let {var} = {find};  // {}", one_line(table.name())));
         self.tracked.push(Tracked {
             key,
             var,
@@ -181,6 +197,8 @@ impl Recorder {
             reports: reports.iter().map(|(_, r)| r.clone()).collect(),
             report_ids: reports.iter().map(|(id, _)| *id).collect(),
             closed: false,
+            order_noted: false,
+            synced: None,
         });
     }
 
@@ -251,6 +269,8 @@ impl Recorder {
             reports: replay_reports.iter().map(|(_, r)| r.clone()).collect(),
             report_ids: replay_reports.iter().map(|(id, _)| *id).collect(),
             closed: false,
+            order_noted: false,
+            synced: None,
         });
         self.sync(key, table, rows, reports);
     }
@@ -310,7 +330,9 @@ impl Recorder {
     /// Call after every frame or command.
     pub fn sync(&mut self, key: u64, table: &DataTable, rows: &RowStateManager, reports: &[(u64, SavedReport)]) {
         let Some(t) = self.find(key) else { return };
-        if t.table != *table {
+        let revisions = (table.revision(), rows.saved_revision(), rows.revision());
+        let unchanged = t.synced == Some(revisions);
+        if !unchanged && t.table != *table {
             // Every change goes through the edit log, so this means an edit
             // reached the table some other way: carry the data across
             // column by column so the replay stays exact.
@@ -335,29 +357,34 @@ impl Recorder {
         // Row states: whole sets, each only when it differs.
         let Some(t) = self.find(key) else { return };
         let mut actions = Vec::new();
-        let styled = t.rows.style_column() != rows.style_column();
-        if t.rows.len() == rows.len() && (styled || states(&t.rows) != states(rows)) {
-            let pick = |rows: &RowStateManager, f: &dyn Fn(&RowState) -> bool| where_rows(rows, f);
-            let selected = pick(rows, &|s| s.selected);
-            if pick(&t.rows, &|s| s.selected) != selected {
-                actions.push(Action::Select(selected));
+        if !unchanged {
+            let styled = t.rows.style_column() != rows.style_column();
+            if t.rows.len() == rows.len() && (styled || states(&t.rows) != states(rows)) {
+                let pick = |rows: &RowStateManager, f: &dyn Fn(&RowState) -> bool| where_rows(rows, f);
+                let selected = pick(rows, &|s| s.selected);
+                if pick(&t.rows, &|s| s.selected) != selected {
+                    actions.push(Action::Select(selected));
+                }
+                let excluded = pick(rows, &|s| s.excluded);
+                if pick(&t.rows, &|s| s.excluded) != excluded {
+                    actions.push(Action::SetExcluded(excluded));
+                }
+                let hidden = pick(rows, &|s| s.hidden);
+                if pick(&t.rows, &|s| s.hidden) != hidden {
+                    actions.push(Action::SetHidden(hidden));
+                }
+                actions.extend(style_actions(&t.table, &t.rows, rows));
             }
-            let excluded = pick(rows, &|s| s.excluded);
-            if pick(&t.rows, &|s| s.excluded) != excluded {
-                actions.push(Action::SetExcluded(excluded));
+            let wanted = crate::action::RowSubsets::of(rows);
+            if t.rows.len() == rows.len() && crate::action::RowSubsets::of(&t.rows) != wanted {
+                actions.push(Action::SetSubsets(wanted));
             }
-            let hidden = pick(rows, &|s| s.hidden);
-            if pick(&t.rows, &|s| s.hidden) != hidden {
-                actions.push(Action::SetHidden(hidden));
-            }
-            actions.extend(style_actions(&t.table, &t.rows, rows));
-        }
-        let wanted = crate::action::RowSubsets::of(rows);
-        if t.rows.len() == rows.len() && crate::action::RowSubsets::of(&t.rows) != wanted {
-            actions.push(Action::SetSubsets(wanted));
         }
         for action in actions {
             self.act(key, action);
+        }
+        if let Some(t) = self.find(key) {
+            t.synced = Some(revisions);
         }
 
         // Reports: closed ones (from the bottom, so positions stay valid),
@@ -387,7 +414,10 @@ impl Recorder {
                 (!same_report(&t.reports[i], now, table)).then(|| Action::UpdateReport(i, now.clone()))
             })
             .collect();
-        if t.report_ids != ids {
+        if t.report_ids == ids {
+            t.order_noted = false;
+        } else if !t.order_noted {
+            t.order_noted = true;
             let var = t.var.clone();
             self.lines.push(format!("// {var}: the application lists these reports in a different order"));
         }
@@ -409,7 +439,7 @@ impl Recorder {
     pub fn closed(&mut self, key: u64) {
         if let Some(t) = self.find(key) {
             t.closed = true;
-            let line = format!("// {} (\"{}\") closed", t.var, t.table.name());
+            let line = format!("// {} (\"{}\") closed", t.var, one_line(t.table.name()));
             self.lines.push(line);
         }
     }

@@ -105,9 +105,11 @@ pub fn build_waterfall_frame(
     let styles = row_styles(table, state, plan, &rs.rows, &style);
     // Categories in order of first appearance among the rows shown.
     let mut levels: Vec<String> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for &r in &rs.rows {
         let l = cat.level_text(r).trim().to_owned();
-        if !l.is_empty() && !levels.contains(&l) {
+        if !l.is_empty() && !index.contains_key(&l) {
+            index.insert(l.clone(), levels.len());
             levels.push(l);
         }
     }
@@ -117,7 +119,7 @@ pub fn build_waterfall_frame(
     for &r in rs.page_rows.iter().filter(|&&r| !rs.filtered[r] && !excluded(r) && rs.freq[r] > 0.0) {
         let label = cat.level_text(r);
         let v = values.get(r).copied().unwrap_or(f64::NAN);
-        match levels.iter().position(|l| *l == label.trim()) {
+        match index.get(label.trim()).copied() {
             Some(k) if v.is_finite() => {
                 sums[k].0 += rs.freq[r] * v;
                 sums[k].1.push(r);
@@ -165,7 +167,7 @@ pub fn build_waterfall_frame(
     if options.y_scale != AxisScale::Linear {
         notes.push("A waterfall chart's running total is drawn on a linear scale.".to_owned());
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let panel = Panel {
         grid_row: 0,
         grid_col: 0,

@@ -112,7 +112,7 @@ fn attribute_capability_offers_only_count_columns() {
     assert!(!offered("GNP deflator"));
 }
 
-/// Reliability ▸ Life distributions… fits interval-censored inspection
+/// Reliability ▸ Life data ▸ Life distributions… fits interval-censored inspection
 /// counts: the start and end columns cannot be the same, and the report
 /// draws the probability, survival and hazard plots.
 #[test]
@@ -216,7 +216,7 @@ fn categorical_logistic_dialog_fits_ordinal_and_nominal_models() {
     assert!(gui.shows("Odds Ratios (odds of each category against Phone)"));
     gui.shot("categorical-logistic-nominal-report");
 }
-/// Model ▸ Nonlinear regression…: a library curve with automatic starting
+/// Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…: a library curve with automatic starting
 /// values, then a formula with typed parameters; both reports open with
 /// their estimates and fitted curve.
 #[test]
@@ -271,7 +271,7 @@ fn nonlinear_regression_dialog_runs_both_kinds_of_model() {
     gui.shot("nonlinear-regression-report");
 }
 
-/// Model ▸ Nonlinear regression…: one curve fitted to two compounds at once
+/// Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…: one curve fitted to two compounds at once
 /// with every parameter but the potency shared, outliers removed first; the
 /// report tests whether the potency differs.
 #[test]
@@ -303,7 +303,7 @@ fn nonlinear_regression_dialog_fits_data_sets_together() {
     assert!(gui.shows("Does LogEC50 differ between data sets?"));
 }
 
-/// Model ▸ Nonlinear regression…: a differential equation with the starting
+/// Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…: a differential equation with the starting
 /// value as a parameter.
 #[test]
 fn nonlinear_regression_dialog_fits_a_differential_equation() {
@@ -687,7 +687,7 @@ fn a_compare_dialogs_say_what_is_missing_and_edit_in_place() {
     assert_eq!(gui.app().documents[gui.app().active].table.n_cols(), n_cols + 1);
 }
 
-/// Multivariate ▸ Principal components (phase-2 dialogs).
+/// Multivariate ▸ Reduce dimensions ▸ Principal components (phase-2 dialogs).
 #[test]
 fn a_principal_components_dialog_runs_and_edits() {
     let mut gui = a_sample("Flower measurements");
@@ -714,7 +714,7 @@ fn a_principal_components_dialog_runs_and_edits() {
     gui.click("Cancel");
 }
 
-/// Multivariate ▸ Correlations (column-set methods).
+/// Multivariate ▸ Relationships ▸ Correlations (column-set methods).
 #[test]
 fn a_correlations_dialog_runs_and_edits() {
     const TITLE: &str = "Correlations";
@@ -738,7 +738,7 @@ fn a_correlations_dialog_runs_and_edits() {
     gui.click("Cancel");
 }
 
-/// Multivariate ▸ Multivariate analysis of variance: two lists of columns
+/// Multivariate ▸ Groups ▸ Multivariate analysis of variance: two lists of columns
 /// (responses, then predictors), a contrast built from level weights, Run
 /// and Edit analysis.
 #[test]
@@ -786,7 +786,40 @@ fn a_manova_dialog_runs_with_a_contrast_and_edits() {
     a_edit_and_update(&mut gui, &summary);
 }
 
-/// Model ▸ Mixed model.
+/// A contrast on a factor taken out of the model while "More options" is
+/// closed is not sent with the request.
+#[test]
+fn a_manova_contrast_goes_with_its_factor() {
+    fn tick(gui: &mut Gui, label: &str, last: bool) {
+        let boxes = |n: &Node<'_>| n.role() == Role::CheckBox && n.label().as_deref() == Some(label);
+        let mut all: Vec<_> = gui.harness.get_all_by(boxes).collect();
+        let node = if last { all.pop() } else { all.into_iter().next() };
+        node.expect("a check box").simulate_click();
+        gui.run();
+    }
+    let mut gui = a_sample("Flower measurements");
+    gui.menu(&["Multivariate", "Multivariate analysis of variance…"]);
+    tick(&mut gui, "Sepal length", false);
+    tick(&mut gui, "Petal length", false);
+    tick(&mut gui, "Variety", true);
+    tick(&mut gui, "Sepal width", true);
+    gui.click("More options");
+    let a = gui.widget("Weight of A").id();
+    gui.set_number(a, 1.0);
+    let b = gui.widget("Weight of B").id();
+    gui.set_number(b, -1.0);
+    gui.click("Add contrast");
+    gui.click("More options");
+    tick(&mut gui, "Variety", true);
+    gui.click("Run");
+    let app_model::SavedReport::Manova { request } = gui.app().documents[gui.app().active].reports[0].saved() else {
+        panic!("not a MANOVA report")
+    };
+    assert!(request.contrasts.is_empty());
+    assert_eq!(request.plot_factor, None);
+}
+
+/// Model ▸ Generalized, nonlinear and mixed ▸ Mixed model.
 #[test]
 fn a_mixed_model_dialog_runs_and_edits() {
     const MIXED: &str = "Mixed model";
@@ -1131,6 +1164,28 @@ fn d_formula_dialog_says_why_apply_is_unavailable() {
     gui.click("Apply");
     assert!(!d_is_open(&gui, "New formula column"));
     assert_eq!(gui.app().documents[gui.app().active].table.n_cols(), at + 1);
+}
+
+/// A new formula column whose name is already taken says so (and Apply
+/// waits), rather than Apply silently doing nothing.
+#[test]
+fn d_formula_dialog_says_the_name_is_taken() {
+    let mut gui = Gui::with_sample("Longley");
+    let active = gui.app().active;
+    let at = gui.app().documents[active].table.n_cols();
+    gui.grid(vec![GridRequest::Formula { column: None, at }]);
+    gui.harness.input_mut().events.push(egui::Event::Text("GNP * 2".to_owned()));
+    gui.run();
+    let painted = gui.painted_text();
+    let summary = painted.iter().find(|t| t.starts_with("Add the formula column “")).expect("ready").clone();
+    let name = summary.trim_start_matches("Add the formula column “").trim_end_matches('”').to_owned();
+    // Another column takes the name while the editor is open.
+    let n = gui.app().documents[active].table.n_rows();
+    let column = stat_data::Column::numeric(name.clone(), vec![0.0; n]);
+    Arc::make_mut(&mut gui.app_mut().documents[active].table).insert_column(at, column).unwrap();
+    gui.run();
+    assert!(d_shows_part(&gui, &format!("There is already a column named “{name}”")), "{:?}", gui.painted_text());
+    assert!(gui.widget("Apply").is_disabled());
 }
 
 /// Under the formula editor, a single-expression formula is drawn as
@@ -1550,4 +1605,106 @@ fn random_column_dialog_draws_once_per_setting() {
     let max = app_model::seed::MAX_SEED;
     let expected = app_model::random_column("x", normal.family, &normal.params, table.n_rows(), max).expect("draws");
     assert_eq!(Some(added), expected.as_numeric(), "drawn with the seed capped at 2⁵³ − 1");
+}
+
+/// The check box labelled `label` that comes last in the dialog (a column's
+/// box in a part-of-model list below the predictor list).
+fn b_tick_last(gui: &mut Gui, label: &str) {
+    let boxes = |n: &Node<'_>| n.role() == Role::CheckBox && n.label().as_deref() == Some(label);
+    gui.harness.get_all_by(boxes).last().expect("no such check box").simulate_click();
+    gui.run();
+}
+
+fn b_regression_request(gui: &Gui) -> app_model::RegressionModelRequest {
+    match gui.app().documents[gui.app().active].reports[0].saved() {
+        app_model::SavedReport::RegressionModel { request, .. } => request,
+        _ => panic!("not a regression model report"),
+    }
+}
+
+#[test]
+fn b_count_regression_dialog() {
+    const TITLE: &str = "Count regression";
+    let mut gui = Gui::with_sample("Fishing trips");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Count regression (overdispersed, extra zeros)…"]);
+    gui.shot("dialog-count-regression-first-open");
+    assert!(gui.shows("⚠ Choose a response"));
+    gui.choose(TITLE, 0, "Zero-inflated negative binomial regression");
+    gui.choose(TITLE, 1, "Fish caught");
+    assert!(gui.shows("⚠ Choose at least one predictor"));
+    b_tick(&mut gui, "Persons");
+    b_tick_last(&mut gui, "Children");
+    b_tick_last(&mut gui, "Camper");
+    // The zero part starts with every predictor; take Persons out of it.
+    assert!(gui.shows("Predictors of an excess zero:"));
+    b_tick_last(&mut gui, "Persons");
+    b_run_edit_update(&mut gui, TITLE, "Zero-inflated negative binomial regression of Fish caught on 3 predictors");
+    let request = b_regression_request(&gui);
+    assert_eq!(request.model, app_model::RegressionModel::ZeroInflatedNegativeBinomial);
+    assert_eq!(request.zero_predictors, Some(vec![1, 2]), "Children and Camper");
+}
+
+#[test]
+fn b_beta_tweedie_and_firth_dialogs() {
+    const BETA: &str = "Beta regression";
+    let mut gui = Gui::with_sample("School pass rates");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Beta regression…"]);
+    gui.shot("dialog-beta-regression-first-open");
+    gui.choose(BETA, 0, "Pass rate");
+    b_tick(&mut gui, "Spending ($1000 per pupil)");
+    b_tick(&mut gui, "Class size");
+    gui.click("probit");
+    b_tick_last(&mut gui, "Class size");
+    b_run_edit_update(&mut gui, BETA, "Beta regression of Pass rate on 2 predictors, probit link");
+    let request = b_regression_request(&gui);
+    assert_eq!(request.precision_predictors, vec![1], "class size models the precision");
+
+    const TWEEDIE: &str = "Tweedie regression";
+    let mut gui = Gui::with_sample("Storm damage");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Tweedie regression…"]);
+    gui.choose(TWEEDIE, 0, "Claim cost");
+    b_tick(&mut gui, "Building age");
+    b_tick(&mut gui, "Region");
+    assert!(b_shows_part(&gui, "Tweedie regression of Claim cost on 2 predictors, power 1.5"));
+    gui.click("Estimate");
+    b_run_edit_update(&mut gui, TWEEDIE, "Tweedie regression of Claim cost on 2 predictors, power estimated");
+    assert_eq!(b_regression_request(&gui).power, None);
+
+    const FIRTH: &str = "Firth logistic regression";
+    let mut gui = Gui::with_sample("Surgical complications");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Firth logistic regression…"]);
+    gui.choose(FIRTH, 0, "Complication");
+    assert!(gui.shows("models P(= yes) against no"));
+    b_tick(&mut gui, "Duration (min)");
+    b_tick(&mut gui, "Emergency");
+    b_run_edit_update(&mut gui, FIRTH, "Firth logistic regression of Complication on 2 predictors");
+}
+
+#[test]
+fn b_quantile_and_robust_regression_dialogs() {
+    const QUANTILE: &str = "Quantile regression";
+    let mut gui = Gui::with_sample("Food spending");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Quantile regression…"]);
+    gui.shot("dialog-quantile-regression-first-open");
+    gui.choose(QUANTILE, 0, "Food spending");
+    b_tick(&mut gui, "Income");
+    gui.widget("Quantiles:").type_text(", 0.9");
+    gui.run();
+    b_run_edit_update(&mut gui, QUANTILE, "Quantile regression of Food spending on 1 predictor");
+    assert_eq!(b_regression_request(&gui).quantiles, vec![0.5, 0.9]);
+
+    const ROBUST: &str = "Robust regression";
+    let mut gui = Gui::with_sample("Sensor calibration");
+    b_clear_reports(&mut gui);
+    gui.menu(&["Model", "Robust regression…"]);
+    gui.choose(ROBUST, 0, "Robust regression (bisquare)");
+    gui.choose(ROBUST, 1, "Reading");
+    b_tick(&mut gui, "Reference");
+    b_run_edit_update(&mut gui, ROBUST, "Robust regression (bisquare) of Reading on 1 predictor");
+    assert_eq!(b_regression_request(&gui).model, app_model::RegressionModel::RobustBisquare);
 }

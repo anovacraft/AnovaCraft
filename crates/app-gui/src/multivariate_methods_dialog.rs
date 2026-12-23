@@ -168,9 +168,9 @@ impl MethodDialog {
                 });
                 kit::more_options(ui, |ui| {
                     level_ui(ui, &mut self.level, "Confidence level of the intervals:");
-                    ui.checkbox(&mut self.spearman, "Spearman's rank correlations");
-                    ui.checkbox(&mut self.partial, "Partial correlations (each pair given the other columns)");
-                    ui.checkbox(&mut self.covariance, "Covariance matrix");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.spearman, "Spearman's rank correlations"));
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.partial, "Partial correlations (each pair given the other columns)"));
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.covariance, "Covariance matrix"));
                 });
                 let request = CorrelationRequest {
                     missing: self.missing,
@@ -234,7 +234,7 @@ impl MethodDialog {
                     columns.iter().copied().filter(|&i| self.reversed.get(i).copied().unwrap_or(false)).collect();
                 if !reversed.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.fixed_scale, "Answers run from");
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut self.fixed_scale, "Answers run from"));
                         ui.add_enabled(self.fixed_scale, egui::DragValue::new(&mut self.scale.0).speed(1.0));
                         ui.label("to");
                         ui.add_enabled(self.fixed_scale, egui::DragValue::new(&mut self.scale.1).speed(1.0));

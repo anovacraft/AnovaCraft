@@ -1,5 +1,6 @@
 //! Sample for space-filling designs: a deterministic computer experiment.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, linear, table};
 use crate::ReportOptions;
 use crate::project::SavedReport;
@@ -26,7 +27,7 @@ pub const BOREHOLE_INPUTS: [(&str, f64, f64); 8] = [
 #[must_use]
 pub fn borehole_flow(x: &[f64; 8]) -> f64 {
     let [rw, r, tu, hu, tl, hl, l, kw] = *x;
-    let log_ratio = (r / rw).ln();
+    let log_ratio = (r / rw).p_ln();
     std::f64::consts::TAU * tu * (hu - hl) / (log_ratio * (1.0 + 2.0 * l * tu / (log_ratio * rw * rw * kw) + tu / tl))
 }
 
@@ -41,7 +42,7 @@ pub fn borehole() -> stat_data::DataTable {
         .and_then(|d| d.with_factors(BOREHOLE_INPUTS.iter().map(|(n, lo, hi)| Factor::new(*n, *lo, *hi)).collect()))
         .expect("a valid space-filling design");
     let round6 = |v: f64| {
-        let scale = 10f64.powi(5 - v.abs().log10().floor() as i32);
+        let scale = 10f64.powi(5 - v.abs().p_log10().floor() as i32);
         (v * scale).round() / scale
     };
     let inputs: Vec<[f64; 8]> =
@@ -84,7 +85,7 @@ mod tests {
     fn borehole_function_values() {
         let centre: [f64; 8] = std::array::from_fn(|j| (BOREHOLE_INPUTS[j].1 + BOREHOLE_INPUTS[j].2) / 2.0);
         // Hand calculation (also 70.87291 in Python): ln(r/rw) = ln(25050/0.1).
-        let lr = (25_050.0_f64 / 0.1).ln();
+        let lr = (25_050.0_f64 / 0.1).p_ln();
         let q = std::f64::consts::TAU * 89_335.0 * (1050.0 - 760.0)
             / (lr * (1.0 + 2.0 * 1400.0 * 89_335.0 / (lr * 0.01 * 10_950.0) + 89_335.0 / 89.55));
         assert!((borehole_flow(&centre) - q).abs() < 1e-9);

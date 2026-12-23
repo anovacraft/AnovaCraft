@@ -101,6 +101,8 @@ fn set_ranges(gui: &mut Gui) -> [f64; 4] {
 #[test]
 fn equal_scale_axis_drag_starts_from_the_drawn_view() {
     let mut gui = Gui::with_sample("Longley");
+    // Tall enough for the whole scatter plot under the correlations.
+    gui.harness.set_size(egui::vec2(1360.0, 1100.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     // GNP (about 234 000 to 554 000) against Employed (about 60 000 to 71 000).
@@ -121,11 +123,145 @@ fn equal_scale_axis_drag_starts_from_the_drawn_view() {
     let asked_y_span = asked[3] - asked[2];
     assert!((drawn_y_span - asked_y_span).abs() < 0.02 * drawn_y_span, "equal scale in the asked limits: {asked:?}");
     gui.shot("equal-scale-after-first-drag");
-    // Shift the y axis a few points from its middle.
+    // Shift the y axis a few points from its middle: the view moves as far
+    // as the pointer, measured on the drawn scale (a drag that started from
+    // narrower limits moved it less). The new tick labels may be wider or
+    // narrower, and the other axis is refitted to keep equal scale.
+    let per_point = drawn_y_span / f64::from(y.height());
     gui.drag(y.center(), y.center() + egui::vec2(0.0, 5.0));
     let shifted = set_ranges(&mut gui);
+    let moved = ((shifted[2] + shifted[3]) - (asked[2] + asked[3])) / 2.0;
+    assert!(
+        (moved.abs() - 5.0 * per_point).abs() < 0.05 * 5.0 * per_point,
+        "the shift follows the pointer on the drawn scale: moved {moved}, {per_point} per point"
+    );
+    let (x, y) = (rect_of(&gui, "Horizontal axis ruler"), rect_of(&gui, "Vertical axis ruler"));
+    let drawn_y_span = (shifted[1] - shifted[0]) * f64::from(y.height()) / f64::from(x.width());
     let span = shifted[3] - shifted[2];
-    assert!((span - drawn_y_span).abs() < 0.01 * drawn_y_span, "the shift starts from the drawn y range: {shifted:?}");
+    assert!((span - drawn_y_span).abs() < 0.02 * drawn_y_span, "still equal scale: {shifted:?}");
+}
+
+/// An observed-against-predicted plot is drawn at equal scale, so it opens
+/// with a square canvas: both axes show about the data's range (the line
+/// y = x runs corner to corner). It used to open as wide as other plots,
+/// the predicted axis stretched across the pane to keep the scale, with the
+/// points squeezed into its middle third. Widened with its grip, it takes
+/// the width chosen.
+#[test]
+fn observed_against_predicted_opens_with_a_square_canvas() {
+    let mut gui = Gui::with_sample("Longley");
+    gui.harness.set_size(egui::vec2(1440.0, 2600.0));
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    // Employed on GNP and Unemployed.
+    gui.app_mut().add_report(ReportRequest::Linear(app_model::LinearModelSpec {
+        response: 0,
+        predictors: vec![2, 3],
+        effects: Vec::new(),
+        splines: Vec::new(),
+    }));
+    gui.results();
+    gui.run();
+    let drawn = |gui: &Gui| {
+        let report = &gui.app().documents[active].reports[0];
+        let (view, frame) = report.plot_view(app_model::SectionKind::ObservedVsPredicted).expect("the plot is drawn");
+        (view.expect("a view"), frame.expect("a canvas"))
+    };
+    let (view, frame) = drawn(&gui);
+    gui.shot("observed-vs-predicted-square");
+    let ratio = frame.width() / frame.height();
+    assert!((ratio - 1.0).abs() < 0.03, "a square canvas: {frame:?}");
+    let (x, y) = (view.x_max - view.x_min, view.y_max - view.y_min);
+    assert!((x / y - 1.0).abs() < 0.03, "both axes show the same range: {view:?}");
+    assert!(frame.width() < 0.5 * 1440.0, "not stretched across the pane: {frame:?}");
+
+    // Wider by its grip: the plot takes that width, the scale still equal.
+    // The width strip running down beside this plot's canvas.
+    let edge = gui
+        .harness
+        .get_all_by(|n| n.label().as_deref() == Some("Width of plot"))
+        .filter_map(|n| n.raw_bounds())
+        .map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
+        .find(|r| (r.top() - frame.top()).abs() < 2.0)
+        .expect("the plot's width strip")
+        .center();
+    gui.drag(edge, edge + egui::vec2(200.0, 0.0));
+    gui.run();
+    let (view, wider) = drawn(&gui);
+    assert!(wider.width() > frame.width() + 150.0, "{wider:?} after {frame:?}");
+    let (x, y) = (view.x_max - view.x_min, view.y_max - view.y_min);
+    let per_point = (x / f64::from(wider.width())) / (y / f64::from(wider.height()));
+    assert!((per_point - 1.0).abs() < 0.02, "still equal scale: {view:?} on {wider:?}");
+}
+
+/// In a Response Explorer a factor's setting line has an ink of its own,
+/// apart from the predictions, their intervals, the points and the
+/// selection colour, and on a categorical factor the chosen level's interval
+/// is drawn over the line, so the bar stays in view. The line used to be
+/// the selection orange, close to the red intervals it covered.
+#[test]
+fn explorer_setting_line_has_its_own_colour_under_the_interval() {
+    let mut gui = Gui::with_sample("Silicon resistivity");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.app_mut().add_report(ReportRequest::Linear(app_model::LinearModelSpec {
+        response: 1,
+        predictors: vec![0],
+        effects: Vec::new(),
+        splines: Vec::new(),
+    }));
+    gui.harness.set_size(egui::vec2(1500.0, 3000.0));
+    gui.results();
+    gui.shot("explorer-setting-line");
+    let pal = if gui.harness.ctx.style().visuals.dark_mode { theme::PlotPalette::dark() } else { theme::PlotPalette::light() };
+    for other in [pal.point, pal.fit_line, pal.band, pal.selected, pal.divider] {
+        assert_ne!(pal.setting, other, "the setting's ink is its own");
+    }
+    let panel = gui
+        .harness
+        .get_all_by(|n| n.label().is_some_and(|l| l.starts_with("Profile of ")))
+        .filter_map(|n| n.raw_bounds())
+        .map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
+        .next()
+        .expect("a Response Explorer panel");
+    // Vertical strokes painted inside the panel, in painting order.
+    let mut strokes: Vec<(egui::Pos2, egui::Pos2, egui::Color32)> = Vec::new();
+    fn collect(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, egui::Pos2, egui::Color32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            egui::Shape::LineSegment { points: [a, b], stroke } => out.push((*a, *b, stroke.color)),
+            egui::Shape::Path(p) if p.points.len() == 2 => {
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    out.push((p.points[0], p.points[1], c));
+                }
+            }
+            _ => {}
+        }
+    }
+    gui.harness.output().shapes.iter().for_each(|s| collect(&s.shape, &mut strokes));
+    let inside = panel.expand(1.0);
+    let vertical: Vec<(usize, egui::Pos2, egui::Pos2, egui::Color32)> = strokes
+        .into_iter()
+        .filter(|(a, b, _)| (a.x - b.x).abs() < 0.5 && inside.contains(*a) && inside.contains(*b))
+        .enumerate()
+        .map(|(i, (a, b, c))| (i, a, b, c))
+        .collect();
+    let line = vertical.iter().find(|s| s.3 == pal.setting).expect("the setting's line, in its own ink");
+    assert!((line.1.y - line.2.y).abs() > 0.8 * panel.height(), "it runs the panel's height: {line:?} in {panel:?}");
+    let bar = vertical
+        .iter()
+        .find(|s| s.3 != pal.setting && (s.1.x - line.1.x).abs() < 1.0)
+        .expect("the chosen level's interval, on the line");
+    assert!(bar.0 > line.0, "the interval is drawn over the line");
+    // It looks like the other levels' intervals (opaque, so the line does
+    // not show through it), in none of the other inks.
+    let other = vertical.iter().find(|s| (s.1.x - line.1.x).abs() > 20.0).expect("another level's interval");
+    assert_eq!(bar.3, other.3, "the chosen level's interval looks like the others");
+    assert_eq!(bar.3.a(), 255, "opaque");
+    assert_ne!(bar.3, pal.selected);
+    apply_color_scheme(&gui.harness.ctx.clone(), ColorScheme::Light);
+    gui.run();
+    gui.shot("explorer-setting-line-light");
 }
 
 /// Pairs of painted texts drawn in the same clip area (one plot, say) that
@@ -219,8 +355,14 @@ fn ternary_plot_is_drawn_true_to_shape() {
     assert_eq!(corners.len(), 3, "{corners:?}");
     let across = (corners[1].x - corners[0].x).abs();
     let up = (corners[0].y - corners[2].y).abs();
+    // The top corner's name sits midway over the bottom two.
+    assert!((corners[2].x - (corners[0].x + corners[1].x) / 2.0).abs() < 2.0, "{corners:?}");
+    // The bottom names are kept inside the plot, so they may sit a little
+    // inward of their corners: the triangle is at least as tall as its
+    // shape, never squashed, and not much taller.
     let expected = 3f32.sqrt() / 2.0 + 0.08;
-    assert!((up / across - expected).abs() < 0.05, "height/width {} (expected {expected})", up / across);
+    let ratio = up / across;
+    assert!(ratio > expected - 0.05 && ratio < expected + 0.2, "height/width {ratio} (expected {expected})");
     gui.shot("ternary-plot");
 }
 
@@ -303,4 +445,111 @@ fn contour_settings_switch_the_colours_and_exports_carry_the_bands() {
     )
     .unwrap();
     assert!(!svg.contains("evenodd"));
+}
+
+/// Labels that sat on each other or on the data in the design review: the
+/// sentiment neutral band's two line labels, a several-responses corner's
+/// probability over a limit's name, class means' names on the rows'
+/// points, the competing-risks curve ends and the ternary corner names.
+#[test]
+fn reviewed_plot_labels_do_not_overlap() {
+    for sample in [
+        "Espresso machine reviews",
+        "Coating formulation",
+        "Honey origins",
+        "Pump failure modes",
+        "Yarn elongation",
+        "Gauge linearity",
+    ] {
+        let mut gui = sample_results(sample);
+        let clashes = overlapping_text(&gui);
+        assert!(clashes.is_empty(), "{sample}: {clashes:?}");
+        gui.shot(&format!("reviewed-labels-{}", sample.to_lowercase().replace(' ', "-")));
+    }
+}
+
+/// A report plot repeated its section heading as a title inside the
+/// canvas; the heading alone names it now, and a title typed in Plot
+/// settings is still drawn above the plot.
+#[test]
+fn report_plots_do_not_repeat_their_heading() {
+    let mut gui = Gui::with_sample("Longley");
+    gui.harness.set_size(egui::vec2(1360.0, 1100.0));
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.app_mut().add_report(ReportRequest::Bivariate(app_model::BivariateRequest::new(2, 0)));
+    gui.run();
+    let kind = app_model::report::SectionKind::BivariateScatter;
+    let sections = gui.app().documents[active].reports[0].for_export().sections.expect("sections");
+    let heading = sections.iter().find(|s| s.kind == kind).expect("the scatter plot").title.clone();
+    let count = |gui: &Gui, text: &str| gui.painted_text().iter().filter(|t| t.as_str() == text).count();
+    assert_eq!(count(&gui, &heading), 1, "only the section heading names the plot");
+    gui.app_mut().documents[active].reports[0].plot_axes_mut(kind).unwrap().title = Some("My scatter".into());
+    gui.run();
+    assert_eq!(count(&gui, "My scatter"), 1, "a typed title is drawn");
+}
+
+/// Tick labels touched the axis; they now stand a few points off the
+/// canvas on both axes.
+#[test]
+fn tick_labels_stand_off_the_axes() {
+    let mut gui = Gui::with_sample("Longley");
+    gui.harness.set_size(egui::vec2(1360.0, 1100.0));
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.app_mut().add_report(ReportRequest::Bivariate(app_model::BivariateRequest::new(2, 0)));
+    gui.run();
+    let rect = |label: &str| {
+        let b = gui.widget(label).raw_bounds().expect("a position");
+        egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))
+    };
+    let (x_ruler, y_ruler) = (rect("Horizontal axis ruler"), rect("Vertical axis ruler"));
+    let numbers: Vec<egui::Rect> = gui
+        .painted_text_rects()
+        .into_iter()
+        .filter(|(t, ..)| t.trim().replace(',', "").parse::<f64>().is_ok())
+        .map(|(_, r, _)| r)
+        .collect();
+    // Labels in the rulers' strips (tables above and below hold numbers too).
+    let below: Vec<&egui::Rect> = numbers
+        .iter()
+        .filter(|r| r.top() >= x_ruler.top() - 1.0 && r.top() <= x_ruler.bottom() && r.left() >= y_ruler.right())
+        .collect();
+    let beside: Vec<&egui::Rect> = numbers
+        .iter()
+        .filter(|r| r.right() <= y_ruler.right() + 1.0 && r.top() >= y_ruler.top() - 8.0 && r.bottom() <= x_ruler.top())
+        .collect();
+    assert!(!below.is_empty() && !beside.is_empty(), "tick labels on both axes");
+    for r in below {
+        assert!(r.top() >= x_ruler.top() + 3.0, "x label {r:?} too close to the axis at {}", x_ruler.top());
+    }
+    for r in beside {
+        assert!(r.right() <= y_ruler.right() - 3.0, "y label {r:?} too close to the axis at {}", y_ruler.right());
+    }
+}
+
+/// The competing-risks key listed every curve, every curve's events and
+/// every curve's censored rows, with colours repeating past six. Failure
+/// modes now keep one colour and sites one line pattern, and the events
+/// and censored rows share one entry each.
+#[test]
+fn competing_risks_curves_split_colour_and_pattern() {
+    let gui = sample_results("Pump failure modes");
+    let texts = gui.painted_text();
+    // The two sites' curves (North and South) share the event entries.
+    let per_site_events = texts.iter().filter(|t| (t.starts_with("North:") || t.starts_with("South:")) && t.ends_with(": event"));
+    assert_eq!(per_site_events.count(), 0, "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Event (in the curve's colour)"), "{texts:?}");
+    let report = &gui.app().documents[gui.app().active].reports[0];
+    let sections = report.for_export().sections.expect("sections");
+    let plot = sections
+        .iter()
+        .find_map(|s| match &s.content {
+            app_model::report::SectionContent::Survival(p) => Some(p.clone()),
+            _ => None,
+        })
+        .expect("the cumulative incidence plot");
+    assert_eq!(plot.styles.len(), plot.curves.len());
+    let colours: std::collections::BTreeSet<usize> = plot.styles.iter().map(|s| s.0).collect();
+    assert!(colours.len() <= 4, "one colour per failure mode and all causes: {colours:?}");
 }

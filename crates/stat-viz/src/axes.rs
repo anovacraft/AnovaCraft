@@ -79,13 +79,6 @@ pub fn break_clamp(v: f64, (lo, hi): (f64, f64)) -> f64 {
     }
 }
 
-/// The value drawn at position `u` of a broken axis (the inverse of
-/// [`break_map`]; the break point itself reads as its lower end).
-#[must_use]
-pub fn break_unmap(u: f64, (lo, hi): (f64, f64)) -> f64 {
-    if u <= lo { u } else { u + (hi - lo) }
-}
-
 /// Titles, breaks, markup and the plot style of a graph (what its Plot
 /// settings set).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -392,8 +385,6 @@ mod tests {
         assert_eq!(break_map(100.0, b), 20.0);
         assert!(break_map(50.0, b).is_nan());
         assert_eq!(break_clamp(50.0, b), 10.0);
-        assert_eq!(break_unmap(20.0, b), 100.0);
-        assert_eq!(break_unmap(break_map(95.0, b), b), 95.0);
         assert_eq!(AxisBreak { from: 90.0, to: 10.0 }.drawn(AxisScale::Linear), Some((10.0, 90.0)));
         let log = AxisBreak { from: 10.0, to: 1000.0 }.drawn(AxisScale::Log10).unwrap();
         assert!((log.0 - 1.0).abs() < 1e-12 && (log.1 - 3.0).abs() < 1e-12);

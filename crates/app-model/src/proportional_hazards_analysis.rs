@@ -498,16 +498,7 @@ impl ProportionalHazardsAnalysis {
     }
 
     fn reference_levels(&self) -> String {
-        let refs: Vec<String> = self
-            .design
-            .terms()
-            .iter()
-            .filter_map(|term| match &term.kind {
-                TermKind::Categorical { levels } => Some(format!("{} = {}", term.name, levels[0])),
-                TermKind::Continuous => None,
-            })
-            .collect();
-        if refs.is_empty() { String::new() } else { format!("; reference levels: {}", refs.join(", ")) }
+        crate::linear_analysis::coding_note(&self.design)
     }
 
     fn estimates(&self) -> ReportSection {
@@ -539,15 +530,10 @@ impl ProportionalHazardsAnalysis {
                 num(pu.exp()),
             ]);
         }
-        let coding = if self.design.coding() == stat_linear::CategoricalCoding::SumToZero {
-            "; categorical predictors in interactions use sum-to-zero coding"
-        } else {
-            ""
-        };
         section(
             SectionKind::HazardEstimates,
             format!(
-                "Coefficients and Hazard Ratios (hazard multiplied by exp(coefficient) per unit increase{}{coding})",
+                "Coefficients and Hazard Ratios (hazard multiplied by exp(coefficient) per unit increase{})",
                 self.reference_levels()
             ),
             SectionContent::Table(t),
@@ -674,6 +660,7 @@ impl ProportionalHazardsAnalysis {
                 membership: Vec::new(),
                 estimate: None,
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }
@@ -795,9 +782,9 @@ impl ProportionalHazardsAnalysis {
         }
         let mut mart = vec![f64::NAN; n];
         let mut dev = vec![f64::NAN; n];
-        for ((&r, m), d) in
-            self.data.rows_used.iter().zip(self.fit.martingale_residuals()).zip(self.fit.deviance_residuals())
-        {
+        let martingale = self.fit.martingale_residuals();
+        let deviance = self.fit.deviance_from_martingale(&martingale);
+        for ((&r, m), d) in self.data.rows_used.iter().zip(martingale).zip(deviance) {
             mart[r] = m;
             dev[r] = d;
         }
@@ -946,6 +933,7 @@ pub(crate) fn read_profiler_flags(v: &JsonValue) -> ProfilerOptions {
         show_profiler: flag("show_profiler", d.show_profiler),
         show_surface_profiler: flag("show_surface_profiler", d.show_surface_profiler),
         show_observed: flag("show_observed", d.show_observed),
+        explain: crate::model_explanation::ExplainOptions::from_json(v.get("explain")),
     }
 }
 

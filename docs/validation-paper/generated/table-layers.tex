@@ -1,0 +1,19 @@
+\begin{table}[htbp]
+\centering\small
+\caption{Recorded comparisons by kind of evidence.}\label{tab:layers}
+\begin{tabular}{lrrrrrr}
+\toprule
+Evidence & Checks & Pass & Fail & Min LRE & Median LRE & Min margin \\
+\midrule
+unit and integration tests & 196{,}155 & 196{,}155 & 0 & 0.00 & 13.96 & 0.01 \\
+black-box, direct functions & 143 & 143 & 0 & 9.00 & 15.00 & 15.00 \\
+black-box reports, as shown & 254 & 254 & 0 & 0.87 & 6.49 & 0.16 \\
+black-box reports, full precision & 254 & 254 & 0 & 2.17 & 15.00 & 0.87 \\
+\midrule
+All AnovaCraft checks & 196{,}806 & 196{,}806 & 0 & 0.00 & 13.96 & 0.01 \\
+\midrule
+References compared with each other & 1{,}009 & 1{,}009 & 0 & 0.00 & 15.00 & 0.27 \\
+\bottomrule
+\end{tabular}
+\par\smallskip{\footnotesize LRE: log relative error, capped at 15. A check passes when the difference is within the tolerance its test states. Margin: digits to spare, $\log_{10}$(allowed difference / actual difference), capped at 15. The minimum LRE can be low where a test compares a whole vector on a common scale and an element is near zero; the margin shows how far within the tolerance it still is. The 254 report values are checked twice, as shown and at full precision. The last row compares the black-box suite's references with second references (Section~\ref{sec:second}) and is not part of AnovaCraft's count.\par}
+\end{table}

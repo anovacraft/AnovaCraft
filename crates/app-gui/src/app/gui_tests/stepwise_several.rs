@@ -89,7 +89,7 @@ fn several_responses_dialog_selects_terms_stepwise() {
     assert!(several_request(&gui).selection.is_none());
 }
 
-/// Model ▸ Stepwise selection with "Several responses": the candidate
+/// Model ▸ Linear models ▸ Stepwise selection with "Several responses": the candidate
 /// effects ticked in the dialog are searched separately for each response,
 /// which opens a several-responses report; Edit analysis brings back the
 /// stepwise dialog with the responses and candidates.
@@ -107,7 +107,7 @@ fn stepwise_dialog_runs_for_several_responses() {
     gui.click("+ Two-factor interactions");
     let rows = format!(" · {} rows", gui.app().documents[gui.app().active].table.n_rows());
     let summary = format!(
-        "Mixed (forward and backward) stepwise selection for each of 2 responses among 3 effects (1 interaction){rows}"
+        "Mixed (forward and backward) stepwise selection for each of 2 responses among 3 effects (1 interaction), by p-values (enter 0.15, remove 0.15){rows}"
     );
     assert!(gui.shows(&summary), "{:?}", gui.painted_text());
     gui.shot("dialog-stepwise-several");

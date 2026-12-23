@@ -98,7 +98,7 @@ impl PlsDialog {
                 ui.radio_value(&mut self.algorithm, PlsAlgorithm::Nipals, "NIPALS")
                     .on_hover_text("Wold's iterative algorithm, deflating the predictors after each factor");
             });
-            ui.checkbox(&mut self.scale, "Standardize predictors to unit variance")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.scale, "Standardize predictors to unit variance"))
                 .on_hover_text("Without it, predictors measured on larger scales dominate the factors");
             self.validation.more_ui(ui, table, &used);
         });

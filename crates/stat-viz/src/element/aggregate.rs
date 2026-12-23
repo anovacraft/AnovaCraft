@@ -9,7 +9,7 @@ use crate::element::summaries::error_bar_marks;
 use crate::frame::{Panel, PanelPoint};
 use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, MarkShape, Ramp, Region, Rgba, TextAnchor};
 use crate::palette;
-use crate::summary::{ErrorBarLook, ErrorBars, Obs, SummaryStat, error_interval, summarize};
+use crate::summary::{ErrorBarLook, ErrorBars, Obs, SummaryStat, ValueLabels, error_interval, summarize};
 use crate::view::format_value;
 
 /// How the bars of several subgroups share a position.
@@ -101,9 +101,11 @@ fn numeric_half_width(xs: &[f64]) -> f64 {
 /// Bars of a statistic of the vertical variable (or of the count of rows,
 /// when there is no vertical column) at each horizontal position, per
 /// subgroup: side by side, stacked, or stacked to 100%. Optional error bars
-/// around means (side by side only) and value labels. The share of each bar
-/// that is selected is filled in the selection color, and clicking a bar
-/// selects its rows.
+/// around means (side by side only) and value labels. Error bars and the
+/// chosen summary numbers ([`ValueLabels`], side by side only) are drawn
+/// above every layer, so points over the bars never hide them. The share
+/// of each bar that is selected is filled in the selection color, and
+/// clicking a bar selects its rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BarElement {
     /// The statistic (`Count` when there is no vertical column).
@@ -118,6 +120,9 @@ pub struct BarElement {
     pub labels: bool,
     /// How the error bars are drawn.
     pub error_look: ErrorBarLook,
+    /// Summary numbers written above each bar (side by side only; none by
+    /// default).
+    pub value_labels: ValueLabels,
 }
 
 impl Default for BarElement {
@@ -129,6 +134,7 @@ impl Default for BarElement {
             level: 0.95,
             labels: false,
             error_look: ErrorBarLook::default(),
+            value_labels: ValueLabels::default(),
         }
     }
 }
@@ -156,6 +162,16 @@ impl Element for BarElement {
         let bars = if stat == SummaryStat::Mean && !stacked { self.error_bars } else { ErrorBars::None };
         if self.error_bars != ErrorBars::None && bars == ErrorBars::None {
             layer.notes.push("Error bars are drawn on side-by-side bars of means only.".to_owned());
+        }
+        let mut summaries = if stacked { ValueLabels::default() } else { self.value_labels };
+        // A bar's own value joins the summary numbers above its error bar
+        // rather than sitting on the bar's top under it.
+        let value_on_top = self.labels && !stacked && (bars != ErrorBars::None || !summaries.is_empty());
+        if value_on_top {
+            summaries.set(crate::summary::ValueLabel::Plotted, true);
+        }
+        if stacked && !self.value_labels.is_empty() {
+            layer.notes.push("Summary numbers are written on side-by-side bars only.".to_owned());
         }
         let slots = included_by_slot(panel);
         // Position of each slot's stack: the category centre (undoing the
@@ -261,7 +277,7 @@ impl Element for BarElement {
             if !lollipop {
                 layer.regions.push(Region { outline, rows: rows_of(pts) });
             }
-            if self.labels {
+            if self.labels && !value_on_top {
                 let text = if self.layout == BarLayout::Percent && stacked {
                     format!("{}%", format_value(v))
                 } else {
@@ -275,10 +291,12 @@ impl Element for BarElement {
                     movable: None,
                 });
             }
+            let mut top = lo.max(hi);
             if let Some((elo, ehi)) = error_interval(&data_obs(panel, pts), bars, self.level) {
                 let mid = sy.forward(0.5 * (elo + ehi));
                 if let (Some(a), Some(b), Some(m)) = (sy.forward(elo), sy.forward(ehi), mid) {
-                    layer.marks.extend(error_bar_marks(
+                    top = top.max(a.max(b));
+                    layer.front.extend(error_bar_marks(
                         *x,
                         [m, a, b],
                         half * 0.4,
@@ -287,6 +305,15 @@ impl Element for BarElement {
                         &format!("{}error bar", group_prefix(panel, *g)),
                     ));
                 }
+            }
+            if let Some(text) = summaries.text(&data_obs(panel, pts), stat, self.level) {
+                layer.front.push(Mark::Text {
+                    at: [*x, top],
+                    text,
+                    color: palette::LABEL,
+                    anchor: TextAnchor::Above,
+                    movable: Some(format!("bars/{g}/{}", format_value(*x))),
+                });
             }
         }
         if skipped > 0 {
@@ -372,20 +399,111 @@ impl LineConnect {
     }
 }
 
+/// What is shaded under a line chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum LineFill {
+    /// Lines only.
+    #[default]
+    None,
+    /// Each subgroup's area from zero to its line, overlaid (translucent).
+    Area,
+    /// Subgroups' areas stacked on each other (a stacked area chart): at
+    /// each horizontal position every subgroup's value, linearly
+    /// interpolated between its own positions and zero outside them, is
+    /// added to the ones below it.
+    Stacked,
+}
+
+impl LineFill {
+    /// Every choice, in menu order.
+    pub const ALL: [LineFill; 3] = [LineFill::None, LineFill::Area, LineFill::Stacked];
+
+    /// Display name.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Lines only",
+            Self::Area => "Shade the area under each line",
+            Self::Stacked => "Stack the subgroups' areas",
+        }
+    }
+
+    /// Short name for saving.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Area => "area",
+            Self::Stacked => "stacked",
+        }
+    }
+
+    /// The choice with this [`LineFill::key`].
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == key)
+    }
+}
+
 /// Lines per subgroup joining rows in table order (a run chart), rows in
-/// order of x, or a statistic at each horizontal position (with markers).
+/// order of x, or a statistic at each horizontal position (with markers),
+/// optionally shaded to zero or stacked as areas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineElement {
     /// What the line joins.
     pub connect: LineConnect,
     /// The statistic for [`LineConnect::Summary`].
     pub stat: SummaryStat,
+    /// Shading under the lines.
+    pub fill: LineFill,
 }
 
 impl Default for LineElement {
     fn default() -> Self {
-        Self { connect: LineConnect::RowOrder, stat: SummaryStat::Mean }
+        Self { connect: LineConnect::RowOrder, stat: SummaryStat::Mean, fill: LineFill::None }
     }
+}
+
+/// Value of the polyline `line` (sorted by x) at `x`: linear between its
+/// vertices, the last vertex's value at a repeated x, zero outside it.
+fn value_at(line: &[[f64; 2]], x: f64) -> f64 {
+    let (Some(first), Some(last)) = (line.first(), line.last()) else { return 0.0 };
+    if x < first[0] || x > last[0] {
+        return 0.0;
+    }
+    let i = line.partition_point(|p| p[0] <= x);
+    if i > 0 && line[i - 1][0] == x {
+        return line[i - 1][1];
+    }
+    let (a, b) = (line[i - 1], line[i]);
+    a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+}
+
+/// Stack `lines` (data units, keyed by subgroup) at the union of their
+/// horizontal positions: for each subgroup in order, the curve below it and
+/// its top, `(x, lower, upper)` in data units.
+#[must_use]
+pub fn stack_lines(lines: &BTreeMap<usize, Vec<[f64; 2]>>) -> BTreeMap<usize, Vec<(f64, f64, f64)>> {
+    let mut xs: Vec<f64> = lines.values().flatten().map(|p| p[0]).filter(|x| x.is_finite()).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut base = vec![0.0; xs.len()];
+    let mut out = BTreeMap::new();
+    for (g, line) in lines {
+        let mut sorted: Vec<[f64; 2]> = line.iter().copied().filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
+        sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let rows: Vec<(f64, f64, f64)> = xs
+            .iter()
+            .zip(&mut base)
+            .map(|(&x, b)| {
+                let lo = *b;
+                *b += value_at(&sorted, x);
+                (x, lo, *b)
+            })
+            .collect();
+        out.insert(*g, rows);
+    }
+    out
 }
 
 impl Element for LineElement {
@@ -430,6 +548,61 @@ impl Element for LineElement {
                 }
             }
         }
+        // Stacked positions share a category's slot (not dodged).
+        if self.fill == LineFill::Stacked && panel.x.is_categorical() {
+            for line in lines.values_mut() {
+                for p in line.iter_mut() {
+                    p[0] = p[0].round();
+                }
+            }
+        }
+        let zero = panel.y.scale.forward(0.0);
+        if self.fill != LineFill::None && zero.is_none() {
+            layer.notes.push("Areas under lines need a vertical scale that includes zero.".to_owned());
+        }
+        let fill = if zero.is_some() { self.fill } else { LineFill::None };
+        if fill == LineFill::Stacked {
+            // Stack in data units, then place on the axis scale.
+            let data: BTreeMap<usize, Vec<[f64; 2]>> = lines
+                .iter()
+                .map(|(g, l)| (*g, l.iter().map(|p| [p[0], panel.y.scale.inverse(p[1])]).collect()))
+                .collect();
+            let fwd = |v: f64| panel.y.scale.forward(v).unwrap_or(f64::NAN);
+            lines.clear();
+            for (g, rows) in stack_lines(&data) {
+                let color = group_color(panel, g, palette::LINE);
+                let lower: Vec<[f64; 2]> = rows.iter().map(|(x, lo, _)| [*x, fwd(*lo)]).collect();
+                let upper: Vec<[f64; 2]> = rows.iter().map(|(x, _, hi)| [*x, fwd(*hi)]).collect();
+                if lower.iter().chain(&upper).any(|p| !p[1].is_finite()) {
+                    layer.notes.push("Stacked areas left out: a total falls outside the vertical scale.".to_owned());
+                    lines.clear();
+                    layer.marks.clear();
+                    break;
+                }
+                layer.marks.push(Mark::Band {
+                    lower,
+                    upper: upper.clone(),
+                    color: color.with_alpha(0.45),
+                    name: format!("{}area", group_prefix(panel, g)),
+                });
+                lines.insert(g, upper);
+            }
+        } else if fill == LineFill::Area {
+            let base = zero.unwrap_or(0.0);
+            for (g, line) in &lines {
+                let mut sorted = line.clone();
+                sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                let lower = sorted.iter().map(|p| [p[0], base]).collect();
+                let color = group_color(panel, *g, palette::LINE);
+                let alpha = if lines.len() > 1 { 0.22 } else { 0.35 };
+                layer.marks.push(Mark::Band {
+                    lower,
+                    upper: sorted,
+                    color: color.with_alpha(alpha),
+                    name: format!("{}area", group_prefix(panel, *g)),
+                });
+            }
+        }
         for (g, points) in lines {
             if points.len() < 2 {
                 continue;
@@ -454,6 +627,17 @@ impl Element for LineElement {
                 other => format!("Line joining {}", other.label().to_lowercase()),
             };
             layer.key_entry(what, palette::LINE, KeyGlyph::Line(LinePattern::Solid));
+            match fill {
+                LineFill::Area => {
+                    layer.key_entry("Area from zero", palette::LINE, KeyGlyph::Area(palette::LINE.with_alpha(0.3)));
+                }
+                LineFill::Stacked => layer.key_entry(
+                    "Areas stacked by subgroup",
+                    palette::LINE,
+                    KeyGlyph::Area(palette::LINE.with_alpha(0.45)),
+                ),
+                LineFill::None => {}
+            }
         }
         layer
     }

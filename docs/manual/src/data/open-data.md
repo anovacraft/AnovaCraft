@@ -86,7 +86,11 @@ For text, the dialog also shows:
   is marked *(detected)*. With a decimal comma, a column whose every value
   reads that way becomes numbers: `1,5` is 1.5 and `1.234,5` is 1234.5
   (points may only separate groups of three digits). A column with any
-  other value, such as a date `03.04.2026`, is left as it is.
+  other value, such as a date `03.04.2026`, is left as it is. A comma
+  followed by exactly three digits (`12,500`) could equally separate
+  thousands, so it is not taken as a sign of a decimal comma, and a value
+  such as `1,234,567` is taken as a sign of thousands separators: such a
+  file is detected as *Point*.
 - **Also read as missing**: texts, separated by commas, that stand for a
   missing value in this file (such as `-`, `n.a.` or `999`), on top of the
   standard markers listed under [Opening data](documents.md#opening-data).

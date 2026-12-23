@@ -122,7 +122,11 @@ fn augment_dialog_creates_a_table() {
         gui.painted_text()
     );
     assert!(gui.widget("Create").is_disabled());
-    gui.click("D-optimal runs");
+    // A search waits for the settings to rest before it runs.
+    gui.widget("D-optimal runs").simulate_click();
+    gui.harness.step();
+    assert!(shows_part(&gui, "Working out the new runs…"), "{:?}", gui.painted_text());
+    gui.run();
     assert!(shows_part(&gui, "Adds 4 runs to Screening"));
     gui.click("Create");
     let table = &gui.app().documents[gui.app().active].table;
@@ -152,4 +156,27 @@ fn augment_dialog_closes_when_the_document_changes() {
     assert_ne!(gui.app().active, screening);
     assert!(gui.app().augment_dialog.is_none(), "the dialog closed with its document");
     assert!(gui.harness.query_by_role_and_label(Role::Window, AUGMENT).is_none());
+}
+
+/// An excluded run takes no part in the augmented design, and stays
+/// excluded in the new table (fix plan D27, 240).
+#[test]
+fn augment_dialog_leaves_excluded_runs_out() {
+    let mut gui = Gui::start();
+    gui.app_mut().open_table(screening_table(), None);
+    gui.run();
+    let active = gui.app().active;
+    gui.app_mut().documents[active].rows.set_excluded([0], true);
+    gui.run();
+    gui.menu(&["Design", "Augment design…"]);
+    for factor in ["Temp", "Time", "Catalyst"] {
+        tick_factor(&mut gui, factor);
+    }
+    tick(&mut gui, "Yield", 0);
+    assert!(shows_part(&gui, "Adds 3 runs to Screening"), "{:?}", gui.painted_text());
+    assert!(shows_part(&gui, "1 excluded row(s) were not part of the design."), "{:?}", gui.painted_text());
+    gui.click("Create");
+    let doc = &gui.app().documents[gui.app().active];
+    assert_eq!(doc.table.n_rows(), 7);
+    assert!(doc.rows.is_excluded(0) && !doc.rows.is_excluded(1), "the excluded run stays excluded");
 }

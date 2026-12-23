@@ -390,7 +390,7 @@ impl Notes {
         let mut edited = note.clone();
         let mut delete = false;
         let mut done = false;
-        egui::Window::new(format!("Edit {}", note.shape.label()))
+        crate::dialog_window::DialogWindow::new(format!("Edit {}", note.shape.label()))
             .id(egui::Id::new(("graph_annotation_editor", id)))
             .collapsible(false)
             .resizable(false)

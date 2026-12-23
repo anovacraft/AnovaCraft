@@ -345,21 +345,34 @@ impl ModelComparison {
         let positive: Vec<bool> = ks.iter().map(|&k| is_event[k]).collect();
         let n_pos = positive.iter().filter(|&&p| p).count().max(1) as f64;
         let n_neg = (positive.len() as f64 - positive.iter().filter(|&&p| p).count() as f64).max(1.0);
-        // Each row at the curve's point for the threshold equal to its score.
-        let point = |m: usize, k: usize| {
-            let s = self.predictions[m][k];
-            let (mut tp, mut fp) = (0.0, 0.0);
-            for (&j, &pos) in ks.iter().zip(&positive) {
-                if self.predictions[m][j] >= s {
-                    if pos {
+        // Each row at the curve's point for the threshold equal to its
+        // score: the positives and negatives scoring at least as high, from
+        // one sort per model (ties counted together).
+        let mut at: Vec<std::collections::HashMap<usize, [f64; 2]>> = Vec::with_capacity(self.names.len());
+        for m in 0..self.names.len() {
+            let score = |i: usize| self.predictions[m][ks[i]];
+            let mut order: Vec<usize> = (0..ks.len()).filter(|&i| !score(i).is_nan()).collect();
+            order.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+            let mut map = std::collections::HashMap::with_capacity(ks.len());
+            let (mut tp, mut fp, mut i) = (0.0, 0.0, 0);
+            while i < order.len() {
+                let mut j = i;
+                while j < order.len() && score(order[j]) == score(order[i]) {
+                    if positive[order[j]] {
                         tp += 1.0;
                     } else {
                         fp += 1.0;
                     }
+                    j += 1;
                 }
+                for &o in &order[i..j] {
+                    map.insert(ks[o], [fp / n_neg, tp / n_pos]);
+                }
+                i = j;
             }
-            [fp / n_neg, tp / n_pos]
-        };
+            at.push(map);
+        }
+        let point = |m: usize, k: usize| at[m].get(&k).copied().unwrap_or([0.0, 0.0]);
         let lines = (0..self.names.len())
             .map(|m| {
                 let scores: Vec<f64> = ks.iter().map(|&k| self.predictions[m][k]).collect();
@@ -631,6 +644,19 @@ mod tests {
         let g = roc.groups.as_ref().unwrap();
         for (p, &m) in roc.points.iter().zip(&g.membership) {
             assert!(g.lines[m].iter().any(|v| (v[0] - p.x).abs() < 1e-12 && (v[1] - p.y).abs() < 1e-12));
+        }
+        // Each point is the share of positives and negatives scoring at
+        // least as high, counted directly (the sort-based count, fix-plan
+        // E12, 76).
+        let Observed::Event { is_event, .. } = &a.observed else { panic!() };
+        let (ks, _) = a.plot_rows();
+        let positives = ks.iter().filter(|&&k| is_event[k]).count() as f64;
+        let negatives = ks.len() as f64 - positives;
+        for (i, (p, &m)) in roc.points.iter().zip(&g.membership).enumerate() {
+            let k = ks[i % ks.len()];
+            let s = a.predictions[m][k];
+            let above = |pos: bool| ks.iter().filter(|&&j| is_event[j] == pos && a.predictions[m][j] >= s).count() as f64;
+            assert!((p.x - above(false) / negatives).abs() < 1e-12 && (p.y - above(true) / positives).abs() < 1e-12);
         }
         // Gains end at (1, 1); lift is 1 at full depth.
         let SectionContent::Plot(gains) = &s[3].content else { panic!() };

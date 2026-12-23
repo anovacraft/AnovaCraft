@@ -1,0 +1,14 @@
+\begin{table}[htbp]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{Test environments. Each platform's tests were compiled with the optimization profile shown, and its black-box suite ran inside an application executable built with that profile, identified by the first 16 hexadecimal digits of its SHA-256 digest.}\label{tab:environment}
+\begin{tabular}{>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{1.4cm}ll}
+\toprule
+Platform & Operating system & Processor & Compiler & Profile & SHA-256 \\
+\midrule
+linux-x86\_64 & Ubuntu 24.04.5 LTS (Linux) & Intel(R) Xeon(R) Processor @ 2.10GHz & rustc 1.97.0 & release & \texttt{7852e3ca3e1c91ff} \\
+darwin-arm64 & macOS 27.2.1 & Apple M6 & rustc 1.100.1 & dist & \texttt{00681abd159fd194} \\
+darwin-x86\_64 & macOS 27.2.1 & Apple M6 & rustc 1.100.1 & dist & \texttt{00681abd159fd194} \\
+windows-x86\_64 & Microsoft Windows 11 Home 10.0.22631 & Intel(R) Core(TM) i3-1005G1 CPU @ 1.20GHz & rustc 1.97.0 & dist & \texttt{5b007a6223946d2a} \\
+\bottomrule
+\end{tabular}
+\end{table}

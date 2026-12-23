@@ -5,9 +5,11 @@ use stat_data::RowStateManager;
 
 use super::{Element, ElementKind, data_obs, group_color, group_prefix, included_by_slot};
 use crate::frame::Panel;
-use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, MarkShape};
+use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, MarkShape, TextAnchor};
 use crate::palette;
-use crate::summary::{ErrorBarDirection, ErrorBarLook, ErrorBars, Obs, SummaryStat, error_interval, summarize};
+use crate::summary::{
+    ErrorBarDirection, ErrorBarLook, ErrorBars, Obs, SummaryStat, ValueLabels, error_interval, summarize,
+};
 
 /// A statistic of the vertical variable for each horizontal position (each
 /// category slot, or each distinct x) and subgroup, drawn as a large diamond
@@ -15,7 +17,9 @@ use crate::summary::{ErrorBarDirection, ErrorBarLook, ErrorBars, Obs, SummarySta
 /// (standard error, confidence interval or standard deviation). Statistics
 /// are of the data values (on a transformed axis they are computed before
 /// the transformation); frequencies and weights are used as in
-/// [`crate::summary`].
+/// [`crate::summary`]. Chosen numbers (mean, standard deviation, standard
+/// error, confidence interval, n, …; [`ValueLabels`]) can be written beside
+/// each point; the user can drag each label elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SummaryElement {
     /// The statistic.
@@ -26,12 +30,26 @@ pub struct SummaryElement {
     pub level: f64,
     /// How the error bars are drawn.
     pub error_look: ErrorBarLook,
+    /// Numbers written beside each point (none by default).
+    pub value_labels: ValueLabels,
 }
 
 impl Default for SummaryElement {
     fn default() -> Self {
-        Self { stat: SummaryStat::Mean, error_bars: ErrorBars::None, level: 0.95, error_look: ErrorBarLook::default() }
+        Self {
+            stat: SummaryStat::Mean,
+            error_bars: ErrorBars::None,
+            level: 0.95,
+            error_look: ErrorBarLook::default(),
+            value_labels: ValueLabels::default(),
+        }
     }
+}
+
+/// `text` with every line pushed a little away from its anchor, so a label
+/// written beside a marker clears it.
+pub(crate) fn beside(text: &str) -> String {
+    text.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
 /// Draw error bars `lo..hi` around `mid` at `x` with caps of half-width
@@ -96,11 +114,22 @@ impl Element for SummaryElement {
             if gap.is_finite() { (gap * 0.25).min(span * 0.02).max(span * 0.005) } else { 0.05 }
         };
         let mut by_group: std::collections::BTreeMap<usize, Vec<[f64; 2]>> = std::collections::BTreeMap::new();
+        // Value labels, written over the points.
+        let mut labels: Vec<Mark> = Vec::new();
         for ((x, g), pts) in slots {
             let obs: Vec<Obs> = data_obs(panel, &pts);
             let sy = panel.y.scale;
             let Some(v) = summarize(&obs, self.stat).and_then(|v| sy.forward(v)) else { continue };
             by_group.entry(g).or_default().push([x, v]);
+            if let Some(text) = self.value_labels.text(&obs, self.stat, self.level) {
+                labels.push(Mark::Text {
+                    at: [x + cap, v],
+                    text: beside(&text),
+                    color: palette::LABEL,
+                    anchor: TextAnchor::LeftOfText,
+                    movable: Some(format!("summary/{g}/{}", crate::view::format_value(x))),
+                });
+            }
             let interval =
                 error_interval(&obs, bars, self.level).and_then(|(lo, hi)| Some((sy.forward(lo)?, sy.forward(hi)?)));
             if let Some((lo, hi)) = interval {
@@ -125,6 +154,7 @@ impl Element for SummaryElement {
                 name: format!("{}{}", group_prefix(panel, g), self.stat.label().to_lowercase()),
             });
         }
+        layer.marks.extend(labels);
         if !layer.marks.is_empty() {
             let of = if panel.y.name.is_empty() { String::new() } else { format!(" of {}", panel.y.name) };
             layer.key_entry(

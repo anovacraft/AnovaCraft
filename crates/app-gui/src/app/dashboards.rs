@@ -9,7 +9,7 @@
 //!
 //! * a toolbar: the dashboard's name, Undo and Redo of dashboard edits, "Add
 //!   tile" (a copy of a report of one of the project's tables, a graph
-//!   canvas, a heading or a note), "Export as HTML…" and "New window";
+//!   canvas, a heading or a note), "Export as HTML…" and "Open in window";
 //! * the filter strip: one condition per column name, offered for every
 //!   column of the project's tables, with the graph canvas's level and range
 //!   choices. A filter applies to each tile whose table has that column; a
@@ -87,6 +87,8 @@ pub(super) struct OpenDashboard {
     tiles: HashMap<TileId, TileState>,
     /// Each table's filter, kept until the table or the filters change.
     filters: HashMap<TableId, CachedFilter>,
+    /// The columns offered for filtering, kept for the tables' revisions.
+    filter_columns: Option<(Vec<u64>, std::rc::Rc<Vec<FilterColumn>>)>,
     /// A tile being moved or resized.
     gesture: Option<Gesture>,
     /// A filter being changed (a slider held down): applied as one edit on release.
@@ -109,12 +111,24 @@ impl OpenDashboard {
             history: DashboardHistory::default(),
             tiles: HashMap::new(),
             filters: HashMap::new(),
+            filter_columns: None,
             gesture: None,
             pending_filter: None,
             editing: None,
             read_only: false,
             rename,
         }
+    }
+
+    /// The edit that keeps the text tile draft being typed, if it changed
+    /// the text; the draft is closed either way.
+    fn take_draft(&mut self) -> Option<DashboardEdit> {
+        let (tile, draft) = self.editing.take()?;
+        let TileContent::Text { text, style } = &self.dashboard.tile(tile)?.content else { return None };
+        (draft != *text).then_some(DashboardEdit::SetTileContent {
+            tile,
+            content: TileContent::Text { text: draft, style: *style },
+        })
     }
 
     /// The report shown in tile `tile`, if it is a report tile that has been drawn.
@@ -148,6 +162,10 @@ struct CachedFilter {
     /// Rows outside the filters that the table itself does not exclude:
     /// the ones reports call "filtered out".
     outside: Arc<Vec<bool>>,
+    /// The table's row states with the rows outside the filters excluded
+    /// and hidden, and the "filtered out" mask, for row-state revision
+    /// `.0`: rebuilt only when the row states change.
+    filtered: Option<(u64, RowStateManager, Arc<Vec<bool>>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -267,11 +285,8 @@ fn project_columns(tables: &[&DataTable]) -> Vec<FilterColumn> {
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
             match out.iter_mut().find(|(n, ..)| *n == c.name) {
                 Some((_, lv, r, cont)) => {
-                    for l in levels {
-                        if !lv.contains(&l) {
-                            lv.push(l);
-                        }
-                    }
+                    let had: std::collections::HashSet<String> = lv.iter().cloned().collect();
+                    lv.extend(levels.into_iter().filter(|l| !had.contains(l)));
                     lv.sort_by(|a, b| stat_data::natural_order(a, b));
                     *r = (r.0.min(range.0), r.1.max(range.1));
                     *cont = *cont && continuous;
@@ -290,7 +305,8 @@ fn project_columns(tables: &[&DataTable]) -> Vec<FilterColumn> {
     out
 }
 
-/// A new filter on `column` that every row passes.
+/// A new filter on `column` that every row with a value passes (all its
+/// levels, or its whole range); rows with no value in it are left out.
 fn open_filter(column: &str, levels: &[String], range: (f64, f64), continuous: bool) -> FilterCondition {
     if continuous {
         FilterCondition::Range { column: column.to_owned(), min: range.0, max: range.1 }
@@ -334,6 +350,28 @@ fn paint_resize_grip(painter: &egui::Painter, rect: egui::Rect, color: egui::Col
             stroke,
         );
     }
+}
+
+/// Keep `report` on its columns after `shifts` moved them, or renames made
+/// the names `before` into `after`. Returns whether they are all still there.
+fn follow_columns(report: &mut SavedReport, shifts: &[ColumnShift], before: &[String], after: &[String]) -> bool {
+    if shifts.is_empty() {
+        if before.len() == after.len() {
+            let renamed: Vec<(String, String)> =
+                before.iter().cloned().zip(after.iter().cloned()).filter(|(old, new)| old != new).collect();
+            app_model::report_transfer::rename_all(&renamed, |old, new| report.rename_column(old, new));
+        }
+        return true;
+    }
+    // A graph names its columns.
+    if matches!(report, SavedReport::Graph { .. }) {
+        return report.column_names().iter().all(|n| after.iter().any(|a| a == n));
+    }
+    shifts.iter().all(|shift| {
+        let there = report.columns().into_iter().all(|c| shift.map(c).is_some());
+        *report = report.clone().map_columns(|c| shift.map(c).unwrap_or(c));
+        there
+    })
 }
 
 impl StatsApp {
@@ -380,10 +418,10 @@ impl StatsApp {
         self.next_dashboard_id += 1;
         let names: Vec<String> = self.projects[p].dashboards.iter().map(|d| d.dashboard.name.clone()).collect();
         let name = app_model::table_ops::unique_name("Dashboard", names.iter().map(String::as_str));
-        let file = ProjectFile {
-            dashboards: self.projects[p].dashboards.iter().map(|d| d.dashboard.clone()).collect(),
-            ..ProjectFile::default()
-        };
+        // The one Undo would bring back keeps its id.
+        let removed = self.removed_dashboard.as_ref().filter(|r| r.project == project).map(|r| &r.open);
+        let open = self.projects[p].dashboards.iter().chain(removed);
+        let file = ProjectFile { dashboards: open.map(|d| d.dashboard.clone()).collect(), ..ProjectFile::default() };
         let dashboard_id = file.unused_dashboard_id();
         let dashboard = app_model::Dashboard::new(dashboard_id, name);
         self.projects[p].dashboards.push(OpenDashboard::new(id, dashboard));
@@ -408,6 +446,21 @@ impl StatsApp {
     }
 
     /// Apply `edit` to dashboard `id` through its history (so Undo reverts it).
+    /// Keep the text typed in any open text tile of project `project`'s
+    /// dashboards (before it is saved or closed).
+    pub(super) fn commit_dashboard_drafts(&mut self, project: u64) {
+        let ids: Vec<(u64, DashboardEdit)> = self
+            .projects
+            .iter_mut()
+            .filter(|p| p.id == project)
+            .flat_map(|p| p.dashboards.iter_mut())
+            .filter_map(|d| Some((d.id, d.take_draft()?)))
+            .collect();
+        for (id, edit) in ids {
+            self.edit_dashboard(id, edit);
+        }
+    }
+
     pub(super) fn edit_dashboard(&mut self, id: u64, edit: DashboardEdit) -> bool {
         let Some((p, d)) = self.find_dashboard(id) else { return false };
         let project = self.projects[p].id;
@@ -546,7 +599,7 @@ impl StatsApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 ui.label(RichText::new(format!("Remove dashboard “{name}” from the project?")).strong());
                 ui.label(
                     "Its tiles, filters and layout are lost unless the project is saved without it. Edit ▸ Undo \
@@ -586,8 +639,8 @@ impl StatsApp {
         for open in &mut self.projects[p].dashboards {
             let before = open.dashboard.tiles.len();
             open.dashboard.tiles.retain(|t| t.content.table() != Some(table));
-            if open.dashboard.tiles.len() != before {
-                n += before - open.dashboard.tiles.len();
+            n += before - open.dashboard.tiles.len();
+            if open.dashboard.tiles.len() != before || open.history.holds_table(table) {
                 open.history.clear();
             }
         }
@@ -623,26 +676,25 @@ impl StatsApp {
         let (project, table_id) = (doc.project, doc.table_id.clone());
         let after: Vec<String> = column_names(&doc.table);
         let Some(p) = self.projects.iter().position(|p| p.id == project) else { return };
-        for open in &mut self.projects[p].dashboards {
+        let follow = |open: &mut OpenDashboard| {
+            let mut fits = true;
             for tile in &mut open.dashboard.tiles {
-                let TileContent::Report { table, report } = &mut tile.content else { continue };
-                if *table != table_id {
-                    continue;
-                }
-                if !shifts.is_empty() {
-                    if !matches!(**report, SavedReport::Graph { .. }) {
-                        for shift in shifts {
-                            **report = report.clone().map_columns(|c| shift.map(c).unwrap_or(c));
-                        }
+                match &mut tile.content {
+                    TileContent::Report { table, report } if *table == table_id => {
+                        fits &= follow_columns(report, shifts, before, &after);
                     }
-                } else if before.len() == after.len() {
-                    for (old, new) in before.iter().zip(&after) {
-                        if old != new {
-                            report.rename_column(old, new);
-                        }
-                    }
+                    _ => {}
                 }
             }
+            open.history.follow_table(&table_id, |report| follow_columns(report, shifts, before, &after));
+            fits
+        };
+        // A dashboard shown keeps its columns from being removed; one removed itself does not.
+        for open in &mut self.projects[p].dashboards {
+            follow(open);
+        }
+        if self.removed_dashboard.as_mut().is_some_and(|r| r.project == project && !follow(&mut r.open)) {
+            self.removed_dashboard = None;
         }
     }
 
@@ -684,25 +736,34 @@ impl StatsApp {
                         filters: open.dashboard.filters.clone(),
                         filter,
                         outside: Arc::new(outside),
+                        filtered: None,
                     },
                 );
             }
-            let cached = &open.filters[t];
-            let mut copy = doc.rows.clone();
-            let out: Vec<usize> = cached.outside.iter().enumerate().filter(|(_, o)| **o).map(|(r, _)| r).collect();
-            if !out.is_empty() {
-                copy.set_excluded(out.iter().copied(), true);
-                copy.set_hidden(out, true);
+            let Some(cached) = open.filters.get_mut(t) else { continue };
+            if cached.filtered.as_ref().is_none_or(|(r, ..)| *r != doc.rows.revision()) {
+                let mut copy = doc.rows.clone();
+                let out: Vec<usize> =
+                    cached.outside.iter().enumerate().filter(|(_, o)| **o).map(|(r, _)| r).collect();
+                if !out.is_empty() {
+                    copy.set_excluded(out.iter().copied(), true);
+                    copy.set_hidden(out, true);
+                }
+                // Rows the reports call "filtered out": outside the filters
+                // and not excluded by the table itself.
+                let mask: Vec<bool> =
+                    cached.outside.iter().enumerate().map(|(r, o)| *o && !doc.rows.is_excluded(r)).collect();
+                cached.filtered = Some((doc.rows.revision(), copy, Arc::new(mask)));
             }
-            rows.insert(t.clone(), copy);
+            if let Some((_, copy, _)) = &cached.filtered {
+                rows.insert(t.clone(), copy.clone());
+            }
         }
-        // Rows the reports call "filtered out": outside the filters and not excluded by the table itself.
-        let mut filtered_out: HashMap<TableId, Arc<Vec<bool>>> = HashMap::new();
-        for t in &tables {
-            let (Some(doc), Some(c)) = (find(t), open.filters.get(t)) else { continue };
-            let mask: Vec<bool> = c.outside.iter().enumerate().map(|(r, o)| *o && !doc.rows.is_excluded(r)).collect();
-            filtered_out.insert(t.clone(), Arc::new(mask));
-        }
+        let filtered_out: HashMap<TableId, Arc<Vec<bool>>> = open
+            .filters
+            .iter()
+            .filter_map(|(t, c)| c.filtered.as_ref().map(|(_, _, mask)| (t.clone(), Arc::clone(mask))))
+            .collect();
         let filters = open.dashboard.filters.clone();
         let mut next_id = self.next_report_id;
         let present: Vec<TileId> = open.dashboard.tiles.iter().map(|t| t.id).collect();
@@ -795,10 +856,12 @@ impl StatsApp {
             out.keep_view_changes();
         }
         let applied = out.edits.len();
+        let mut all_ok = true;
         for edit in std::mem::take(&mut out.edits) {
-            self.edit_dashboard(id, edit);
+            all_ok &= self.edit_dashboard(id, edit);
         }
-        if applied > 0 && out.message.is_none() {
+        // A refused edit leaves its message on screen.
+        if applied > 0 && all_ok && out.message.is_none() {
             self.message = None;
         }
         if let Some(index) = out.used_table {
@@ -901,7 +964,7 @@ impl StatsApp {
             &tiles,
         );
         let n = tiles.len();
-        match std::fs::write(&path, html) {
+        match app_model::safe_write::write_file(&path, html) {
             Ok(()) => {
                 self.info(format!("Saved dashboard “{name}” ({}) as {}", count(n, "tile", "tiles"), path.display()))
             }
@@ -962,7 +1025,7 @@ pub(super) fn write_published_folder(
         }
     }
     let write = |name: &str, bytes: &[u8]| {
-        std::fs::write(folder.join(name), bytes)
+        app_model::safe_write::write_file(folder.join(name), bytes)
             .map_err(|e| format!("could not write {}: {e}", folder.join(name).display()))
     };
     write(PROJECT_FILE, app_model::project::save_project_file(file).as_bytes())?;
@@ -1025,7 +1088,7 @@ fn tile_meta(open: &OpenDashboard, doc: &Document, state: Option<&TileState>) ->
     parts.join(" · ")
 }
 
-/// The toolbar: name, Undo and Redo, Add tile, Export, New window and the
+/// The toolbar: name, Undo and Redo, Add tile, Export, Open in window and the
 /// dashboard's menu.
 #[allow(clippy::too_many_arguments)]
 fn toolbar(
@@ -1065,7 +1128,7 @@ fn toolbar(
         crate::menus::menu_button(ui, "+ Add tile", |ui| {
             for &i in members {
                 let doc = &documents[i];
-                ui.menu_button(format!("From “{}”", doc.name()), |ui| {
+                crate::menus::submenu(ui, format!("From “{}”", doc.name()), |ui| {
                     ui.set_min_width(260.0);
                     if doc.reports.is_empty() {
                         ui.label(RichText::new("No reports yet: run an analysis on this table first").weak());
@@ -1122,7 +1185,10 @@ fn toolbar(
         {
             out.export = true;
         }
-        if ui
+        // Publishing builds and copies the web viewer with other programs,
+        // which iPadOS does not allow.
+        if !cfg!(target_os = "ios")
+            && ui
             .button("Publish as web app…")
             .on_hover_text(
                 "Write a folder that shows this dashboard in a web browser, still interactive: filters, switchers \
@@ -1160,7 +1226,17 @@ fn toolbar(
 
 /// The filter strip: a chip per filter (click to change it), and "+ Add filter".
 fn filter_strip(ui: &mut egui::Ui, open: &mut OpenDashboard, tables: &[&DataTable], out: &mut DashboardOutcome) {
-    let columns = project_columns(tables);
+    // Every column's levels in every table: worked out again only when a
+    // table changes.
+    let revisions: Vec<u64> = tables.iter().map(|t| t.revision()).collect();
+    let columns = match &open.filter_columns {
+        Some((r, c)) if *r == revisions => std::rc::Rc::clone(c),
+        _ => {
+            let c = std::rc::Rc::new(project_columns(tables));
+            open.filter_columns = Some((revisions, std::rc::Rc::clone(&c)));
+            c
+        }
+    };
     let pointer_down = ui.input(|i| i.pointer.any_down());
     // A changed filter is applied (one edit) once nothing is held down.
     if !pointer_down {
@@ -1186,7 +1262,10 @@ fn filter_strip(ui: &mut egui::Ui, open: &mut OpenDashboard, tables: &[&DataTabl
                     return;
                 };
                 let mut edited = shown.clone();
-                ui.label(RichText::new(&column).strong());
+                // Semibold in the plain text colour: a menu's "strong" ink is
+                // the white of its highlighted rows.
+                let size = egui::TextStyle::Body.resolve(ui.style()).size;
+                ui.label(RichText::new(&column).font(theme::strong_font(ui, size)).color(theme::Chrome::of(ui).text));
                 if crate::report_view::condition_editor(ui, &mut edited, levels, *range) {
                     open.pending_filter = Some(edited);
                 }
@@ -1207,10 +1286,14 @@ fn filter_strip(ui: &mut egui::Ui, open: &mut OpenDashboard, tables: &[&DataTabl
         crate::menus::menu_button(ui, "+ Add filter", |ui| {
             ui.set_min_width(200.0);
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (name, levels, range, continuous) in &columns {
+                for (name, levels, range, continuous) in columns.iter() {
                     let used = open.dashboard.filter(name).is_some();
                     let n = tables.iter().filter(|t| t.find(name).is_some()).count();
-                    let tip = format!("In {} of the project's {}", n, count(tables.len(), "table", "tables"));
+                    let tip = format!(
+                        "In {} of the project's {}. Rows with no value in it are left out.",
+                        n,
+                        count(tables.len(), "table", "tables")
+                    );
                     if ui.add_enabled(!used, egui::Button::new(name)).on_hover_text(tip).clicked() {
                         out.edits.push(DashboardEdit::SetFilter {
                             condition: open_filter(name, levels, *range, *continuous),
@@ -1299,7 +1382,7 @@ fn switcher_strip(ui: &mut egui::Ui, open: &mut OpenDashboard, tables: &[&DataTa
                             let mut on = list.contains(name);
                             // The switcher's own column and the one shown stay offered.
                             let fixed = *name == column || *name == s.current;
-                            let b = ui.add_enabled(!fixed, egui::Checkbox::new(&mut on, name.as_str()));
+                            let b = ui.add_enabled_ui(!fixed, |ui| crate::dialog_kit::tick(ui, &mut on, name.as_str())).inner;
                             b.widget_info(|| {
                                 egui::WidgetInfo::labeled(
                                     egui::WidgetType::Checkbox,
@@ -1470,7 +1553,9 @@ fn tile_view(
     let pal = theme::plot_palette(ui);
     let visuals = ui.visuals().clone();
     let heading = matches!(content, TileContent::Text { style: TextStyle::Heading, .. });
-    let fill = if heading { egui::Color32::TRANSPARENT } else { pal.plot_bg };
+    // Tiles are cards of the page colour, so the tinted plot canvases in them
+    // stand out as they do in reports.
+    let fill = if heading { egui::Color32::TRANSPARENT } else { visuals.panel_fill };
     let border = if heading { egui::Stroke::NONE } else { egui::Stroke::new(1.0_f32, pal.container_border) };
     let moving = open.gesture.is_some_and(|g| g.tile == tile);
     let border = if moving { egui::Stroke::new(1.5_f32, theme::DIVIDER_ACTIVE) } else { border };
@@ -1520,14 +1605,7 @@ fn tile_view(
                 let editing = open.editing.as_ref().is_some_and(|(t, _)| *t == tile);
                 if editing {
                     if ui.small_button("Done").clicked() {
-                        if let Some((_, new)) = open.editing.take() {
-                            if new != *text {
-                                out.edits.push(DashboardEdit::SetTileContent {
-                                    tile,
-                                    content: TileContent::Text { text: new, style: *style },
-                                });
-                            }
-                        }
+                        out.edits.extend(open.take_draft());
                     }
                     if ui.small_button("Cancel").clicked() {
                         open.editing = None;
@@ -1598,7 +1676,7 @@ fn tile_view(
         )));
     body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
     match content {
-        TileContent::Report { table, .. } => {
+        TileContent::Report { table, report: tile_report } => {
             let (Some(i), Some(state), Some(filtered)) = (table_doc, open.tiles.get_mut(&tile), rows.get_mut(table))
             else {
                 body_ui.label(RichText::new("This tile's table is not open in this project.").weak());
@@ -1631,7 +1709,7 @@ fn tile_view(
             // on the switchers' own columns.
             let saved = report.saved();
             if saved != state.built_from {
-                let stored = Dashboard::unswitched_report(&saved, &doc.table, &state.applied);
+                let stored = Dashboard::unswitched_report(&saved, &doc.table, &state.applied, tile_report);
                 state.built_from = saved;
                 out.edits.push(DashboardEdit::SetTileContent {
                     tile,
@@ -1641,17 +1719,35 @@ fn tile_view(
         }
         TileContent::Text { text, style } => {
             if let Some((_, draft)) = open.editing.as_mut().filter(|(t, _)| *t == tile) {
-                body_ui.add_sized(
+                let edit = body_ui.add_sized(
                     body.size(),
                     egui::TextEdit::multiline(draft).desired_width(f32::INFINITY).hint_text("Text"),
                 );
+                // Clicking elsewhere keeps the text; Escape drops it.
+                if edit.lost_focus() {
+                    if body_ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        open.editing = None;
+                    } else {
+                        out.edits.extend(open.take_draft());
+                    }
+                }
             } else {
                 let scale = theme::text_scale(&body_ui);
                 let text_widget = match style {
                     TextStyle::Heading => egui::Label::new(RichText::new(text).strong().size(22.0 * scale)),
                     TextStyle::Body => egui::Label::new(RichText::new(text)),
                 };
-                let response = body_ui.add(text_widget.wrap().sense(egui::Sense::click()));
+                // Text longer than the tile scrolls inside it, with a cue at
+                // the cut edge, rather than being cut off unseen.
+                let response = egui::ScrollArea::vertical()
+                    .id_salt(("tile_text", dash, tile))
+                    .auto_shrink([false, false])
+                    .show(&mut body_ui, |ui| {
+                        let response = ui.add(text_widget.wrap().sense(egui::Sense::click()));
+                        crate::dialog_kit::overflow_cues(ui);
+                        response
+                    })
+                    .inner;
                 if response.double_clicked() && !read_only {
                     open.editing = Some((tile, text.clone()));
                 }
@@ -1741,7 +1837,7 @@ fn dashboard_menu(ui: &mut egui::Ui, id: u64, actions: &mut Vec<Action>) {
         actions.push(Action::ShowDashboard(id));
         ui.close_menu();
     }
-    if ui.button("Open in new window").on_hover_text("Show this dashboard in a window of its own").clicked() {
+    if ui.button("Open in window").on_hover_text("Show this dashboard in a window of its own").clicked() {
         actions.push(Action::DashboardWindow(id));
         ui.close_menu();
     }
@@ -1830,13 +1926,18 @@ impl StatsApp {
     pub(super) fn dashboard_row(&self, ui: &mut egui::Ui, id: u64, k: usize, depth: usize, actions: &mut Vec<Action>) {
         let Some(d) = self.project(id).and_then(|p| p.dashboards.get(k)) else { return };
         let shown = self.shown_dashboard();
-        ui.horizontal(|ui| {
+        crate::dialog_kit::sidebar_row(ui, |ui| {
             ui.add_space(12.0 * depth as f32);
             let is_shown = shown == Some(d.id);
-            let marker = if is_shown { "▶" } else { "  " };
+            // The glyph after the name (and the window mark) keep their room.
+            let marks = if self.in_window_dashboard(d.id) { 2.0 } else { 1.0 };
+            let width = (ui.available_width() - marks * 18.0 * theme::text_scale(ui)).max(40.0);
             let response = ui
-                .selectable_label(is_shown, format!("{marker} {}", d.dashboard.name))
-                .interact(egui::Sense::click_and_drag())
+                .allocate_ui(egui::vec2(width, crate::dialog_kit::sidebar_row_height(ui)), |ui| {
+                    let names = self.project(id).map_or(&[][..], |p| p.dashboards.as_slice());
+                    crate::dialog_kit::sidebar_item(ui, is_shown, &d.dashboard.name, names.iter().map(|n| n.dashboard.name.as_str()))
+                })
+                .inner
                 .on_hover_text(format!(
                     "Dashboard of {} · {} · {}\nClick to show it; drag it onto a folder; right-click to open it in a \
                      window, export it or remove it",
@@ -1848,7 +1949,7 @@ impl StatsApp {
                 actions.push(Action::ShowDashboard(d.id));
             }
             self.dashboard_drag(ui, &response, id, d.id, &d.dashboard.name);
-            response.context_menu(|ui| {
+            response.styled_context_menu(|ui| {
                 dashboard_menu(ui, d.id, actions);
                 ui.separator();
                 self.move_to_folder_menu(ui, id, super::folders::TreeItem::Dashboard(d.id), actions);
@@ -1899,7 +2000,7 @@ impl StatsApp {
                         if tab.clicked() {
                             actions.push(Action::ShowDashboard(d.id));
                         }
-                        tab.context_menu(|ui| dashboard_menu(ui, d.id, actions));
+                        tab.styled_context_menu(|ui| dashboard_menu(ui, d.id, actions));
                         if self.in_window_dashboard(d.id) {
                             theme::window_glyph(ui, ui.visuals().text_color())
                                 .on_hover_text("In a window of its own")

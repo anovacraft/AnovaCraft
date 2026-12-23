@@ -256,6 +256,9 @@ enum Kind {
     Equality,
     Comparison,
     Sum,
+    /// A Σ over a column: bracketed as the left factor of a product, where
+    /// `Σ x · y` would read as the sum of the products.
+    Summation,
     Product,
     Prefix,
     Power,
@@ -443,9 +446,9 @@ fn call(name: &str, args: &[Expr]) -> Piece {
         },
         "lag" => shifted("−"),
         "lead" => shifted("+"),
-        "col_sum" if args.len() == 1 => column(0).map(|n| piece(format!("\\sum {n}"), Kind::Product)),
+        "col_sum" if args.len() == 1 => column(0).map(|n| piece(format!("\\sum {n}"), Kind::Summation)),
         "cum_sum" if args.len() == 1 => {
-            column(0).map(|n| piece(format!("\\sum_{{j \\le i}} {n}_{{j}}"), Kind::Product))
+            column(0).map(|n| piece(format!("\\sum_{{j \\le i}} {n}_{{j}}"), Kind::Summation))
         }
         _ => None,
     };
@@ -532,6 +535,9 @@ mod tests {
         assert_eq!(t("x - lag(\"x\")"), "x − x_{i − 1}");
         assert_eq!(t("lead(\"x\", 2)"), "x_{i + 2}");
         assert_eq!(t("x / col_sum(\"x\")"), "\\frac{x}{\\sum x}");
+        // (Σx)·y, not Σ(x·y).
+        assert_eq!(t("col_sum(\"x\") * y"), "(\\sum x) \\cdot y");
+        assert_eq!(t("col_sum(\"x\") + y"), "\\sum x + y");
         assert_eq!(plain("cum_sum(\"Sales\")"), "Σ_{j ≤ i} Sales_j");
         assert_eq!(t("col_mean(\"x\", \"g\")"), "col\\_mean(x, “g”)");
         assert_eq!(t("(x - col_mean(\"x\")) / col_sd(\"x\")"), "\\frac{x − col\\_mean(x)}{col\\_sd(x)}");

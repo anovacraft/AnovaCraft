@@ -1,0 +1,52 @@
+{
+  "manifest_version": "0.3",
+  "name": "anovacraft",
+  "display_name": "AnovaCraft",
+  "version": "1.0.0",
+  "description": "Statistics with AnovaCraft: open data, run any of its analyses, read the reports and export results.",
+  "long_description": "Lets Claude work with AnovaCraft's statistics engine without the application window: open sample data or your own files, describe columns, run any of AnovaCraft's analyses (models, designed experiments, control charts, capability, reliability, multivariate methods and more), read the reports back and save tables, reports and plots. Files are read and written only in the folders you choose. Every statistic is computed by AnovaCraft, exactly as its dialogs compute them.",
+  "author": {
+    "name": "The AnovaCraft authors"
+  },
+  "license": "MIT OR Apache-2.0",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/anovacraft-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/anovacraft-mcp",
+      "args": ["${user_config.folders}"],
+      "env": {
+        "ANOVACRAFT_MCP_ALLOW_SCRIPTS": "${user_config.allow_scripts}"
+      },
+      "platform_overrides": {
+        "win32": {
+          "command": "${__dirname}/server/anovacraft-mcp.exe"
+        }
+      }
+    }
+  },
+  "tools_generated": true,
+  "prompts_generated": true,
+  "keywords": ["statistics", "data analysis", "design of experiments", "regression", "quality"],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  },
+  "user_config": {
+    "folders": {
+      "type": "directory",
+      "title": "Folders",
+      "description": "Folders AnovaCraft may read data files from and save results to",
+      "multiple": true,
+      "required": true,
+      "default": ["${DOCUMENTS}/AnovaCraft/Agent"]
+    },
+    "allow_scripts": {
+      "type": "boolean",
+      "title": "Allow scripts",
+      "description": "Offer the run_script tool, which runs Rhai code that Claude writes",
+      "default": false,
+      "required": false
+    }
+  }
+}

@@ -293,15 +293,15 @@ impl PkAnalysis {
             PkDose::Column(c) => Some(numeric(c)?),
             _ => None,
         };
-        if let PkDose::Value(d) = request.dose {
-            if !(d.is_finite() && d > 0.0) {
+        if let PkDose::Value(d) = request.dose
+            && !(d.is_finite() && d > 0.0) {
                 return Err(invalid("the dose must be positive"));
             }
-        }
         let subject = table.column(request.subject).ok_or_else(|| invalid("no subject column"))?;
         let treatment =
             request.treatment.map(|c| table.column(c).ok_or_else(|| invalid("no treatment column"))).transpose()?;
         let mut profiles: Vec<Profile> = Vec::new();
+        let mut profile_index: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
         let mut used = 0;
         for r in 0..table.n_rows() {
             if states.is_excluded(r) || !times[r].is_finite() || !conc[r].is_finite() {
@@ -316,9 +316,10 @@ impl PkAnalysis {
                 continue;
             }
             used += 1;
-            let p = match profiles.iter_mut().position(|p| p.subject == id && p.treatment == tr) {
+            let p = match profile_index.get(&(id.clone(), tr.clone())).copied() {
                 Some(i) => &mut profiles[i],
                 None => {
+                    profile_index.insert((id.clone(), tr.clone()), profiles.len());
                     profiles.push(Profile {
                         subject: id,
                         treatment: tr,
@@ -582,6 +583,7 @@ impl PkAnalysis {
         let mut segments: Vec<Polyline> = Vec::new();
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         let y = |c: f64| if log { c.ln() } else { c };
+        let mut drawn = 0;
         for p in &self.profiles {
             let g = treatments.iter().position(|t| *t == p.treatment).unwrap_or(0);
             let mut line = Vec::new();
@@ -596,17 +598,20 @@ impl PkAnalysis {
                     (lo, hi) = (lo.min(c), hi.max(c));
                 }
             }
-            if segments.len() < MAX_LINES {
-                segments.push(line);
+            // Lines (with the terminal regression on the log plot) for the
+            // first MAX_LINES profiles; every profile keeps its points.
+            if drawn >= MAX_LINES {
+                continue;
             }
-            if log {
-                if let Some(l) = p.result.as_ref().ok().and_then(|r| r.lambda_z) {
+            drawn += 1;
+            segments.push(line);
+            if log
+                && let Some(l) = p.result.as_ref().ok().and_then(|r| r.lambda_z) {
                     segments.push(vec![
                         [l.start, l.intercept - l.lambda * l.start],
                         [l.end, l.intercept - l.lambda * l.end],
                     ]);
                 }
-            }
         }
         let labels: Vec<String> =
             if self.treatment_name.is_some() { treatments.clone() } else { vec!["Samples".to_owned()] };
@@ -631,14 +636,21 @@ impl PkAnalysis {
             y_ticks,
             ..PlotSpec::default()
         };
+        let limited = if self.profiles.len() > MAX_LINES {
+            format!(" (lines for the first {MAX_LINES} of {} profiles)", self.profiles.len())
+        } else {
+            String::new()
+        };
         if log {
             section(
                 SectionKind::PkSemiLogPlot,
-                "Profiles on a Log Scale (positive concentrations; terminal regressions drawn over their points)",
+                format!(
+                    "Profiles on a Log Scale (positive concentrations; terminal regressions drawn over their points){limited}"
+                ),
                 SectionContent::Plot(Box::new(spec)),
             )
         } else {
-            section(SectionKind::PkProfilePlot, "Concentration–Time Profiles", SectionContent::Plot(Box::new(spec)))
+            section(SectionKind::PkProfilePlot, format!("Concentration–Time Profiles{limited}"), SectionContent::Plot(Box::new(spec)))
         }
     }
 }

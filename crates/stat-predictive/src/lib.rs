@@ -7,6 +7,8 @@
 //! * [`boost`]: gradient-boosted trees (squared, absolute, logistic and
 //!   multinomial losses; histogram splits, Newton leaves, subsampling and
 //!   early stopping);
+//! * [`explain`]: partial dependence and ICE curves, interventional Shapley
+//!   values (exact or sampled) and path-dependent TreeSHAP;
 //! * [`elastic_net`]: lasso, ridge and elastic net regression by coordinate
 //!   descent along a path of penalties, the penalty chosen by k-fold
 //!   cross-validation;
@@ -35,6 +37,7 @@
 pub mod acquisition;
 pub mod boost;
 pub mod elastic_net;
+pub mod explain;
 pub mod forest;
 pub mod gaussian_process;
 pub mod mars;
@@ -44,6 +47,22 @@ pub mod pls;
 pub mod svm;
 pub mod tree;
 pub mod validation;
+
+/// Whether the computation running on this thread was cancelled
+/// ([`stat_core::interrupt`]); long loops stop early when it is.
+pub(crate) fn cancelled() -> bool {
+    stat_core::interrupt::check().is_err()
+}
+
+/// Run `f` with the caller's interrupt `interrupt` installed, so work on a
+/// rayon thread sees the caller's Cancel (take it with
+/// [`stat_core::interrupt::current`] before the parallel loop).
+pub(crate) fn within<R>(interrupt: &Option<std::sync::Arc<stat_core::interrupt::Interrupt>>, f: impl FnOnce() -> R) -> R {
+    match interrupt {
+        Some(i) => stat_core::interrupt::with(i.clone(), f),
+        None => f(),
+    }
+}
 
 pub use boost::{BoostLoss, BoostOptions, Boosted, RegressionLoss, cross_validate_rounds, fit_boosted};
 pub use elastic_net::{ElasticNetOptions, ElasticNetPath, fit_elastic_net, fit_elastic_net_at};

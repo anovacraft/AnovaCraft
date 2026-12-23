@@ -102,12 +102,16 @@ fn wrapped_lines(text: &str, size: f64, width: f64) -> Vec<String> {
     let per_line = ((width / (size * 0.52)).floor() as usize).max(8);
     let mut out = Vec::new();
     for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > per_line {
-                out.push(std::mem::take(&mut line));
+        // A line's indent is kept, and lines wrapped from it start there too.
+        let body = paragraph.trim_start_matches(' ');
+        let pad = &paragraph[..paragraph.len() - body.len()];
+        let mut line = pad.to_owned();
+        for word in body.split(' ') {
+            let fresh = line.len() == pad.len();
+            if !fresh && line.chars().count() + 1 + word.chars().count() > per_line {
+                out.push(std::mem::replace(&mut line, pad.to_owned()));
             }
-            if !line.is_empty() {
+            if line.len() != pad.len() {
                 line.push(' ');
             }
             line.push_str(word);
@@ -189,8 +193,13 @@ fn column_groups(t: &DocTable) -> Vec<Vec<usize>> {
     groups
 }
 
-fn table_frame(id: u32, t: &DocTable, cols: &[usize], rows: &[usize], size: f64) -> (String, f64) {
-    let pad = 6.0;
+/// Cell padding left and right in a table, in points.
+const CELL_PAD: f64 = 6.0;
+
+/// The widths of columns `cols` of `t` at `size`: each as wide as its
+/// longest cell up to 40% of the slide, scaled down together to fit it.
+fn column_widths(t: &DocTable, cols: &[usize], size: f64) -> Vec<f64> {
+    let pad = CELL_PAD;
     let mut widths: Vec<f64> = cols
         .iter()
         .map(|&j| {
@@ -208,7 +217,48 @@ fn table_frame(id: u32, t: &DocTable, cols: &[usize], rows: &[usize], size: f64)
     if total > WIDTH {
         widths.iter_mut().for_each(|w| *w *= WIDTH / total);
     }
+    widths
+}
+
+/// The height of row `r` of `t` (columns `cols` at `widths`): one line's
+/// height, plus a line for each further line its longest cell wraps to in
+/// PowerPoint.
+fn row_height(t: &DocTable, cols: &[usize], widths: &[f64], size: f64, r: usize) -> f64 {
+    let lines = cols
+        .iter()
+        .zip(widths)
+        .filter_map(|(&j, &w)| t.table.rows[r].get(j).map(|c| wrapped_lines(c, size, w - 2.0 * CELL_PAD).len()))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    size * 1.75 + (lines - 1) as f64 * size * 1.2
+}
+
+/// Rows of `t` split into slides: as many as fit the slide's height below
+/// the header row, counting the lines long cells wrap to.
+fn row_chunks(t: &DocTable, cols: &[usize], size: f64) -> Vec<Vec<usize>> {
+    let widths = column_widths(t, cols, size);
+    let room = HEIGHT - size * 1.75;
+    let mut chunks: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut used = 0.0;
+    for r in 0..t.table.rows.len() {
+        let h = row_height(t, cols, &widths, size, r);
+        let last = chunks.last_mut().expect("a chunk");
+        if !last.is_empty() && used + h > room {
+            chunks.push(Vec::new());
+            used = 0.0;
+        }
+        chunks.last_mut().expect("a chunk").push(r);
+        used += h;
+    }
+    chunks
+}
+
+fn table_frame(id: u32, t: &DocTable, cols: &[usize], rows: &[usize], size: f64) -> (String, f64) {
+    let pad = CELL_PAD;
+    let widths = column_widths(t, cols, size);
     let row_h = size * 1.75;
+    let height = row_h + rows.iter().map(|&r| row_height(t, cols, &widths, size, r)).sum::<f64>();
     let line = |side: &str, w: f64| {
         format!("<a:{side} w=\"{}\"><a:solidFill><a:srgbClr val=\"{RULE}\"/></a:solidFill></a:{side}>", emu(w))
     };
@@ -219,7 +269,7 @@ fn table_frame(id: u32, t: &DocTable, cols: &[usize], rows: &[usize], size: f64)
         emu(LEFT + (WIDTH - widths.iter().sum::<f64>()).max(0.0) / 2.0),
         emu(TOP),
         emu(widths.iter().sum()),
-        emu(row_h * (rows.len() + 1) as f64)
+        emu(height)
     );
     for w in &widths {
         let _ = write!(out, "<a:gridCol w=\"{}\"/>", emu(*w));
@@ -335,6 +385,10 @@ fn slides(doc: &ReportDocument<'_>) -> Vec<Slide> {
                 let mut s = Slide::new(&h.text);
                 s.divider = Some(String::new());
                 out.push(s);
+                // Content before the report's first section (a graph, or the
+                // message of a report that failed) is titled with the report,
+                // not with the previous report's last section.
+                section.clone_from(&h.text);
             }
             Block::Heading(h) => section.clone_from(&h.text),
             Block::Note(n) => text_slides(&mut out, &section, n, false),
@@ -344,15 +398,10 @@ fn slides(doc: &ReportDocument<'_>) -> Vec<Slide> {
                 let mut k = 0;
                 for cols in column_groups(t) {
                     let size = table_size(t, &cols);
-                    let row_h = size * 1.75;
-                    let per_slide = ((HEIGHT / row_h).floor() as usize).saturating_sub(1).max(1);
-                    let rows: Vec<usize> = (0..t.table.rows.len()).collect();
-                    let chunks: Vec<&[usize]> =
-                        if rows.is_empty() { vec![&[]] } else { rows.chunks(per_slide).collect() };
-                    for chunk in chunks {
+                    for chunk in row_chunks(t, &cols, size) {
                         let mut slide = Slide::new(&continued(&section, k));
                         let id = slide.id();
-                        slide.shapes.push_str(&table_frame(id, t, &cols, chunk, size).0);
+                        slide.shapes.push_str(&table_frame(id, t, &cols, &chunk, size).0);
                         out.push(slide);
                         k += 1;
                     }
@@ -613,6 +662,34 @@ mod tests {
         assert!(write(&doc).unwrap().starts_with(b"PK"));
     }
 
+    /// Rows whose long text wraps take more room, so fewer fit a slide and
+    /// none runs off its foot.
+    #[test]
+    fn wrapping_rows_fill_slides_by_height() {
+        let mut t = TextTable::new(["Term", "Note"]);
+        for i in 0..30 {
+            t.push([format!("{i}"), "a long explanation that wraps onto several lines ".repeat(6)]);
+        }
+        let t = DocTable::new(t);
+        let cols = [0, 1];
+        let size = table_size(&t, &cols);
+        let chunks = row_chunks(&t, &cols, size);
+        let widths = column_widths(&t, &cols, size);
+        assert!(chunks.len() > 2, "{}", chunks.len());
+        for chunk in &chunks {
+            let h: f64 = chunk.iter().map(|&r| row_height(&t, &cols, &widths, size, r)).sum();
+            assert!(h + size * 1.75 <= HEIGHT + 1e-9, "{h}");
+        }
+        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), 30);
+    }
+
+    #[test]
+    fn wrapped_lines_keep_their_indent() {
+        assert_eq!(wrapped_lines("a\n    b c", 10.0, 1000.0), ["a", "    b c"]);
+        let wrapped = wrapped_lines("    one two three four five six", 10.0, 52.0);
+        assert!(wrapped.len() > 1 && wrapped.iter().all(|l| l.starts_with("    ")), "{wrapped:?}");
+    }
+
     #[test]
     fn long_and_wide_tables_spread_over_slides() {
         let mut t = TextTable::new(["Row", "Value"]);
@@ -636,5 +713,27 @@ mod tests {
         let groups = column_groups(&DocTable::new(t));
         assert!(groups.len() > 1 && groups.iter().all(|g| g[0] == 0));
         assert_eq!(groups.iter().map(|g| g.len() - 1).sum::<usize>(), 39);
+    }
+
+    /// A report whose content comes before any section heading (a graph, or
+    /// the message of a report that failed) is titled with its own name, not
+    /// with the previous report's last section.
+    #[test]
+    fn content_before_a_reports_first_section_takes_the_report_title() {
+        let h = |level: u8, text: &str| Block::Heading(super::super::Heading { level, text: text.into() });
+        let doc = ReportDocument {
+            title: "T".into(),
+            meta: String::new(),
+            blocks: vec![
+                h(1, "Model"),
+                h(2, "Residuals vs Predicted"),
+                Block::Note("a note".into()),
+                h(1, "Graph"),
+                Block::Note("the graph's data is not available".into()),
+            ],
+            reports: vec![],
+        };
+        let titles: Vec<String> = slides(&doc).into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["T", "Model", "Residuals vs Predicted", "Graph", "Graph"]);
     }
 }

@@ -205,7 +205,9 @@ pub fn cross_correlation(
     let denom_coef = if scaling == CorrelationScaling::Coefficient {
         let sx: f64 = xs.iter().map(|v| v * v).sum();
         let sy: f64 = ys.iter().map(|v| v * v).sum();
-        (sx * sy).sqrt()
+        // A constant signal's centred values are rounding residue of its
+        // mean (50 × 0.1 leaves 10⁻¹⁷ each), not variation.
+        if rounding_only(sx, x) || rounding_only(sy, y) { 0.0 } else { (sx * sy).sqrt() }
     } else {
         1.0
     };
@@ -371,9 +373,25 @@ pub fn hilbert(x: &[f64], sampling_rate: f64) -> Result<AnalyticSignal> {
     Ok(AnalyticSignal { analytic, envelope, phase, frequency })
 }
 
+/// `true` when a centred sum of squares `ss` of `values` is no larger than
+/// rounding of their mean could leave: `n·(16ε·max|v|)²`.
+pub(crate) fn rounding_only(ss: f64, values: &[f64]) -> bool {
+    let scale = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    ss <= values.len() as f64 * (16.0 * f64::EPSILON * scale).powi(2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 50 values of 0.1: every coefficient is 0, not 1 at lag 0 and a
+    /// triangle of rounding residue elsewhere.
+    #[test]
+    fn constant_signal_has_no_correlation() {
+        let x = vec![0.1; 50];
+        let c = cross_correlation(&x, &x, CorrelationScaling::Coefficient, None).unwrap();
+        assert!(c.value.iter().all(|v| *v == 0.0), "{:?}", &c.value[45..55]);
+    }
 
     #[test]
     fn modes_and_methods_agree() {

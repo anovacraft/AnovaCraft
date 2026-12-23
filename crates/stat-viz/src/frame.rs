@@ -195,6 +195,8 @@ pub struct ParallelAxis {
     pub high: f64,
     /// Levels of a categorical column, evenly spaced from bottom to top.
     pub levels: Vec<String>,
+    /// How a date-time column writes `low` and `high` (`None` for numbers).
+    pub time: Option<stat_data::TemporalDisplay>,
 }
 
 /// Extra geometry a panel carries for whole-panel chart forms.
@@ -212,6 +214,12 @@ pub enum PanelExtra {
     /// A diagonal panel of a scatterplot matrix (one variable across, no
     /// vertical column).
     MatrixDiagonal,
+    /// The histogram above a scatter plot (the scatter's horizontal column
+    /// across, counts up).
+    MarginTop,
+    /// The histogram right of a scatter plot (counts across, the scatter's
+    /// vertical column up).
+    MarginRight,
     /// Cells, dendrograms and labels of a clustered heat map.
     ClusterMap(crate::cluster_map::ClusterMapGeometry),
     /// Groups, mean differences and intervals of an estimation plot.
@@ -291,9 +299,35 @@ pub struct Frame {
     pub pages: Vec<String>,
     /// The page shown (an index into `pages`).
     pub page: usize,
+    /// Relative heights of the grid rows and widths of the grid columns
+    /// (`None`: all equal), e.g. the narrow margins of a scatter plot with
+    /// marginal histograms.
+    pub shares: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 impl Frame {
+    /// Each grid row's share of the height and each column's share of the
+    /// width, summing to 1 (equal shares unless [`Frame::shares`] says
+    /// otherwise).
+    #[must_use]
+    pub fn grid_shares(&self) -> (Vec<f64>, Vec<f64>) {
+        let norm = |v: Option<&Vec<f64>>, n: usize| -> Vec<f64> {
+            let n = n.max(1);
+            match v.filter(|v| v.len() == n && v.iter().all(|x| *x > 0.0 && x.is_finite())) {
+                Some(v) => {
+                    let total: f64 = v.iter().sum();
+                    v.iter().map(|x| x / total).collect()
+                }
+                None => vec![1.0 / n as f64; n],
+            }
+        };
+        let (rows, cols) = match &self.shares {
+            Some((r, c)) => (Some(r), Some(c)),
+            None => (None, None),
+        };
+        (norm(rows, self.n_rows), norm(cols, self.n_cols))
+    }
+
     /// Title of the page shown, e.g. `Region: East` (`None` without pages).
     #[must_use]
     pub fn page_title(&self, plan: &EncodingPlan) -> Option<String> {
@@ -516,6 +550,25 @@ pub(crate) struct RowSet {
     pub page: usize,
     /// Per table row: passes the filter.
     pub passes: Vec<bool>,
+}
+
+/// Leave out of `rs` the rows with no subgroup when the graph has several
+/// subgroups (as ordinary panels do: such a row cannot be placed with any
+/// group); returns how many rows on the page were left out.
+pub(crate) fn drop_blank_groups(rs: &mut RowSet, styles: &Styles) -> usize {
+    if styles.groups.len() <= 1 {
+        return 0;
+    }
+    let blank = |r: &usize| styles.group_codes.get(*r).is_some_and(Option::is_none);
+    let before = rs.page_rows.len();
+    rs.page_rows.retain(|r| !blank(r));
+    rs.rows.retain(|r| !blank(r));
+    before - rs.page_rows.len()
+}
+
+/// The note for rows left out by [`drop_blank_groups`].
+pub(crate) fn blank_group_note(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("{count} row(s) without a subgroup are left out."))
 }
 
 /// Apply hiding, the graph's filter and the page to the table's rows.
@@ -766,7 +819,12 @@ pub(crate) fn point_labels(
 }
 
 /// The note about rows outside the graph's filter, if any.
-pub(crate) fn filter_note(state: &RowStateManager, options: &FrameOptions, passes: &[bool]) -> Option<String> {
+pub(crate) fn filter_note(
+    table: &DataTable,
+    state: &RowStateManager,
+    options: &FrameOptions,
+    passes: &[bool],
+) -> Option<String> {
     let filter = &options.filter;
     if !filter.is_active() {
         return None;
@@ -780,7 +838,7 @@ pub(crate) fn filter_note(state: &RowStateManager, options: &FrameOptions, passe
         (false, true) => "drawn hollow and left out of fits and summaries",
         (false, false) => "shown and analysed as usual",
     };
-    Some(format!("{outside} row(s) outside the filter ({}) are {fate}.", filter.describe()))
+    Some(format!("{outside} row(s) outside the filter ({}) are {fate}.", filter.describe_in(table)))
 }
 
 /// Lay out the panels of `plan` for `table`, skipping hidden rows.
@@ -978,8 +1036,19 @@ pub fn build_frame(
         });
     }
     set_data_extent(&mut panels);
-    notes.extend(filter_note(state, options, &passes));
-    Ok(Frame { panels, n_rows: grid_rows, n_cols: grid_cols, column_headers, row_headers, legend, notes, pages, page })
+    notes.extend(filter_note(table, state, options, &passes));
+    Ok(Frame {
+        panels,
+        n_rows: grid_rows,
+        n_cols: grid_cols,
+        column_headers,
+        row_headers,
+        legend,
+        notes,
+        pages,
+        page,
+        shares: None,
+    })
 }
 
 /// Record the extent of every panel's points on each axis in each panel.

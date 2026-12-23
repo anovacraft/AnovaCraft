@@ -84,10 +84,10 @@ You must operate strictly under clean-room engineering principles:
 
 - **Feature list:** `FEATURES.md` lists what the application does, by menu. Any change a user can see (a new analysis, report section, option, plot behaviour or file format) updates it in the same commit. Check it before building something new, in case it already exists elsewhere in the app. Planned work is in `ROADMAP.md`; when an item ships, move it from there to `FEATURES.md`.
 - **Pending menus:** `docs/pending-ui.md` lists methods whose engine and script functions are built but which have no menu, dialog or report yet (currently none). When one gets its menu, dialog, report sections, manual page and sample data, mark it Done in `ROADMAP.md` and the tracker and remove it from that file. Check that file before planning UI work.
-- **User manuals:** two mdBooks (preview with `mdbook serve docs/manual` or `docs/guide`). The **Reference Manual** (`docs/manual`) explains everything in detail for power users; the **Quick Guide** (`docs/guide`) describes every menu item in plain language for novices, one page per menu (the GUI test `quick_guide_names_every_menu_item` fails when a menu item is missing from it). Any change to user-visible behaviour updates the manual page that describes it in the same PR (and the Quick Guide entry when a menu item is added, renamed or moved), including changes to features already considered done (renamed menu items, new defaults, changed layouts, removed options), not only new features. A new feature gets a page or section; a screen whose look changed gets its screenshot re-rendered with `scripts/capture-manual-shots.sh` (pictures are rendered from the app at 1440 × 900, never stretched; listed in `crates/app-gui/src/app/gui_tests/manual.rs`) or, if the test cannot take it, a `Screenshot to add` marker listed in `docs/manual/src/maintaining/screenshots.md`. The formula and scripting references stay in `docs/formulas.md` and `docs/scripting.md`, which the manual includes rather than copies. `scripts/check-manual.sh` runs the manual checks CI runs. The app carries both books as PDFs (Help menu, opened in the system viewer): any PR that changes either book, `docs/formulas.md` or `docs/scripting.md` runs `scripts/build-manual-pdfs.sh` and commits `crates/app-gui/assets/manuals` (the test `embedded_manuals_match_their_sources` fails otherwise).
+- **User manuals:** two mdBooks (preview with `mdbook serve docs/manual` or `docs/guide`). The **Reference Manual** (`docs/manual`) explains everything in detail for power users; the **Quick Guide** (`docs/guide`) describes every menu item in plain language for novices, one page per menu (the GUI test `quick_guide_names_every_menu_item` fails when a menu item is missing from it). Any change to user-visible behaviour updates the manual page that describes it in the same PR (and the Quick Guide entry when a menu item is added, renamed or moved), including changes to features already considered done (renamed menu items, new defaults, changed layouts, removed options), not only new features. The iPhone app has its own two books, written for the phone (`docs/iphone-guide`, `docs/iphone-manual`): any change an iPhone user can see updates them in the same PR; their per-form pages are generated from the engine's forms (test `iphone_manual_lists_every_form`; rewrite with `ANOVACRAFT_WRITE_DOCS=1`), and their pictures come from `scripts/capture-iphone-shots.sh`. A new feature gets a page or section; a screen whose look changed gets its screenshot re-rendered with `scripts/capture-manual-shots.sh` (pictures are rendered from the app at 1440 × 900, never stretched; listed in `crates/app-gui/src/app/gui_tests/manual.rs`) or, if the test cannot take it, a `Screenshot to add` marker listed in `docs/developer/screenshots.md`. Notes on building from source and maintaining the project (building, signing, store builds, the web viewer, screenshots, GUI tests, the manuals themselves, rebuilding the validation study) live in `docs/developer`, not in the books the app ships. The formula and scripting references stay in `docs/formulas.md` and `docs/scripting.md`, which the manual includes rather than copies. `scripts/check-manual.sh` runs the manual checks CI runs. The app carries the books as PDFs (Help menu, opened in the system viewer; the iPhone books in the iPhone Manual tab): any PR that changes any book, `docs/formulas.md` or `docs/scripting.md` runs `scripts/build-manual-pdfs.sh` and commits `crates/app-gui/assets/manuals` (the test `embedded_manuals_match_their_sources` fails otherwise).
 - **Validation record:** `docs/validation.md` lists every statistical routine, how its accuracy is validated, the reference data (with its source) and tolerance, and the test that checks it. Any PR that adds a statistical routine or changes how one computes its results updates its row in the same PR; routines in unmerged PRs sit under "Pending in open pull requests" until they merge.
 - **Test-Driven Development:** Every statistical routine must have accompanying unit and integration tests.
-- **GUI tests:** `crates/app-gui/src/app/gui_tests/` drives the running app headlessly with `egui_kittest` (clicks, typing, drags; checks what is on screen and the app's state). Any PR that adds or changes a dialog, report interaction or plot gesture adds a GUI test for it, and every GUI bug fix adds a test that fails without the fix. Tests find controls by their accessible text; give unlabelled controls a name with `widget_info`. Set `ANOVACRAFT_GUI_SHOTS=<folder>` to save PNGs at each `Gui::shot` (needs a Vulkan/Metal driver; Mesa lavapipe works headless). See `docs/manual/src/maintaining/gui-tests.md`.
+- **GUI tests:** `crates/app-gui/src/app/gui_tests/` drives the running app headlessly with `egui_kittest` (clicks, typing, drags; checks what is on screen and the app's state). Any PR that adds or changes a dialog, report interaction or plot gesture adds a GUI test for it, and every GUI bug fix adds a test that fails without the fix. Tests find controls by their accessible text; give unlabelled controls a name with `widget_info`. Set `ANOVACRAFT_GUI_SHOTS=<folder>` to save PNGs at each `Gui::shot` (needs a Vulkan/Metal driver; Mesa lavapipe works headless). See `docs/developer/gui-tests.md`.
 - **Reference Benchmarks:** Verify numerical accuracy by benchmarking outputs against verified standard reference datasets (such as the NIST Statistical Reference Datasets / StRD for linear regression and ANOVA).
 - **Documentation:** Include standard doc-comments (`///`) on every public struct and method explaining the statistical methodology, mathematical formula, input parameters, and failure modes.
 
@@ -101,7 +101,7 @@ You must operate strictly under clean-room engineering principles:
 - **Iconography:** Use only open-source icon sets (e.g., Lucide or Feather icons, rendered as SVG) under their original licenses. Do not copy, trace, or approximate any proprietary product's icons, logos, or brand assets.
 - **Visual identity:** Define the project's own color palette and theme tokens (light and dark). Color must never be the sole carrier of meaning; pair it with a shape, icon, or text label.
   - Plot colors come only from `app_gui::theme::PlotPalette` (light/dark tokens; faint colors premultiplied in gamma space, as CSS composites them); stat-viz's fixed colors map to dark counterparts via `stat_viz::palette::for_dark`. Do not reintroduce per-plot color constants.
-  - Plots are drawn through `plot_axes::PlotChrome` (canvas, grid behind the data, axis spines). Default grid: horizontal major rules only, no minor grid, no vertical rules (both available per axis in Plot settings). Points are solid and borderless, with a soft halo in dark mode.
+  - Plots are drawn through `plot_axes::PlotChrome` (a softly tinted canvas with rounded corners, `theme::PLOT_RADIUS`; grid behind the data; axis lines only for axes offset from the data and beside a second vertical axis, the canvas edge standing in for them otherwise; saved figures keep a white background with a frame). Default grid: horizontal major rules only, no minor grid, no vertical rules (both available per axis in Plot settings). Points are solid and borderless, with a soft halo in dark mode.
   - Default axis ranges use `stat_viz::auto_range`: 6% padding per side, never below zero when all data are non-negative (except that scatter points at or just above zero get padding below, so the frame does not cut them in half), a single value framed from zero; categorical axes extend half a category beyond the first and last; nice tick steps 1, 2, 2.5, 5 × 10ⁿ.
 - **Scrolling lists:** any list taller than its box shows a ▾ (▴) cue where entries are cut off. Drop-down lists are built with `dialog_kit::ComboExt::show_list`, which adds the cues, never with bare `ComboBox::show_ui`.
 - **Typography:** bundled open-licensed fonts (`crates/app-gui/assets/fonts`, licences alongside): Inter for text, JetBrains Mono for numbers (tick labels and numeric table cells, so digits align), DejaVu Sans as a glyph fallback, and the generated `AnovaCraftMarks` font (`build_marks.py`) that positions combining marks such as the bar in X̄, which egui does not place itself.
@@ -128,6 +128,7 @@ Implement a three-pane desktop workspace:
   - **Quality** (control charts with run rules, measurement systems analysis)
   - **Reliability** (survival curves with censoring, life-distribution fits)
   - **Visualize** (graph canvas: drag columns onto shelves, combine layers, linked small multiples; graphs saved as JSON pipeline files reopen on any dataset with the same column names)
+  - Menus are written once against `menu_ui::MenuUi` (drawn by egui, or read into a tree of items): on every system they are drawn in a row under the title bar, the analysis menus folded under Analyze (`MenuUi::grouped`), as on the iPad; macOS draws the window's title in a transparent title bar and Windows draws its own title bar with the window buttons (`app::window_frame`), Linux keeps the system's; the macOS setting that moves them to the system menu bar (`app::menu_bar`, `system_menu`, via `muda`) keeps each analysis menu separate, and the window's content then runs under the transparent title bar. Add menu items with `menu_ui::Item`, give an item whose text changes a fixed `.id(…)`, and keep egui-only widgets (number fields) inside `MenuUi::egui_only`.
 
 ###### 3. Core Behavioral Mechanics
 
@@ -182,6 +183,9 @@ Crate directories and package names use hyphens (Cargo convention). No crate may
 - `crates/stat-script`: Rhai scripting engine (tables, row states, table operations, analyses via `app_model::run_report`, report sections as data, file output; operation/size limits and cancellation) used by automation scripts, script notebooks (`NotebookSession`: cells sharing variables and functions) and replaying recorded actions; the `anovacraft-run` headless runner. (Formula columns use the same language through `app_model::formula`, which edits call, so it lives below this crate.) Script API reference: `docs/scripting.md`.
 - `crates/stat-strd`: NIST StRD reference datasets with certified values, the StRD file parser, and the accuracy (log relative error) verification suite.
 - `crates/app-model`: GUI-independent application logic — data edits with undo, formula columns (`formula`: per-row Rhai expressions recomputed after edits; reference `docs/formulas.md`), analysis runs bound to row state, report section content (formatted tables, plot data tagged with row indices), brushing gestures → `RowStateManager` updates. Fully unit tested; `app-gui` stays a thin rendering layer over it.
+- `crates/app-agent`: Tools for AI agents (list/open/describe/read tables, run any analysis through `app_model::run_report`, read reports, edit data, row states, designs, exports, manual search, the recorded Rhai script), with safety classes (read, change, files, script), allowed folders (`Policy`) and a headless `Session`; changes run as Rhai on workspace copies and come back as `DocumentChange`s, which the app merges like a script run. The `ffi` feature is the C interface for the in-app Shortcuts actions (App Intents; a documented `unsafe` exception).
+- `crates/app-mcp`: Model Context Protocol server (rmcp) over the app-agent tools: the stdio server's command line (`cli`: own session, `--folder`, `--allow-scripts`, `connect` relay), which the app runs as `AnovaCraft mcp` and the MCP bundle's `anovacraft-mcp` program runs, the localhost Streamable HTTP endpoint app-gui serves from Settings ▸ AI agents (bearer token, loopback Host, browser Origin refused), resources and prompts. Bundle manifest: `packaging/mcpb`.
+- `crates/app-intents`: static library the iPad and Mac App Store app targets link (feature `app`: the whole application via `app_gui::run`, called from `apple/AnovaCraftIntents/main.swift`, plus the app-agent C interface the in-app Shortcuts actions call); built by `scripts/build-intents-lib.sh` from the Xcode projects. `app-gui` is a library with a thin `app-gui` program.
 - `crates/app-gui`: `egui` desktop frontend featuring cross-chart brushing, collapsible hierarchical report trees, and interactive response explorers (see GUI Architecture & Interaction Model).
 
 #### Implementation Guidelines per Module
@@ -194,6 +198,528 @@ Crate directories and package names use hyphens (Cargo convention). No crate may
 2. **Clean-Room Boundary:**
    - Scripting uses Rhai. Do NOT implement a parser for, or imitate the syntax of, any proprietary scripting language.
    - Do not duplicate proprietary column properties or menu names; use standard scientific nomenclature.
+
+## Developer notes
+
+Notes for building AnovaCraft from source and for maintaining it. They are
+kept here rather than in the Reference Manual, which ships inside the app
+and is written for people using it.
+
+- Building AnovaCraft from source: the desktop app, standalone
+  macOS and Windows apps, signing and notarizing, the Mac App Store and
+  TestFlight builds, and the headless script runner.
+- Building the iPad app and Building the iPhone app.
+- Web build: the dashboard viewer that Publish as web app… copies.
+- Keeping the manuals current, Screenshots
+  and Automated GUI tests.
+- Rebuilding the validation study.
+
+## Building AnovaCraft from source
+
+AnovaCraft can also be built from source with Rust. You need the Rust toolchain
+(install it from <https://rustup.rs>) and a copy of the repository.
+
+```sh
+git clone https://github.com/anovacraft/AnovaCraft.git
+cd AnovaCraft
+cargo run --release -p app-gui
+```
+
+The first build takes several minutes; later runs start in seconds.
+
+#### A standalone app
+
+To build an application you can keep in your Applications folder or copy to
+another computer:
+
+- **macOS:** `./scripts/build-macos-app.sh` writes `AnovaCraft.app` to
+  `dist/` (add `universal` for one app that runs on Apple silicon and Intel).
+  It is built with whole-program optimization (the `dist` build profile),
+  which takes longer than `cargo build --release` but makes the analyses run
+  faster. It also builds the web viewer that Publish as web app… needs (see
+  Web build; a few minutes the first time) and
+  puts it in the app. It also writes a `.zip` of the app for sharing
+  (`AnovaCraft-<version>-macos-universal.zip`). By default the app is not
+  signed with a Developer ID, so the first time allow it with Open Anyway
+  as described under Downloading the app, or sign it as described below.
+- **Windows:** `./scripts/build-windows-exe.sh`, run on macOS or Linux with
+  the MinGW-w64 cross compiler, writes `dist/AnovaCraft-windows-x64/` and a
+  `.zip` of it (`AnovaCraft-<version>-windows-x64.zip`), with the web viewer
+  in its `web-viewer` folder. Copy the folder to a Windows PC and run `AnovaCraft.exe`; no
+  installer is needed.
+
+#### Signing and notarizing the macOS app
+
+With an Apple Developer account, `build-macos-app.sh` can sign the app with
+a Developer ID certificate and have Apple notarize it, so it opens on any Mac
+without the Open Anyway step. One-time setup:
+
+1. Create the certificate: Xcode ▸ Settings ▸ Accounts, select the team,
+   **Manage Certificates**, **+**, **Developer ID Application**. Check it is
+   in the keychain with `security find-identity -v -p codesigning`.
+2. Make an app-specific password at <https://account.apple.com> (Sign-In and
+   Security ▸ App-Specific Passwords), then store the notary credentials in
+   the keychain under a profile name:
+
+   ```sh
+   xcrun notarytool store-credentials anovacraft-notary \
+     --apple-id <your Apple ID> --team-id <your team ID>
+   ```
+
+   It asks for the app-specific password.
+
+Then build with two environment variables:
+
+```sh
+ANOVACRAFT_SIGN_IDENTITY="Developer ID Application" \
+ANOVACRAFT_NOTARY_PROFILE=anovacraft-notary \
+  ./scripts/build-macos-app.sh universal
+```
+
+`ANOVACRAFT_SIGN_IDENTITY` names the certificate as `security find-identity`
+lists it; "Developer ID Application" is enough when the keychain holds only
+one, otherwise give its full name or its SHA-1 hash. The script checks the
+certificate and the profile before building, signs the executable with the
+hardened runtime and a secure timestamp, sends the app to Apple's notary
+service and waits for the verdict (usually a few minutes), staples the ticket
+to the app and checks it with Gatekeeper (`spctl`), and only then writes the
+`.zip`. If Apple rejects it, the script stops and prints the
+`xcrun notarytool log` command that shows why. Leave out
+`ANOVACRAFT_NOTARY_PROFILE` to sign without notarizing; leave out both for
+the default ad-hoc signature.
+
+A Developer ID certificate carries the account holder's name, which anyone
+can read from the signed app (`codesign -dv`). The certificate and
+credentials stay in the keychain: never write them into the repository.
+
+#### The Mac App Store and TestFlight
+
+`./scripts/archive-macos-app.sh --team <team ID>` builds the store version:
+`macos/AnovaCraft.xcodeproj` builds an Apple silicon app (macOS 13 or later;
+Intel Macs use the download above) whose small Swift program links the
+application, built by `scripts/build-intents-lib.sh`, together with the
+Shortcuts actions. It runs in the App Sandbox (it reads and writes only the files you pick,
+keeps your recent files through security-scoped bookmarks, and may connect
+to the network for web import and databases), and Xcode signs it for the
+App Store. Without options it writes a signed installer package to
+`dist/macos-store/AnovaCraft.pkg`; with `--upload` it sends the build to App
+Store Connect, where it appears under TestFlight once processed.
+
+It needs Xcode signed in to the developer account (Xcode ▸ Settings ▸
+Accounts) and an App Store Connect app record for the bundle ID
+`com.anovacraft.ipad` with the macOS platform added: the Mac and iPad
+versions share one record, so a purchase covers both. Xcode creates the
+distribution certificates and the profile the first time. The version
+comes from `Cargo.toml` and the build number from the clock; to sign in
+with an App Store Connect API key instead, set `ASC_KEY_PATH`, `ASC_KEY_ID`
+and `ASC_ISSUER_ID`. The iPad equivalent is `scripts/archive-ios-app.sh`
+(see iPad build).
+
+### Running scripts without the window
+
+Scripts can also run headless, for batch jobs and scheduled reports:
+
+```sh
+cargo run --release -p stat-script --bin anovacraft-run -- script.rhai
+```
+
+See Scripting and recording.
+
+## Automated GUI tests
+
+The application's screens are tested automatically, without a window or a
+graphics card, on every pull request. Each test starts the whole app,
+clicks menus, buttons and drop-down lists, types into fields and drags
+axes the way a person would, then checks what is on screen and what the app
+did. A change that breaks a dialog or a plot interaction fails CI before it
+reaches anyone.
+
+### Running them
+
+The GUI tests run with the rest of the test suite:
+
+```sh
+cargo test --workspace --no-fail-fast
+```
+
+To run only the GUI tests:
+
+```sh
+cargo test -p app-gui gui_tests
+```
+
+### Pictures of the screens
+
+Set `ANOVACRAFT_GUI_SHOTS` to a folder to also save a picture of the window
+at each point a test marks:
+
+```sh
+ANOVACRAFT_GUI_SHOTS=gui-shots cargo test -p app-gui gui_tests
+```
+
+Rendering the pictures needs a graphics driver: a Mac uses its own (Metal),
+and on a Linux machine without a graphics card, Mesa's software Vulkan
+driver (`mesa-vulkan-drivers` on Debian and Ubuntu) works. The pictures
+are a record for reviewers, not a comparison: a test fails only on what it checks, never on
+a pixel difference, so fonts or graphics drivers that draw slightly
+differently on another computer do not fail it.
+
+For design reviews, `feedback_tour` (in `gui_tests/tour.rs`, run on demand)
+saves 60 numbered pictures of the most used screens: the welcome page and
+data grid, every top menu open, the common dialogs, a report from each main
+sample, the graph canvas, scripts and settings, and a few dark-theme views:
+
+```sh
+ANOVACRAFT_GUI_SHOTS=feedback-shots cargo test -p app-gui feedback_tour -- --ignored
+```
+
+### Where they live
+
+The tests are in `crates/app-gui/src/app/gui_tests/`, grouped by area
+(dialogs, documents, plots, scripts). They start the app with the default
+settings, so the settings saved on your computer never change what they
+see, and they never write to it.
+
+Each test finds controls by the text a screen reader would read: a button's
+label, a window's title, a check box's text. Controls drawn without text,
+such as the axis rulers, are given an accessible name so tests (and screen
+readers) can find them.
+
+### Adding tests
+
+A pull request that adds or changes a dialog, a report interaction or a
+plot gesture adds a GUI test for it, and a fix for a GUI bug adds a test
+that fails without the fix.
+
+## Building the iPad app
+
+Both ways need a Mac with Xcode (not only the command-line tools) and Rust;
+the script adds the Rust targets `aarch64-apple-ios` and
+`aarch64-apple-ios-sim` with rustup when they are missing. Builds use the
+release profile.
+
+**In the iPad Simulator** (Apple-silicon Macs, no Apple account needed):
+
+```sh
+./scripts/build-ios-app.sh                                   # first available iPad
+./scripts/build-ios-app.sh --simulator "iPad Air 11-inch (M3)"   # a named one
+```
+
+The script builds `app-gui` for the simulator, puts it in
+`dist/ios-simulator/AnovaCraft.app` with the Info.plist and the icon
+(compiled from `ios/AnovaCraft/Assets.xcassets` with `actool`), signs it
+for local use, and installs and opens it in the Simulator (Xcode 27 shows
+simulators in its DeviceHub app instead; the script opens whichever exists).
+Add simulators in Xcode ▸ Settings ▸ Components.
+
+**On an iPad** (a free Apple ID is enough):
+
+1. In Xcode ▸ Settings ▸ Accounts, sign in with an Apple ID.
+2. Open `ios/AnovaCraft.xcodeproj`. Under the AnovaCraft target's
+   Signing & Capabilities, choose your team (a free Apple ID shows as
+   "Personal Team"). If Xcode says the bundle identifier is taken, change
+   `com.anovacraft.ipad` to something of your own.
+3. Connect the iPad, unlock it and trust the Mac. Turn on Settings ▸
+   Privacy & Security ▸ Developer Mode on the iPad (it restarts).
+4. Pick the iPad as the run destination and press Run (⌘R). The first
+   build takes several minutes.
+5. The first time, the iPad refuses to open the app until you trust its
+   developer under Settings ▸ General ▸ VPN & Device Management.
+
+An app signed with a free Apple ID stops opening after 7 days; run it from
+Xcode again to renew it. Nothing is published and the developer name is
+shown only on your own devices.
+
+**For TestFlight** (a paid Apple Developer Program membership):
+
+1. Register the bundle ID `com.anovacraft.ipad` under Certificates,
+   Identifiers & Profiles, and create an app record for it in App Store
+   Connect (Apps ▸ ＋ ▸ New App, platform iOS).
+2. Sign in to that account in Xcode ▸ Settings ▸ Accounts.
+3. Run, with your team ID (Membership details at
+   developer.apple.com/account):
+
+   ```sh
+   ./scripts/archive-ios-app.sh --team TEAMID --upload
+   ```
+
+The script archives the Xcode project for `generic/platform=iOS` with
+automatic signing (Xcode creates the Apple Distribution certificate and
+App Store profile the first time), sets the version from `Cargo.toml` and
+the build number from the clock, and uploads the build with
+`xcodebuild -exportArchive`. Without `--upload` it writes
+`dist/ios/AnovaCraft.ipa` instead. To authenticate with an App Store
+Connect API key rather than the Xcode account, set `ASC_KEY_PATH`,
+`ASC_KEY_ID` and `ASC_ISSUER_ID`. The build shows under TestFlight once
+App Store Connect has processed it. Release builds carry crash symbols:
+the Rust code is built with line tables and Xcode's dSYM of the app
+includes it, so it goes into the archive, so TestFlight crash
+reports name functions and source lines. On an individual membership the
+account holder's legal name is shown as the seller and developer.
+
+#### How the Xcode project works
+
+`ios/AnovaCraft.xcodeproj` has one target (as has `macos/AnovaCraft.xcodeproj`,
+the Mac App Store version). Its first build phase, "Build AnovaCraft
+library", runs `scripts/build-intents-lib.sh --xcode-phase`, which builds
+`crates/app-intents` with its `app` feature (the whole application, as the
+library `app-gui` is, plus the C functions of the agent tools) as a static
+library for the destination (`aarch64-apple-ios`, `aarch64-apple-ios-sim`
+or `aarch64-apple-darwin`) in `target/intents/<platform>/`, with
+`link-flags.txt` beside it: the system frameworks the Rust code needs, which
+the target's `OTHER_LDFLAGS` read. Xcode then compiles the Swift files in
+`apple/AnovaCraftIntents`: `main.swift`, which calls `anovacraft_main()`
+and so runs the application, and the Shortcuts actions (`Intents.swift`,
+`Agent.swift`), whose App Intents metadata Xcode extracts into the app. One
+executable carries the analysis engine once; a separate App Intents
+extension would carry a second copy (about 40 MB on the iPad, 110 MB on a
+Mac).
+Xcode compiles the asset catalog `ios/AnovaCraft/Assets.xcassets`, whose
+one 1024-pixel opaque image (the desktop icon cropped to its square and
+flattened, since iOS rounds the corners itself and App Store icons may not
+be transparent) supplies every icon size. The app uses the UIScene life cycle, which apps built with the iOS 27 SDK
+must adopt (UIKit otherwise stops them at launch: "UIScene life cycle is
+required for apps built with this SDK"). The Info.plist declares one window
+scene whose delegate is `AnovaCraftSceneDelegate`, a class `ios_scene`
+registers before UIKit starts. winit 0.30 makes its window without a scene,
+so the delegate keeps the scene UIKit connects, `StatsApp::new` keeps
+winit's window (found from the view in the window handle), and whichever
+comes second attaches the window to the scene and shows it. winit still
+follows launching, activation and the background through the
+`UIApplication` notifications, which scene-based apps also get. Cargo runs with a clean
+environment, since Xcode's build settings (`SDKROOT` above all) would make
+the build scripts that run on the Mac compile against the iOS SDK. The
+project's Info.plist (`ios/AnovaCraft/Info.plist`) is also the one the
+simulator build fills in.
+
+### How the app builds for iPadOS
+
+| Crate | For `aarch64-apple-ios` |
+|---|---|
+| All engine crates, `stat-viz`, `app-model`, `stat-script` | Compile unchanged, with their default features (database drivers and web import included). |
+| `eframe` | Without its OpenGL (glow) renderer, which has no iOS support; the app draws with wgpu on every native platform, Metal on Apple devices. |
+| `app-gui` | Compiles; `rfd`, `arboard` and `clipboard-rs` are desktop-only dependencies. |
+
+What `app-gui` does differently on this target:
+
+- **Files:** opening goes through the system's document picker
+  (`ios_documents`): File ▸ Open, Add to this project ▸ Data file… and the
+  import items show it, with On My iPad, iCloud Drive and other storage.
+  Files are opened where they are; the app asks for access to each file
+  outside its own folder and keeps it until it quits, so Save writes back
+  to it. The system's bookmark for each such file is kept in
+  `bookmarks.tsv` beside the settings (`app::session`), so later runs open
+  it again from Open recent or when restoring the open projects. The picker answers after the menu
+  command has returned, so the picked files are opened on the next frame
+  (into the project they were to be added to, for Add to this project ▸
+  Data file…). Commands that need one file (Open script, New project from
+  template and its data file, Open graph pipeline, a SQLite database, the
+  batch run's script) show the picker under their title and run again
+  when the file is picked (`file_io::answer_waiting`).
+  Saving under a new name (`ios_shims`, standing in for `rfd`) writes to the
+  app's Documents folder, which the Files app shows as On My iPad ▸
+  AnovaCraft (`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`
+  in the Info.plist), under the suggested name, numbered (`Data 2.csv`)
+  rather than replacing a file; the picker's export form then offers to put
+  a copy anywhere else (the project or export itself stays in the app's
+  folder). AnovaCraft projects and templates are declared document types
+  (`CFBundleDocumentTypes`, `UTExportedTypeDeclarations`), and the app
+  also offers to open delimited text, JSON and spreadsheets, so the Files
+  app's Open in AnovaCraft (or a tap on an `.acraft` file) hands the file
+  to the scene (`scene:openURLContexts:`, or the connection options at
+  launch), which opens it on the next frame. Choosing a folder (scripts folder, batch data folder) chooses
+  the Documents folder. Publish as web app… is hidden, since it runs other
+  programs.
+- **Touch layout:** the app's own design (colours, Inter and JetBrains
+  Mono, Lucide icons), sized for fingers (`theme::apply_touch_style`):
+  text slightly larger than on the desktop at the same text-size setting
+  (`TOUCH_TEXT_SCALE`, 1.04: 13-point body text becomes 13½ points at
+  Standard and 16¼ at Large, near the iPad's own 17), so every
+  size that follows the text (sidebar rows, headings, report sections)
+  grows with it; buttons, check boxes, fields and menu rows at least 38
+  points tall with more room between them; larger check boxes and radio
+  buttons, rounder corners, wider scroll bars that are always shown, and
+  wider grips on window edges. Small print, hints and group headings are
+  12 points (`TOUCH_SMALL_SIZE`). Dialogs open as sheets: in the middle of
+  the window, kept inside it, never folded to their title bar, at least
+  600 points wide (`TOUCH_SHEET_MIN_WIDTH`, at most nine tenths of the
+  window) and `TOUCH_TEXT_SCALE` (1.04) times as wide as a desktop dialog asks for. The sidebar
+  starts 300 points wide (`TOUCH_SIDEBAR_WIDTH`). The data grid's bar keeps
+  Undo, Redo, + Row and + Column; deleting rows or columns and the Text
+  pane, Column charts and Stored values switches are under its "⋯ More"
+  menu. A report's Options, Export and × move to a line under its title
+  when its pane is narrower than 600 points (`NARROW_HEADER_WIDTH`, an
+  iPad in portrait Side by side), and below 1100 points wide
+  (`TOUCH_SIDE_BY_SIDE_WIDTH`) a table opens on Results rather than Side
+  by side (choosing Side by side afterwards keeps it). The menu bar folds
+  Describe, Compare, Model, Multivariate, Quality, Reliability and Series
+  and Signals into one Analyze menu, each a submenu with its items
+  unchanged, so the bar reads File, Edit, Data, Analyze, Design,
+  Visualize, Scripts, Help and fits a window half the screen wide
+  (`MenuUi::grouped`; the desktop's menu row does the same, and only the
+  Mac's system menu bar keeps every menu). The start page's Learn buttons wrap to a second line where they
+  do not fit. A report, data grid, results pane or dashboard opened "in a
+  window of its own" does not float: it fills the workspace (right of the
+  sidebar, between the menu row and the tabs; `StatsApp::show_full_view`)
+  under a header with "‹ Back" and its short title (the report's own, or
+  its table and view, without the app's name). Back does what Back to main
+  window does on the desktop; with several views opened this way the last
+  opened (or brought forward) is shown and Back uncovers the one before.
+  Sheets draw their own title bar (`dialog_window::touch_title_bar`) with
+  a close button 38 points square; dragging the bar moves the sheet. In a window
+  narrower than 700 points a sheet keeps to the window: an analysis
+  dialog's options scroll (drop-down lists narrowing to the room beside
+  their labels) above its note and its Reset, Cancel and Run buttons,
+  which stay in view, and other sheets scroll sideways; the toolbar's New
+  window button shows just its glyph.
+- **Window size:** the window follows full screen, Split View, Slide Over
+  and Stage Manager sizes; the scene asks not to be made smaller than
+  500 × 420 points in Stage Manager (`UISceneSizeRestrictions`). Below 700
+  points wide the layout is compact (`COMPACT_WIDTH`, also on the desktop,
+  whose windows never get that narrow): the sidebar hides until the
+  Sidebar button at the left of the menu bar shows it over the workspace,
+  and a pick in it or a tap outside hides it again. The menus scroll
+  sideways when they do not fit, with the cut-off edge faded and marked
+  ▸ (◂), as lists mark theirs with ▾.
+- **Safe area:** the app keeps clear of the margins the iPad reports
+  (`safeAreaInsets`: the home indicator and, where the status bar or the
+  rounded corners need it, the edges) with empty panels around the window.
+- **Coming back:** iPadOS ends apps in the background without warning.
+  Recovery copies are written a couple of seconds after each change and at
+  once when the app leaves the screen (the window losing focus), and the
+  iPad version restores them at the next launch without asking; the files
+  of the projects open are listed in `open-projects.txt` beside the
+  settings and reopened too.
+- **Windows:** an iPad app has one window, so egui's embedded viewports are
+  turned on: a data grid, results pane, report or dashboard opened in a
+  window of its own fills the workspace under a "‹ Back" header (see the
+  touch layout above); the notes window still floats inside the main window.
+- **Clipboard:** copying and pasting inside the app works (egui's own
+  clipboard). Copy plot and reading text other apps copied are not wired to
+  the iPad's pasteboard yet and say so.
+- **Settings, crash reports and recovery:** the macOS paths inside the
+  sandbox (`$HOME` is the app's container): `Library/Application
+  Support/Statistical Engine` and `Library/Logs/AnovaCraft`.
+- **Keyboard:** egui asks winit for text input when a text field has focus,
+  which raises the on-screen keyboard. A hardware keyboard gives the
+  shortcuts (⌘ as on the Mac).
+- **Manuals:** Help ▸ Quick guide and Reference manual open the bundled PDF
+  in the system's document preview (`UIDocumentInteractionController`),
+  since iPadOS lets no app start another program.
+- **Status bar:** hidden (`UIStatusBarHidden`), so the menu bar sits at the
+  top of the screen.
+
+### Checking it
+
+```sh
+cargo check --target aarch64-apple-ios -p app-gui
+```
+
+needs Xcode's iOS SDK, since the `ring` and SQLite crates compile C code.
+Without it (on Linux, say), check the engine crates with
+`cargo check --target aarch64-apple-ios -p stat-script --no-default-features`.
+The file stand-ins (`ios_shims`), the saved-session and bookmark files
+(`app::session`), the safe-area margins and the compact layout
+(`gui_tests::compact`) are also compiled and tested in desktop test builds;
+the UIKit bridges (`ios_scene`, `ios_documents`) are checked in
+the iPad Simulator.
+
+## Building the iPhone app
+
+The phone app's Swift code is in `apple/AnovaCraftPhone`. It never computes
+a statistic. It sends JSON commands to the engine through one C function,
+`anovacraft_phone_call` (`crates/app-agent/src/phone.rs`, declared in
+`apple/AnovaCraftIntents/AnovaCraftAgent.h`), and draws what comes back.
+The commands open files and samples, list a table's columns and reports,
+page through rows, edit data (`crates/app-agent/src/phone/editing.rs`:
+every change is a desktop `Edit` applied through the table's
+`EditHistory`, so formulas recompute and reports follow their columns;
+steps through the agent tools join the same undo list by snapshot), return
+a report's sections as data (tables as cells, the Effect Pareto as ranked
+effects, plots as chart panels with their marks in data units and the
+places each row is drawn, from `app_model::report_figure::section_panels`),
+read and change row states, list and set a report's switches (re-running it
+through `update_report`), answer the Response Explorer and the 3-D surface
+at given settings (`app_model::explorer_model` fits the model again from
+the saved request), set model explanations, run the several-responses
+panel and save the interactive views as figures
+(`crates/app-agent/src/phone/model_views.rs` and `model_views/several.rs`;
+the surface's figure is the phone's own drawing sent as shapes to
+`scene_figure`, drawn by `stat_viz::export`), bootstrap a report table, run the Data menu
+(`phone/data.rs`: its operations are forms like the analyses', run through
+the agent tools `make_table` and `edit_data`, so a table or edit is the
+desktop's; derived tables keep their lineage with source fingerprints in
+the session), run an
+analysis from its form's values through `run_analysis`, export a report,
+save reports back, and preview and create designs
+(`crates/app-agent/src/phone/design.rs`, drawn by `DesignView.swift` with
+the analysis forms' field views). Scripts, notebook cells, recording and
+formula columns are `crates/app-agent/src/phone/scripts.rs`,
+`recording.rs` and `formulas.rs`: runs go to one background thread that
+also keeps each notebook's variables, the phone polls them for printed
+lines, and finished runs merge as the desktop merges a Script window run;
+recording follows each command with the desktop's recorder
+(`app_model::recording`). The File menu, whole-project saving, the
+graph builder, dashboards and figure pages are modules of their own under
+`crates/app-agent/src/phone/` (`files.rs`, `project.rs`, `graph.rs`,
+`dashboards.rs`, `figure.rs`), each listing its commands; the graph
+canvas's further tools are `graph/extras.rs` (it finds each panel's plot
+area from the clip rectangles of the drawn figure, so a touch on the
+picture maps to data units), and the 3-D scatter, the data surface in 3-D
+and the contour look are `three_d.rs`; the rest of
+the desktop's extras (pictures, report filters and switchers, curve
+templates, runs over a folder, project folders, crash reports, form
+scripts and switches, dashboard undo, publishing and graph tiles) are in
+`phone/extras.rs` and its modules; the phone keeps a
+project for each open document (`project_attach`) holding the parts of the
+file that are not tables. The books and licence notices come from
+`anovacraft_bundled_document` (`crates/app-intents`), which hands out the
+PDFs the desktop already carries, so the app holds one copy. The forms are described in Rust
+(`crates/app-agent/src/forms`, one file per menu): each field's setting,
+label, kind, allowed measurement levels, default, group and the condition
+under which it shows. The phone draws any form from that description
+(`FormView.swift`). The tests check that every analysis has a form and
+that every sample dataset's report, put through its form, gives the same
+report.
+
+`apple/AnovaCraftIntents/main.swift` starts the SwiftUI app when the device
+is an iPhone and the desktop application otherwise. `ios/AnovaCraft/Info.plist`
+gives the iPad its Rust scene delegate under `UIApplicationSceneManifest~ipad`
+and leaves the iPhone's scene to SwiftUI; the target's device family is
+iPhone and iPad. Icons are Lucide SVGs (ISC licence) in
+`ios/AnovaCraft/Assets.xcassets`, named `lucide-*`.
+
+`scripts/check-apple-apps.sh` type-checks the Swift code of the iPhone, iPad
+and Mac App Store apps in about a minute, with no Rust build and no signing.
+It needs a Mac with Xcode; CI runs it on every pull request.
+
+To run it, open `ios/AnovaCraft.xcodeproj` in Xcode, pick an iPhone
+simulator or your own iPhone, and press Run; or from Terminal:
+
+```sh
+xcodebuild -project ios/AnovaCraft.xcodeproj -scheme AnovaCraft \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -derivedDataPath build/iphone CODE_SIGNING_ALLOWED=NO build
+```
+
+`scripts/archive-ios-app.sh` archives and uploads the app for TestFlight
+as before; with the device family now iPhone and iPad, TestFlight offers
+the build on iPhones too. Once a version supporting iPhone is released on
+the App Store, iPhone support cannot be removed from later versions.
+
+**Screenshots without tapping.** Launched with
+`-demoSample "<start of a sample's name>" -demoScreen <screen>`, the app
+opens that sample and goes straight to one screen: `projects`, `samples`,
+`table`, `report` (or `report:N`), `data`, `form:<analysis>` (such as
+`form:compare-groups`), `design:<design>` (such as `design:central-composite`),
+`graph` (a new graph) or `graph:N`, `analyze`, `scripts` or `manual`.
+`scripts/capture-iphone-shots.sh` takes the iPhone books' pictures this way.
+For example:
+
+```sh
+xcrun simctl launch booted com.anovacraft.ipad -demoSample "Longley economy" -demoScreen report
+xcrun simctl io booted screenshot report.png
+```
 
 ## Keeping the manuals current
 
@@ -209,6 +735,17 @@ a release:
   glossary. Each entry links to the Reference Manual page with the
   details. Its pictures (named `guide-*`) are in `docs/guide/src/images`.
 
+The iPhone app has two books of its own, written for the phone's tabs,
+forms and gestures rather than the desktop's menus and dialogs (see
+The iPhone books):
+
+- the **iPhone Quick Guide** (`docs/iphone-guide`): a first analysis,
+  getting around, the four tabs, working in a project, one page per
+  analysis menu and the glossary;
+- the **iPhone Reference Manual** (`docs/iphone-manual`): every screen,
+  menu and gesture in detail, with a page per analysis menu listing every
+  form field.
+
 ### The rule
 
 Any change a user can see updates the manual page that describes it, in the
@@ -223,7 +760,9 @@ same pull request. That includes:
   it to its own page;
 - a menu item added, renamed or moved: its entry on the Quick Guide's page
   for that menu (`docs/guide/src/menus/<menu>.md`), in **bold**, in a sentence
-  or two of plain language.
+  or two of plain language;
+- a change an iPhone user can see (a screen, menu, gesture or form): the
+  iPhone books' page that describes it.
 
 `FEATURES.md` (the terse list of what the app does) changes in the same pull
 request too; the manual is the explanation, `FEATURES.md` the inventory.
@@ -239,8 +778,11 @@ request too; the manual is the explanation, `FEATURES.md` the inventory.
   the checklist fails the build. It also warns when a pull request
   changes user-facing code (`crates/app-gui`, `crates/app-model`,
   `crates/stat-script`) or `FEATURES.md` without touching either manual,
-  `docs/formulas.md` or `docs/scripting.md`. A warning is a prompt to check,
-  not a failure: internal refactors need no manual change.
+  `docs/formulas.md` or `docs/scripting.md`, and when it changes the iPhone
+  app (`apple/AnovaCraftPhone`, `crates/app-agent/src/phone`,
+  `crates/app-agent/src/forms`) without touching the iPhone books. A warning
+  is a prompt to check, not a failure: internal refactors need no manual
+  change. The iPhone books' pictures must be the phone's screen, upright.
 - The test `embedded_manuals_match_their_sources` fails when either book
   changed without its PDF being rebuilt (see below).
 - The GUI test `quick_guide_names_every_menu_item` (run with the other
@@ -255,6 +797,7 @@ request too; the manual is the explanation, `FEATURES.md` the inventory.
 | Table of contents | `docs/manual/src/SUMMARY.md` |
 | Quick Guide pages | `docs/guide/src/menus/<menu>.md` and the pages beside it |
 | Screenshots | `docs/manual/src/images/<id>.png`, rendered by `scripts/capture-manual-shots.sh` (see Screenshots) |
+| iPhone books | `docs/iphone-guide/src`, `docs/iphone-manual/src`; pictures in each book's `src/images`, taken by `scripts/capture-iphone-shots.sh` |
 | Formula function reference | `docs/formulas.md` (included here, not copied) |
 | Script API reference | `docs/scripting.md` (included here, not copied) |
 
@@ -262,25 +805,30 @@ request too; the manual is the explanation, `FEATURES.md` the inventory.
 
 Help ▸ Quick guide and Help ▸ Reference manual open PDFs of the two books
 that are built into the app (`crates/app-gui/assets/manuals`, embedded with
-`include_bytes!`, so every build carries them). After changing either book,
-`docs/formulas.md` or `docs/scripting.md`, rebuild them:
+`include_bytes!`, so every build carries them); the iPhone app's Manual tab
+opens PDFs of the two iPhone books, built into the iPhone and iPad library
+only. After changing any of the four books, `docs/formulas.md` or
+`docs/scripting.md`, rebuild them:
 
 ```sh
 ./scripts/build-manual-pdfs.sh
 ```
 
-It builds both books with mdBook, prints each to a PDF with a title page,
+It builds the books with mdBook, prints each to a PDF with a title page,
 linked contents, in-document chapter links and a bookmark outline
 (`scripts/book-pdf.mjs`, which needs Node with Playwright's Chromium), and
 re-encodes the screenshots as JPEG at most 1100 pixels wide (quality 0.65;
 `MANUAL_IMAGE_WIDTH` and `MANUAL_JPEG_QUALITY` change that). It also writes
 `docs-stamp.txt`, a hash of every source file of the books
-(`scripts/manual-stamp.mjs`). Commit the three files it writes.
+(`scripts/manual-stamp.mjs`). Commit the files it writes.
 
 The test `embedded_manuals_match_their_sources` (run with the other tests)
 computes the same hash and fails when the Markdown changed but the PDFs were
 not rebuilt. When two branches both rebuilt the PDFs, resolve the merge by
 running the script again on the merged sources.
+
+Help ▸ Validation study opens a third PDF, built separately from LaTeX
+source: see Validation study.
 
 ### Previewing
 
@@ -290,9 +838,36 @@ Install mdBook once, then serve the book with live reload:
 cargo install mdbook
 mdbook serve docs/manual --open   # the Reference Manual
 mdbook serve docs/guide --open    # the Quick Guide
+mdbook serve docs/iphone-guide --open
+mdbook serve docs/iphone-manual --open
 ```
 
 `scripts/check-manual.sh` runs the same checks as CI.
+
+### The iPhone books
+
+The iPhone books describe what an iPhone user sees: tabs, pages, ⋯ menus,
+sheets and touch gestures, never desktop menus, dialogs or right-clicks.
+They share the desktop books' facts but not their wording.
+
+- **Form pages are generated.** The pages listing every analysis form's
+  fields (`docs/iphone-manual/src/analyses/<menu>.md`,
+  `analyses/design-list.md` and `data/operations.md`) are written from the
+  engine's form descriptions (`crates/app-agent/src/forms/manual.rs`). The
+  test `iphone_manual_lists_every_form` fails when a form changes and the
+  pages do not; rewrite them with
+  `ANOVACRAFT_WRITE_DOCS=1 cargo test -p app-agent --lib iphone_manual_lists_every_form`.
+  Edit the form (its label, help or choices), not the generated page.
+- **Shared references.** The formula and script references are
+  `docs/formulas.md` and `docs/scripting.md` from their `iphone` anchors
+  on, which leave out the desktop windows' own sections.
+- **Pictures.** `scripts/capture-iphone-shots.sh` (on a Mac with Xcode)
+  builds the app for the iPhone Simulator, opens each screen with the
+  screenshot tour (`-demoSample`, `-demoScreen`), scales the shots to 590
+  pixels wide and writes them to both books' `src/images`.
+- **Search.** The Manual tab's search covers only the iPhone books
+  (`app_model::manual_search::phone_manual_index`, the `books: "iphone"`
+  argument of the `search_manual` tool).
 
 ### Style
 
@@ -307,7 +882,8 @@ mdbook serve docs/guide --open    # the Quick Guide
 
 ### Knowledge pack for chat assistants
 
-`knowledge-pack/` holds Markdown files that a user can give any web chat
+`knowledge-pack/` (in the public repository; built locally here and not
+tracked, since it is generated) holds Markdown files that a user can give any web chat
 assistant so it can answer questions about AnovaCraft: an `llms.txt` index, a
 short `00-essentials.md`, and seven files covering the overview and glossary,
 menus and features, this manual, the validation record, design conventions, a
@@ -323,8 +899,9 @@ python3 scripts/build-knowledge-pack.py --check  # is it current?
 python3 scripts/build-knowledge-pack.py --zip knowledge-pack.zip  # also zip it
 ```
 
-Regenerate the pack when a release is prepared, or whenever the
-documentation has changed a good deal.
+`scripts/export-public.sh` builds the pack into every public release
+snapshot, so it always matches the released documentation. Build it here
+only to try it with an assistant.
 
 ### Licence notices
 
@@ -418,7 +995,7 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `graph-drop-zones` | Graph canvas | Longley graph canvas of Employed by GNP while a column is dragged over it, the five zones drawn and the centre one highlighted |
 | `save-plot-dialog` | Saving plots and results | Longley, the Residual Normal Quantile Plot's Save plot dialog with a size on paper of 89 mm wide, Serif font at 125% and the preview |
 | `duplicate-on-another-table` | Documents, files and projects | Tensile tests sample, Duplicate on another table from batch A's graph onto batch C, with Test piece and Elongation (%) chosen |
-| `plot-axis-breaks` | Working with plots | Longley graph canvas of Employed by GNP with two vertical breaks, Plot settings open at Segments and marks with the lowest piece on Log (base 10) and Zigzag marks, and the note naming the scales |
+| `plot-axis-breaks` | Working with plots | Longley graph canvas of Employed by GNP, its shelves folded away, with two vertical breaks, the lowest piece on Log (base 10) with Zigzag marks, and the note naming the scales |
 | `plot-axis-look` | Working with plots | Longley linear model, Plot settings with the Ticks and Spine groups open, beside the plot with outside ticks, an offset vertical axis and a π tick label |
 | `graph-annotations` | Graph canvas | Longley, Employed by GNP with a fit line: a text annotation, an arrow with text at its tail and a rectangle, one selected (dashed outline), and the Edit key window open |
 | `fatigue-report` | Reliability | Steel fatigue, Basquin lognormal fit: S–N plot with B10 and median curves and the lower bound, run-outs marked, and the residual probability plot |
@@ -442,7 +1019,7 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `capability-non-normal` | Quality | Seal strength capability with a Weibull-with-threshold fit: indices, histogram with fitted density, quantile plot |
 | `pareto-chart` | Quality | Solder defects: Pareto chart of causes by line, cumulative line and Other bars |
 | `cause-effect-diagram` | Quality | Solder defects fishbone diagram, one cause clicked and its rows selected |
-| `space-filling-dialog` | Design | Design ▸ Latin hypercube (maximin)…: three factors, 25 runs, the criteria in the preview |
+| `space-filling-dialog` | Design | Design ▸ Space filling ▸ Latin hypercube (maximin)…: three factors, 25 runs, the criteria in the preview |
 | `multi-vari-chart` | Quality | Shaft diameters multi-vari chart by batch and shaft, ranges view below |
 | `linear-model-report` | Model: linear models | Longley report, Effect Pareto and estimates expanded |
 | `best-subsets` | Model: linear models | Hald cement best subsets: models table and the BIC-by-size plot |
@@ -491,7 +1068,7 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `bayes-anova` | Bayesian analysis | Stroop reaction times Bayesian ANOVA: models table and inclusion probabilities |
 | `bayes-model` | Bayesian analysis | Eight schools hierarchical model: model, priors and posterior summary with R̂ and ESS |
 | `bayes-model-trace` | Bayesian analysis | Eight schools: trace plot of the between-school SD, one pane per chain, and the rank histograms |
-| `bayes-model-dialog` | Bayesian analysis | Model ▸ Bayesian ▸ Bayesian regression or hierarchical model…, opened on the Eight schools sample |
+| `bayes-model-dialog` | Bayesian analysis | Model ▸ Generalized, nonlinear and mixed ▸ Bayesian ▸ Bayesian regression or hierarchical model…, opened on the Eight schools sample |
 | `gauge-nested` | Quality | Weld pull test nested gauge R&R: variance components, the nested ANOVA and the gauge run chart |
 | `gauge-expanded` | Quality | Bore gauges expanded study: variance components, intervals and the gauge run chart |
 | `gauge-linearity` | Quality | Gauge linearity report: bias plot with the fitted line, band and zero line, and the summary |
@@ -510,6 +1087,9 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `multivariate-chart` | Quality | Bottle filling T² chart of subgroups: reference and monitoring limits, subgroup 23 flagged, contribution chart |
 | `analysis-of-means` | Quality | Heat treatment hardness by furnace and shift: furnace chart with furnace 3 flagged, interaction chart |
 | `categorical-logistic-report` | Model: generalized, mixed and penalized models | Service ratings ordinal report: odds ratios, parallel-lines test and the predicted-probability curves against Wait |
+| `count-regression-report` | Model: count, proportion, cost, rare-event, quantile and robust regression | Fishing trips zero-inflated negative binomial report: summary, Effect Pareto of both parts, count part estimates |
+| `quantile-regression-report` | Model: count, proportion, cost, rare-event, quantile and robust regression | Food spending quantile regression: summary and the five quantile lines fanning out with income |
+| `robust-regression-weights` | Model: count, proportion, cost, rare-event, quantile and robust regression | Sensor calibration bisquare fit: the robust weights by row, three readings at zero weight |
 | `dose-response` | Model: dose–response, method comparison and shelf life | Rotenone probit analysis: curve with the ED50 drop line and fiducial interval, effective-dose table |
 | `method-comparison` | Model: dose–response, method comparison and shelf life | Glucose methods scatter plot with identity, Deming and Passing–Bablok lines, and the difference plot |
 | `shelf-life` | Model: dose–response, method comparison and shelf life | Tablet stability plot: three batches with parallel lines, the lower confidence bound of batch C meeting 95% |
@@ -538,13 +1118,13 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `arima-inputs` | Series and Signals | Kiln fuel feed: Transfer Functions table, impulse response plot and the start of the forecast |
 | `signal-spectrum` | Series and Signals: signal processing | Test bench signals Fourier spectrum: Welch summary and the spectrograms of runs A and B with the 50 and 120 Hz bands and the colour bar |
 | `signal-filter` | Series and Signals: signal processing | Test bench signals 80 Hz low-pass filter: frequency response and the spectrum before and after |
-| `digital-filter-dialog` | Series and Signals: signal processing | Series and Signals ▸ Digital filter…: signal, x and group columns, filter design, band, cut-off and order |
+| `digital-filter-dialog` | Series and Signals: signal processing | Series and Signals ▸ Signals and spectra ▸ Digital filter…: signal, x and group columns, filter design, band, cut-off and order |
 | `signal-correlation` | Series and Signals: signal processing | Accelerometer against microphone cross-correlation: peaks at a lag of 5 samples in each run |
 | `signal-wavelets` | Series and Signals: signal processing | Strain wavelet analysis: multilevel decomposition of run A and the energy-by-level table |
 | `image-spectrum` | Series and Signals: image processing | Machined surface scan image spectrum: the log-magnitude spectrum with the two tool-mark pairs ringed and numbered |
 | `image-radial-profiles` | Series and Signals: image processing | Machined surface scan radial profiles at 0°, 90° and through each dominant frequency |
 | `image-filter` | Series and Signals: image processing | Machined surface scan notch filter: the filtered image with the pit visible, and the part removed |
-| `image-filter-dialog` | Series and Signals: image processing | Series and Signals ▸ Image frequency filter…: value, x, y and group columns, the image size, band filter and notches |
+| `image-filter-dialog` | Series and Signals: image processing | Series and Signals ▸ Images ▸ Image frequency filter…: value, x, y and group columns, the image size, band filter and notches |
 | `image-registration` | Series and Signals: image processing | Blurred and shifted scene registration: the shift found and the reference image |
 | `reliability-test-plan` | Reliability | Test plans dialog (Demonstration tab) and the report with plans table and passing-probability curve |
 | `multiway-table` | Describe | Multi-centre trial multi-way table: centre and treatment by outcome with subtotals, counts, row % and mean score change |
@@ -557,6 +1137,7 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `mixture-ternary` | Model: linear models | Yarn elongation ternary contour plot of the fitted mixture model, filled, with its colour bar and the blends as points |
 | `graph-canvas` | Graph canvas | Columns on X, Y, colour and panel shelves; points plus a smoother |
 | `categorical-logistic-dialog` | Model: generalized, mixed and penalized models | Ordinal or nominal logistic regression dialog on Service ratings: Rating as the response, the category order list, Wait and Channel chosen |
+| `count-regression-dialog` | Model: count, proportion, cost, rare-event, quantile and robust regression | The Count regression dialog on Fishing trips as it first opens |
 | `factorial-repeated-measures` | Compare | The Reaction times by task and cue report: univariate tests with GG/HF columns, the sphericity table and the simple effects of Task within each age group |
 | `nested-comparison` | Compare | The Dendrite lengths per mouse report: group means, tests, variance components and nested ANOVA |
 | `export-reports-dialog` | Saving plots and results | The Export reports dialog opened from a Plant growth report's Export… button, with Word document chosen and Letter paper |
@@ -569,7 +1150,7 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `dashboard-filter` | Dashboards | The Greenhouse filter's menu open with its level check boxes, tile strips showing the rows kept |
 | `dashboard-switcher` | Dashboards | Greenhouse trial dashboard with the Humidity picker on Temperature, the distribution tile following it and the scatter-plot tile saying "not switched: Humidity" |
 | `dashboard-web-viewer` | Dashboards | The Greenhouse dashboard in the viewer the published web app runs: top bar (title, "changes are not saved"), filters and tiles, no editing controls |
-| `publish-build-viewer` | Dashboards | Publish as web app… before the viewer is built: the Build the web viewer window with the command, Copy and Build it now |
+| `publish-build-viewer` | Dashboards | Publish as web app… before the viewer is built: the Build the web viewer window with Build it now and the Terminal command shown |
 | `join-dialog` | Table operations | Data ▸ Merge ▸ Join… with keys chosen and the preview |
 | `area-under-curve-report` | Describe | Plasma concentration sample: the Area under the Curve table by formulation, the peaks table and formulation A's curve with the baseline line |
 | `many-tests-report` | Compare | Gene screen sample: the Two groups, many variables report with the Tests by Variable table (smallest p-value first) and the volcano plot, significant genes named |
@@ -581,75 +1162,38 @@ Rendered by `scripts/capture-manual-shots.sh`:
 | `graph-estimation` | Graph canvas | Reading trial sample: Cumming estimation plot of the four programmes against Control |
 | `graph-flows` | Graph canvas | Parcel flows sample: Sankey diagram of origin, hub and destination sized by parcels, Hub A clicked |
 | `graph-cluster-map` | Graph canvas | Regional climate sample: clustered heat map with row and column dendrograms |
+| `graph-ecdf` | Graph canvas | Regional climate sample: empirical CDFs of rainfall by region |
+| `graph-margin-histograms` | Graph canvas | Regional climate sample: sunshine against July temperature by region with margin histograms |
+| `graph-stacked-area` | Graph canvas | Energy mix sample: stacked area chart of output by source and year |
 | `graph-round-forms` | Graph canvas | Harbour weather wind rose and donut chart (one slice selected), Soil texture ternary plot, Household budget waterfall chart |
 | `script-library` | Scripting and recording | Sidebar Scripts section: folder scripts, a project script, right-click menu with Keep in project |
 | `batch-run` | Scripting and recording | Run script over a folder window after a run: folder, pattern, output with one failed file |
 
-## Automated GUI tests
+## Rebuilding the validation study
 
-The application's screens are tested automatically, without a window or a
-graphics card, on every pull request. Each test starts the whole app,
-clicks menus, buttons and drop-down lists, types into fields and drags
-axes the way a person would, then checks what is on screen and what the app
-did. A change that breaks a dialog or a plot interaction fails CI before it
-reaches anyone.
-
-### Running them
-
-The GUI tests run with the rest of the test suite:
+The paper's source is `docs/validation-paper/validation-study.tex`. Every
+number in its results comes from `docs/validation-paper/generated/`, which
+is written from a validation run:
 
 ```sh
-cargo test --workspace --no-fail-fast
+./validation/run-all.sh                     # every test, recording each comparison
+./scripts/build-validation-paper.sh validation/platform-runs/<version>-linux-x86_64 \
+    validation/platform-runs/<version>-darwin-arm64 …
 ```
 
-To run only the GUI tests:
-
-```sh
-cargo test -p app-gui gui_tests
-```
-
-### Pictures of the screens
-
-Set `ANOVACRAFT_GUI_SHOTS` to a folder to also save a picture of the window
-at each point a test marks:
-
-```sh
-ANOVACRAFT_GUI_SHOTS=gui-shots cargo test -p app-gui gui_tests
-```
-
-Rendering the pictures needs a graphics driver: a Mac uses its own (Metal),
-and on a Linux machine without a graphics card, Mesa's software Vulkan
-driver (`mesa-vulkan-drivers` on Debian and Ubuntu) works. The pictures
-are a record for reviewers, not a comparison: a test fails only on what it checks, never on
-a pixel difference, so fonts or graphics drivers that draw slightly
-differently on another computer do not fail it.
-
-For design reviews, `feedback_tour` (in `gui_tests/tour.rs`, run on demand)
-saves 60 numbered pictures of the most used screens: the welcome page and
-data grid, every top menu open, the common dialogs, a report from each main
-sample, the graph canvas, scripts and settings, and a few dark-theme views:
-
-```sh
-ANOVACRAFT_GUI_SHOTS=feedback-shots cargo test -p app-gui feedback_tour -- --ignored
-```
-
-### Where they live
-
-The tests are in `crates/app-gui/src/app/gui_tests/`, grouped by area
-(dialogs, documents, plots, scripts). They start the app with the default
-settings, so the settings saved on your computer never change what they
-see, and they never write to it.
-
-Each test finds controls by the text a screen reader would read: a button's
-label, a window's title, a check box's text. Controls drawn without text,
-such as the axis rulers, are given an accessible name so tests (and screen
-readers) can find them.
-
-### Adding tests
-
-A pull request that adds or changes a dialog, a report interaction or a
-plot gesture adds a GUI test for it, and a fix for a GUI bug adds a test
-that fails without the fix.
+The first run folder is the one the paper reports (it must hold the
+`registry.json` that `run-all.sh` writes); further folders (other
+platforms) fill the platform tables. Copy each run's
+`validation/results/<version>-<platform>/` into `validation/platform-runs/`
+with `records.jsonl` compressed (`gzip -9`) and commit it, so the paper can be
+rebuilt. The build stops if the body of the paper (everything before the
+appendices) names a project file or folder. The script typesets with Tectonic when it is installed and
+otherwise with `pdflatex` (TeX Live), and writes
+`crates/app-gui/assets/manuals/validation-study.pdf` and
+`validation-study-version.txt`. Commit both with the generated tables. The
+test `validation_study_is_for_this_version` fails when `Cargo.toml`'s
+version is newer than the version the embedded study reports, so every
+release carries a study regenerated for it.
 
 ## Web build
 
@@ -664,7 +1208,15 @@ and what differs from the desktop app at run time.
 ./scripts/build-web-viewer.sh           # writes target/web-viewer
 ./scripts/build-web-viewer.sh --serve   # also publishes the Greenhouse sample
                                         # and serves it on http://localhost:8000
+./scripts/build-web-viewer.sh --copy-to DIR   # also copies the two files to DIR
 ```
+
+The release scripts (`build-macos-app.sh`, `archive-macos-app.sh` for the Mac
+App Store, `build-windows-exe.sh`) run it with `--copy-to`, so every Mac and
+Windows release carries the viewer: in `AnovaCraft.app/Contents/Resources/web-viewer`
+on a Mac and in `web-viewer` beside `AnovaCraft.exe` on Windows. Set
+`ANOVACRAFT_NO_WEB_VIEWER=1` to leave it out of a quick test build. The iPad
+app has no Publish as web app…, so its scripts leave it out.
 
 The script needs the `wasm32-unknown-unknown` target (it adds it with rustup
 if missing) and `wasm-bindgen-cli` at exactly the version of the
@@ -681,8 +1233,11 @@ web app… copies. The app looks for them in, in order:
    bundle's `Resources`.
 
 Without them it writes nothing and opens the "Build the web viewer" window
-(`app/viewer_build.rs`), which shows this command and, in a source
-checkout, runs it in the background and then carries on with the publish.
+(`app/viewer_build.rs`). In a source checkout it offers **Build it now**,
+which runs this script in the background and then carries on with the
+publish, and shows the command under **Build it in Terminal instead**. Where
+neither the viewer nor the source is there (a custom build), it says so
+without any developer command.
 
 `app-gui --viewer project.acraft` shows a project the way the viewer does,
 in a desktop window; `app-gui --publish-sample folder` writes the published
@@ -940,7 +1495,7 @@ All of §21 has shipped (see Multiple imputation under Data in FEATURES.md).
 
 The 37 templates (immunoassay standard curves, receptor binding, enzyme
 kinetics, pharmacological dose–response, growth/decay/survival) have
-shipped (see FEATURES.md, Model ▸ Curve templates). What is left:
+shipped (see FEATURES.md, Model ▸ Generalized, nonlinear and mixed ▸ Curve templates). What is left:
 
 | ID | Item | Size | Depends | Reference |
 |---|---|---|---|---|
@@ -978,7 +1533,7 @@ All of §24 has shipped (see Model and Compare in FEATURES.md).
 ### 26. Sequential optimization of experiments
 
 Both §26 items have shipped (see `FEATURES.md`): Gaussian-process
-regression (Model ▸ Gaussian process, 26.1) and next-run proposals by
+regression (Model ▸ Predictive models ▸ Gaussian process, 26.1) and next-run proposals by
 expected improvement or an upper confidence bound (Design ▸ This table ▸
 Propose next runs, 26.2), with the Reaction yield (simulated) sample.
 
@@ -1098,27 +1653,36 @@ After:
 - [ ] Tests cover each new or changed statistical routine, against an independent reference
 - [ ] `docs/validation.md` updated with each new or changed statistical routine, its reference data and its test (or no statistical routine changed)
 - [ ] `FEATURES.md` updated for anything a user can see (or nothing user-visible changed)
-- [ ] Reference Manual (`docs/manual`) and, for menu items, the Quick Guide (`docs/guide`) updated for anything a user can see, including changes to features already considered done; changed screens re-rendered with `scripts/capture-manual-shots.sh` or marked and listed in `docs/manual/src/maintaining/screenshots.md` (or nothing user-visible changed)
+- [ ] Reference Manual (`docs/manual`) and, for menu items, the Quick Guide (`docs/guide`) updated for anything a user can see, including changes to features already considered done; changed screens re-rendered with `scripts/capture-manual-shots.sh` or marked and listed in `docs/developer/screenshots.md` (or nothing user-visible changed)
 - [ ] Manual PDFs rebuilt with `scripts/build-manual-pdfs.sh` if either manual changed
 - [ ] `ROADMAP.md` item moved to `FEATURES.md` if one shipped
 
 ## Continuous integration
 
 - `.github/workflows/ci.yml`: Clippy (`clippy`), Tests (${{ matrix.os }}) (`test`), User manual (`manual`)
-- `.github/workflows/release.yml`: macOS app (universal) (`macos`), Windows app (x64) (`windows`), Draft release (`release`)
+- `.github/workflows/release.yml`: Version and tests (`check`), macOS app (universal) (`macos`), Windows app (x64) (`windows`), Draft release (`release`)
 
 ## Scripts
 
+- `scripts/archive-ios-app.sh`: Archive AnovaCraft for iPad as a signed App Store build and, with --upload, send it to App Store Connect for TestFlight (see docs/developer/ipad-build.md).  ./scripts/archive-ios-app.sh --team TEAMID            # archive and export # dist/ios/AnovaCraft.ipa ./scripts/archive-ios-app.sh --team TEAMID --upload   # archive and upload  Needs Xcode signed in (Xcode ▸ Settings ▸ Accounts) to an Apple Developer Program account whose team is TEAMID, with the bundle ID com.anovacraft.ipad registered and an app record for it in App Store Connect. Signing is
+- `scripts/archive-macos-app.sh`: Archive AnovaCraft for the Mac App Store (sandboxed, Apple silicon) and, with --upload, send it to App Store Connect for TestFlight (see docs/developer/building.md). For a Developer ID build to share outside the store, use scripts/build-macos-app.sh instead.  ./scripts/archive-macos-app.sh --team TEAMID            # archive and export # dist/macos-store/AnovaCraft.pkg ./scripts/archive-macos-app.sh --team TEAMID --upload   # archive and upload ./scripts/archive-macos-app.sh --xcode-phase            # run by macos/AnovaCraft.xcodeproj  Needs Xcode signed in (Xcode ▸ Settings ▸ Accounts) to the Apple Developer
 - `scripts/book-pdf.mjs`
+- `scripts/build-intents-lib.sh`: Build libapp_intents.a (crates/app-intents with its `app` feature: the whole application, plus the C interface its Shortcuts actions call) for the iPad and Mac App Store app targets, whose Swift executable links it. Xcode runs it as the app target's first build phase:  scripts/build-intents-lib.sh --xcode-phase  which builds for the platform being built and puts the library in target/intents/$PLATFORM_NAME/, where the target's LIBRARY_SEARCH_PATHS point, with link-flags.txt beside it: the system frameworks and libraries the Rust code needs, which the target's OTHER_LDFLAGS read. By hand:
+- `scripts/build-ios-app.sh`: Build AnovaCraft for the iPad Simulator (see docs/developer/ipad-build.md).  ./scripts/build-ios-app.sh                  # build for the iPad Simulator, # then open it there ./scripts/build-ios-app.sh --simulator "iPad Air 11-inch (M3)" # the same, on that simulator  For a TestFlight or App Store build, see scripts/archive-ios-app.sh.  To install on a real iPad, open ios/AnovaCraft.xcodeproj in Xcode, choose your Apple ID's team under Signing & Capabilities, pick the iPad and press
 - `scripts/build-knowledge-pack.py`: Build the AnovaCraft knowledge pack for web chat assistants.
-- `scripts/build-macos-app.sh`: Build "AnovaCraft.app" for macOS from this workspace.  ./scripts/build-macos-app.sh            # app for this Mac's architecture ./scripts/build-macos-app.sh universal  # one app for Apple silicon and Intel  The app is built with the `dist` profile (thin LTO, one codegen unit: slower to build than --release, faster to run) and written to dist/. It is not code-signed: the first time, allow it under System Settings ▸ Privacy & Security ▸ Open Anyway (or right-click ▸ Open on macOS 14 and earlier). A zip of the app for downloads is written beside it.
-- `scripts/build-manual-pdfs.sh`: Build the PDFs of the two manuals that the app carries (Help ▸ Quick guide and Help ▸ Reference manual) into crates/app-gui/assets/manuals/, with the docs stamp the app's tests compare against the Markdown. Run it in every change that touches docs/manual, docs/guide, docs/formulas.md or docs/scripting.md, and commit the three files it writes.  ./scripts/build-manual-pdfs.sh  Needs mdBook 0.4.40 (`mdbook`, or MDBOOK=/path/to/mdbook) and Node with Playwright and its Chromium (npm install -g playwright; npx playwright install chromium). MANUAL_IMAGE_WIDTH and MANUAL_JPEG_QUALITY tune how the
+- `scripts/build-macos-app.sh`: Build "AnovaCraft.app" for macOS from this workspace.  ./scripts/build-macos-app.sh            # app for this Mac's architecture ./scripts/build-macos-app.sh universal  # one app for Apple silicon and Intel  The app is built with the `dist` profile (thin LTO, one codegen unit: slower to build than --release, faster to run) and written to dist/. A zip of the app for downloads is written beside it.  Signing. By default the app gets an ad-hoc signature only, so macOS asks the first time it is opened (System Settings ▸ Privacy & Security ▸ Open Anyway,
+- `scripts/build-manual-pdfs.sh`: Build the PDFs of the manuals that the app carries (Help ▸ Quick guide and Help ▸ Reference manual, and the iPhone app's own Quick Guide and Reference Manual) into crates/app-gui/assets/manuals/, with the docs stamp the app's tests compare against the Markdown. Run it in every change that touches docs/manual, docs/guide, docs/iphone-guide, docs/iphone-manual, docs/formulas.md or docs/scripting.md, and commit the files it writes.  ./scripts/build-manual-pdfs.sh  Needs mdBook 0.4.40 (`mdbook`, or MDBOOK=/path/to/mdbook) and Node with Playwright and its Chromium (npm install -g playwright; npx playwright
+- `scripts/build-mcpb.sh`: Build the AnovaCraft MCP bundle (.mcpb) for Claude Desktop and other hosts that install MCP bundles: the anovacraft-mcp helper with the manifest in packaging/mcpb. One bundle per platform:  ./scripts/build-mcpb.sh                  # this computer (macOS: universal) ./scripts/build-mcpb.sh x86_64-pc-windows-gnu   # Windows, cross-built with MinGW  Result: dist/anovacraft-<version>-<platform>.mcpb. Double-click it (or drag it onto Claude Desktop's Settings > Extensions) to install; the folders the helper may use are chosen there.
 - `scripts/build-notices.py`: Write THIRD-PARTY-NOTICES.txt: the copyright notices and licence texts of everything the application contains that AnovaCraft's authors did not write.
-- `scripts/build-web-viewer.sh`: Build the web dashboard viewer: app-gui for WebAssembly, run through wasm-bindgen, into target/web-viewer (anovacraft_viewer.js and anovacraft_viewer_bg.wasm). "Publish dashboard as web app…" copies these two files into the folder it writes; it finds target/web-viewer beside a Cargo build of the app, or the folder named by ANOVACRAFT_WEB_VIEWER.  ./scripts/build-web-viewer.sh            # build target/web-viewer ./scripts/build-web-viewer.sh --serve    # also publish the Greenhouse # sample there and serve it on # http://localhost:8000
+- `scripts/build-validation-paper.sh`: Build the validation study (Help ▸ Validation study) into crates/app-gui/assets/manuals/validation-study.pdf.  ./scripts/build-validation-paper.sh                       # typeset the committed tables ./scripts/build-validation-paper.sh validation/results/1.0.0-linux-x86_64 [more runs…]  With run folders (written by ./validation/run-all.sh), the tables and figures in docs/validation-paper/generated/ are regenerated first; the first run is the one the paper reports, further runs (other platforms) fill the platform table. Commit docs/validation-paper/generated and the two files written to crates/app-gui/assets/manuals (the test validation_study_is_for_this_version
+- `scripts/build-web-viewer.sh`: Build the web dashboard viewer: app-gui for WebAssembly, run through wasm-bindgen, into target/web-viewer (or $CARGO_TARGET_DIR/web-viewer; anovacraft_viewer.js and anovacraft_viewer_bg.wasm). "Publish dashboard as web app…" copies these two files into the folder it writes; it finds target/web-viewer beside a Cargo build of the app, or the folder named by ANOVACRAFT_WEB_VIEWER.  ./scripts/build-web-viewer.sh            # build target/web-viewer ./scripts/build-web-viewer.sh --serve    # also publish the Greenhouse # sample there and serve it on # http://localhost:8000
 - `scripts/build-windows-exe.sh`: Build AnovaCraft for 64-bit Windows from macOS (or Linux) by cross-compiling with the MinGW-w64 toolchain. The result is dist/AnovaCraft-windows-x64/ (AnovaCraft.exe plus any runtime DLLs it needs) and a .zip of that folder (AnovaCraft-<version>-windows-x64.zip), ready to copy to a Windows PC and run — no installer needed.
+- `scripts/build-windows-validation-kit.sh`: Build the Windows validation kit: every engine test program, the app executable (AnovaCraft.exe, built exactly as scripts/build-windows-exe.sh ships it; the black-box suite runs inside it with --run-script) and the data they read, cross-compiled for 64-bit Windows, with validation/windows/run-validation.ps1 to run them on a Windows PC that has no Rust (Python 3 is needed for the audit and the summary).  git worktree add --detach /AnovaCraftValidation HEAD cd /AnovaCraftValidation && ./scripts/build-windows-validation-kit.sh  The test programs find their data through paths fixed when they are
+- `scripts/capture-iphone-shots.sh`: Take the pictures of the iPhone app's Quick Guide (docs/iphone-guide) and Reference Manual (docs/iphone-manual) in the iPhone Simulator, without tapping: each picture is the app launched straight onto one screen with `-demoSample` and `-demoScreen` (apple/AnovaCraftPhone/Demo.swift).  ./scripts/capture-iphone-shots.sh                # build, then take them all ./scripts/capture-iphone-shots.sh --no-build     # use the last build ./scripts/capture-iphone-shots.sh iphone-report  # only these pictures  SIMULATOR names the device (default "iPhone 17 Pro"). Pictures are scaled to 590 pixels wide (the books show them at most 300 points wide) and
 - `scripts/capture-manual-shots.sh`: Render the pictures of both user manuals (docs/manual and docs/guide) from the running app, at one fixed 1440 × 900 window, into docs/manual/src/images (the Quick Guide's guide-* pictures then move to docs/guide/src/images).  ./scripts/capture-manual-shots.sh                    # every picture ./scripts/capture-manual-shots.sh pareto-chart arima # only these  Needs a GPU driver or a software one (on Linux: apt-get install mesa-vulkan-drivers). The pictures are listed in crates/app-gui/src/app/gui_tests/manual.rs.
-- `scripts/check-manual.sh`: Check the two user manuals the way CI does: the Reference Manual (docs/manual) and the Quick Guide (docs/guide).  ./scripts/check-manual.sh              # build and check the book ./scripts/check-manual.sh origin/main  # also warn if user-facing code # changed since that ref without a # manual change  Fails on: a book that does not build, a link to a page that does not exist, a missing image, a picture whose proportions are not a normal window's (or whose size is forced in the page), or a screenshot marker not
-- `scripts/check-web-build.sh`: Check that the parts of AnovaCraft that can run in a web browser compile for WebAssembly (wasm32-unknown-unknown). See docs/manual/src/maintaining/web-build.md. app-gui is the web dashboard viewer there; scripts/build-web-viewer.sh builds it.  ./scripts/check-web-build.sh  Not run by CI. Needs the target: rustup target add wasm32-unknown-unknown
+- `scripts/check-apple-apps.sh`: Type-check the Swift code of the iPhone, iPad and Mac App Store apps (apple/) without building the Rust library or signing anything, so a pull request that breaks those apps fails its checks. Takes about a minute; needs Xcode with the iOS platform installed.  ./scripts/check-apple-apps.sh Files a project compiles: every Swift file its build phase names.
+- `scripts/check-manual.sh`: Check the user manuals the way CI does: the Reference Manual (docs/manual) and the Quick Guide (docs/guide), and the iPhone app's own Quick Guide (docs/iphone-guide) and Reference Manual (docs/iphone-manual).  ./scripts/check-manual.sh              # build and check the book ./scripts/check-manual.sh origin/main  # also warn if user-facing code # changed since that ref without a # manual change  Fails on: a book that does not build, a link to a page that does not exist, a missing image, a picture whose proportions are not a normal
+- `scripts/check-web-build.sh`: Check that the parts of AnovaCraft that can run in a web browser compile for WebAssembly (wasm32-unknown-unknown). See docs/developer/web-build.md. app-gui is the web dashboard viewer there; scripts/build-web-viewer.sh builds it.  ./scripts/check-web-build.sh  Not run by CI. Needs the target: rustup target add wasm32-unknown-unknown
 - `scripts/fetch-nist-anova.sh`: Download NIST's AtmWtAg one-way ANOVA dataset into crates/stat-strd/data/anova/, where `cargo test -p stat-strd --test anova_certified` checks the one-way ANOVA against its certified values. (The other ten NIST ANOVA problems are bundled: SiRstv is transcribed and SmLs01–SmLs09 are generated from their published construction.)  The file is a work of the U.S. Government (public domain): https://www.itl.nist.gov/div898/strd/anova/anova.html
 - `scripts/fetch-nist-nls.sh`: Download the 27 NIST StRD nonlinear regression datasets into crates/stat-strd/data/nls/, where `cargo test -p stat-strd --test nls_certified` checks the nonlinear regression fits against their certified values (from both certified starting points).  The files are a work of the U.S. Government (public domain): https://www.itl.nist.gov/div898/strd/nls/nls_main.shtml
 - `scripts/manual-stamp.mjs`

@@ -59,7 +59,8 @@ fn exploration_sections_terms_and_clusters() {
     let clusters = a.clusters().unwrap();
     let mut pure = 0;
     for k in 0..6 {
-        let members: Vec<&String> = clusters.iter().zip(&theme).filter(|(c, _)| **c == k).map(|(_, t)| t).collect();
+        let members: Vec<&String> =
+            clusters.iter().zip(&theme).filter(|(c, _)| **c == Some(k)).map(|(_, t)| t).collect();
         let top = members.iter().map(|m| members.iter().filter(|x| *x == m).count()).max().unwrap_or(0);
         if top as f64 >= 0.6 * members.len() as f64 {
             pure += 1;
@@ -88,7 +89,7 @@ fn topics_recover_the_simulated_themes() {
     // after mapping each topic to its commonest theme.
     let mut correct = 0;
     for k in 0..6 {
-        let members: Vec<&String> = main.iter().zip(&theme).filter(|(m, _)| **m == k).map(|(_, t)| t).collect();
+        let members: Vec<&String> = main.iter().zip(&theme).filter(|(m, _)| **m == Some(k)).map(|(_, t)| t).collect();
         correct += members.iter().map(|m| members.iter().filter(|x| *x == m).count()).max().unwrap_or(0);
     }
     assert!(correct as f64 >= 0.7 * 300.0, "{correct} of 300 documents in their theme's topic");
@@ -187,4 +188,37 @@ fn word_lists_and_excerpts() {
     assert_eq!(parse_word_list(" a, b;c\n\n d "), ["a", "b", "c", "d"]);
     assert_eq!(excerpt("one  two\nthree", 50), "one two three");
     assert_eq!(excerpt("abcdefghij", 5), "abcd…");
+}
+
+/// Documents with no kept term get no topic and no cluster: they are left
+/// out of the bars, the map and the clusters, saved as missing, and counted
+/// in the topic summary (fix-plan D33, 278 and 639).
+#[test]
+fn documents_without_kept_terms_get_no_topic_or_cluster() {
+    let (mut t, rows, c) = reviews();
+    for r in 0..3 {
+        t.set_value(r, c, stat_data::CellValue::Text("the and of".into())).unwrap();
+    }
+    let req = TopicModelRequest { topics: 4, iterations: 60, burn_in: 30, ..TopicModelRequest::new(c) };
+    let a = TopicModelAnalysis::run(&t, &rows, &req).unwrap();
+    let main = a.main_topics();
+    assert!(main[..3].iter().all(Option::is_none) && main[3..].iter().all(Option::is_some));
+    let cols = a.saveable_columns();
+    assert!(cols.iter().all(|c| c.values[0].is_nan() && c.values[3].is_finite()));
+    let s = a.sections();
+    let SectionContent::Table(summary) = &s[0].content else { panic!() };
+    assert!(summary.rows.iter().any(|r| r[0].starts_with("Documents with no kept term") && r[1] == "3"));
+    let SectionContent::Bars(b) = &s[2].content else { panic!() };
+    assert_eq!(b.bars.iter().map(crate::report::BarItem::count).sum::<usize>(), t.n_rows() - 3);
+
+    let req = TextExplorationRequest { dimensions: 4, clusters: 4, ..TextExplorationRequest::new(c) };
+    let e = TextExploration::run(&t, &rows, &req).unwrap();
+    let clusters = e.clusters().unwrap();
+    assert!(clusters[..3].iter().all(Option::is_none) && clusters[3..].iter().all(Option::is_some));
+    let saved = e.saveable_columns().into_iter().find(|c| c.key == "cluster").unwrap();
+    assert!(saved.values[0].is_nan() && saved.values[3].is_finite());
+    let map = e.sections().into_iter().find(|s| s.kind == SectionKind::DocumentMap).unwrap();
+    let SectionContent::Plot(p) = &map.content else { panic!() };
+    assert_eq!(p.points.len(), t.n_rows() - 3);
+    assert_eq!(p.groups.as_ref().unwrap().membership.len(), t.n_rows() - 3);
 }

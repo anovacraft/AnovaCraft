@@ -61,6 +61,7 @@ fn range_of(v: &JsonValue) -> (f64, f64) {
 
 /// `|got − want| ≤ tol`.
 fn close_abs(got: f64, want: f64, tol: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, got, want, tol);
     assert!((got - want).abs() <= tol, "{what}: got {got}, reference {want} (diff {:e})", (got - want).abs());
 }
 

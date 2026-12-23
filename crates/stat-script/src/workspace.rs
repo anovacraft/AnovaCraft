@@ -158,13 +158,13 @@ fn excluded(rows: &RowStateManager) -> Vec<usize> {
 fn changes(session: &Session) -> Vec<DocumentChange> {
     let mut out = Vec::new();
     for t in &session.open {
-        let project = Box::new(t.project());
-        let mut d = t.0.borrow_mut();
-        let Some(b) = d.binding.take() else { continue };
+        // The table is copied only when it is reported as changed.
+        let Some(b) = t.0.borrow_mut().binding.take() else { continue };
         if b.replaced {
-            out.push(DocumentChange::New { project });
+            out.push(DocumentChange::New { project: Box::new(t.project()) });
             continue;
         }
+        let d = t.0.borrow();
         let selected = b.selection_set.then(|| d.rows.selected_rows());
         let excluded = b.exclusion_set.then(|| excluded(&d.rows));
         let hidden = b.hidden_set.then(|| (0..d.rows.len()).filter(|&r| d.rows.is_hidden_flag(r)).collect());
@@ -178,7 +178,9 @@ fn changes(session: &Session) -> Vec<DocumentChange> {
             && colors.is_none()
             && subsets.is_none()
             && reports.is_none();
+        drop(d);
         if !unchanged {
+            let project = Box::new(t.project());
             out.push(DocumentChange::Changed {
                 key: b.key,
                 edits: b.edits,
@@ -244,6 +246,8 @@ pub struct NotebookSession {
     functions: rhai::AST,
     /// Tables bound to open documents, by document key.
     tables: Vec<(u64, Table)>,
+    /// `full_precision(…)` as the last cell left it.
+    full_precision: bool,
 }
 
 impl std::fmt::Debug for NotebookSession {
@@ -272,7 +276,7 @@ impl NotebookSession {
         let mut scope = Scope::new();
         let args: Array = args.iter().map(|a| a.clone().into()).collect();
         scope.push_constant("args", args);
-        Self { scope, functions: rhai::AST::empty(), tables: Vec::new() }
+        Self { scope, functions: rhai::AST::empty(), tables: Vec::new(), full_precision: false }
     }
 
     /// Names of the variables defined so far, in order.
@@ -310,12 +314,15 @@ impl NotebookSession {
         self.tables = tables;
         let session = Rc::new(Session { open, active: workspace.active, shown: RefCell::default() });
         let engine = new_engine_with(options, output, Rc::clone(&session));
+        // A new engine starts rounded; carry the setting from earlier cells.
+        crate::set_full_precision(self.full_precision);
         let value = engine.compile(source).map_err(|e| ScriptError::from_eval(&e.into())).and_then(|ast| {
             let combined = self.functions.merge(&ast);
             self.functions = self.functions.merge(&ast.clone_functions_only());
             engine.eval_ast_with_scope::<Dynamic>(&mut self.scope, &combined).map_err(|e| ScriptError::from_eval(&e))
         });
         drop(engine);
+        self.full_precision = crate::full_precision();
         let (result, value) = match value {
             Ok(v) => (Ok(()), value_outputs(&v)),
             Err(e) => (Err(e), Vec::new()),

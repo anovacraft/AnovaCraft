@@ -27,8 +27,10 @@ profilometer. The dialogs pick the columns named x and y, and an
 - **Value columns** — numeric, one report each.
 - **x** and **y** — the pixel positions. The distinct x values must be
   evenly spaced, and so must the distinct y values; those spacings are the
-  pixel sizes, and spatial frequencies are reported in *cycles per unit of
-  x*. Rows may be in any order.
+  pixel sizes, and spatial frequencies are reported in cycles per unit of
+  x, written short from the column's unit (*cycles/µm* for a column named
+  `x (µm)`); a map's vertical axis is in cycles per unit of y. Rows may be
+  in any order.
 - **Group column** (optional) — several images stacked in one table: each
   level is its own image. The first four are drawn; tables list them all.
 

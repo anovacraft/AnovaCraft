@@ -31,7 +31,7 @@
 //! values repeated by their weights), minimum
 //! and maximum. Statistics that need more data than the cell has are NaN.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use stat_core::{Result, StatError};
 
@@ -234,6 +234,29 @@ fn groups(observed: &BTreeSet<Vec<usize>>, depth: usize, options: TabulationOpti
     set.into_iter().map(|k| GroupKey(k.into_iter().map(|c| (c != usize::MAX).then_some(c)).collect())).collect()
 }
 
+/// For each observed full key, the indices (ascending) of the groups that
+/// contain it. A key belongs only to itself, its subtotals (a prefix with
+/// the rest "all levels") and the grand total, so those few candidates are
+/// looked up instead of testing every group against every observation.
+fn memberships(keys: &BTreeSet<Vec<usize>>, groups: &[GroupKey]) -> HashMap<Vec<usize>, Vec<usize>> {
+    let index: HashMap<&[Option<usize>], usize> = groups.iter().enumerate().map(|(i, g)| (g.0.as_slice(), i)).collect();
+    keys.iter()
+        .map(|key| {
+            let mut found: Vec<usize> = (0..=key.len())
+                .filter_map(|k| {
+                    let candidate: Vec<Option<usize>> =
+                        key.iter().enumerate().map(|(j, &c)| (j < k).then_some(c)).collect();
+                    index.get(candidate.as_slice()).copied()
+                })
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            debug_assert!(found.iter().all(|&i| groups[i].contains(key)));
+            (key.clone(), found)
+        })
+        .collect()
+}
+
 /// Build a multi-way table (see the module notes).
 ///
 /// # Errors
@@ -281,18 +304,20 @@ pub fn tabulate(input: &TabulationInput, options: TabulationOptions) -> Result<M
     let mut row_totals = vec![0.0; nr];
     let mut column_totals = vec![0.0; nc];
     let mut grand_total = 0.0;
+    let row_members = memberships(&row_keys, &row_groups);
+    let column_members = memberships(&col_keys, &column_groups);
     for (r, rk, ck, w) in &obs {
         grand_total += w;
-        let ri: Vec<usize> = (0..nr).filter(|&i| row_groups[i].contains(rk)).collect();
-        let ci: Vec<usize> = (0..nc).filter(|&j| column_groups[j].contains(ck)).collect();
-        for &i in &ri {
+        let ri = &row_members[rk];
+        let ci = &column_members[ck];
+        for &i in ri {
             row_totals[i] += w;
         }
-        for &j in &ci {
+        for &j in ci {
             column_totals[j] += w;
         }
-        for &i in &ri {
-            for &j in &ci {
+        for &i in ri {
+            for &j in ci {
                 counts[i][j] += w;
                 if *w > 0.0 {
                     for (m, measure) in input.measures.iter().enumerate() {
@@ -325,6 +350,25 @@ pub fn tabulate(input: &TabulationInput, options: TabulationOptions) -> Result<M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Group memberships found from a key's own prefixes equal a test of
+    /// every group, with and without subtotals and margins, depths 0 – 3.
+    #[test]
+    fn memberships_equal_testing_every_group() {
+        let mut rng = stat_core::rng::Rng::new(4);
+        for depth in 0..4 {
+            for (margins, subtotals) in [(false, false), (true, false), (false, true), (true, true)] {
+                let keys: BTreeSet<Vec<usize>> =
+                    (0..40).map(|_| (0..depth).map(|_| (rng.next_f64() * 4.0) as usize).collect()).collect();
+                let all = groups(&keys, depth, TabulationOptions { margins, subtotals });
+                let found = memberships(&keys, &all);
+                for key in &keys {
+                    let brute: Vec<usize> = (0..all.len()).filter(|&i| all[i].contains(key)).collect();
+                    assert_eq!(found[key], brute, "depth {depth} {margins} {subtotals} {key:?}");
+                }
+            }
+        }
+    }
 
     fn class(name: &str, levels: &[&str], codes: &[usize]) -> Classification {
         Classification {

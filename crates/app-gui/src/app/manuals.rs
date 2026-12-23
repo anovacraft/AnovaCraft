@@ -1,8 +1,12 @@
-//! The two manuals the app carries as PDFs (built from `docs/guide` and
-//! `docs/manual` by `scripts/build-manual-pdfs.sh`): Help ▸ Quick guide and
-//! Help ▸ Reference manual write the embedded PDF to the app's data folder
-//! and open it in the system's PDF viewer, so they work offline and show the
-//! books rather than their Markdown sources.
+//! The documents the app carries as PDFs: the two manuals (built from
+//! `docs/guide` and `docs/manual` by `scripts/build-manual-pdfs.sh`), the
+//! iPhone app's two books (`docs/iphone-guide`, `docs/iphone-manual`, built
+//! by the same script; iOS only) and the
+//! validation study (built from `docs/validation-paper` by
+//! `scripts/build-validation-paper.sh`). Help ▸ Quick guide, Help ▸ Reference
+//! manual and Help ▸ Validation study write the embedded PDF to the app's
+//! data folder and open it in the system's PDF viewer, so they work offline
+//! and show the books rather than their sources.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -11,13 +15,15 @@ use std::path::PathBuf;
 /// Where the manuals' Markdown sources can be read online (About window).
 pub(super) const ONLINE_URL: &str = "https://github.com/anovacraft/AnovaCraft/tree/main/docs";
 
-/// One of the two manuals.
+/// One of the documents the app carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Manual {
     /// Every menu item in plain language, for new users.
     QuickGuide,
     /// Every option and method in detail.
     Reference,
+    /// The paper reporting how the accuracy of the results was validated.
+    ValidationStudy,
 }
 
 impl Manual {
@@ -26,6 +32,7 @@ impl Manual {
         match self {
             Self::QuickGuide => "AnovaCraft Quick Guide",
             Self::Reference => "AnovaCraft Reference Manual",
+            Self::ValidationStudy => "AnovaCraft Validation Study",
         }
     }
 
@@ -35,6 +42,7 @@ impl Manual {
         match self {
             Self::QuickGuide => include_bytes!("../../assets/manuals/quick-guide.pdf"),
             Self::Reference => include_bytes!("../../assets/manuals/reference-manual.pdf"),
+            Self::ValidationStudy => include_bytes!("../../assets/manuals/validation-study.pdf"),
         }
     }
 
@@ -44,6 +52,37 @@ impl Manual {
     #[cfg(not(target_arch = "wasm32"))]
     fn file_name(self) -> String {
         format!("{} {:016x}.pdf", self.title(), fnv1a(self.pdf()))
+    }
+}
+
+/// The iPhone app's own Quick Guide (`docs/iphone-guide`), built into the
+/// iPhone/iPad library only.
+#[cfg(any(test, target_os = "ios"))]
+const PHONE_QUICK_GUIDE: &[u8] = include_bytes!("../../assets/manuals/iphone-quick-guide.pdf");
+
+/// The iPhone app's own Reference Manual (`docs/iphone-manual`), built into
+/// the iPhone/iPad library only.
+#[cfg(any(test, target_os = "ios"))]
+const PHONE_REFERENCE: &[u8] = include_bytes!("../../assets/manuals/iphone-reference-manual.pdf");
+
+/// A document the app carries, by number, for the iPhone app's Help screen:
+/// 0 the Quick Guide, 1 the Reference Manual, 2 the Validation Study (PDFs),
+/// 3 the open-source licence notices (UTF-8 text), 4 the iPhone Quick Guide
+/// and 5 the iPhone Reference Manual (PDFs; on iOS only). `None` for any
+/// other number.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn bundled_document(which: u32) -> Option<&'static [u8]> {
+    match which {
+        0 => Some(Manual::QuickGuide.pdf()),
+        1 => Some(Manual::Reference.pdf()),
+        2 => Some(Manual::ValidationStudy.pdf()),
+        3 => Some(super::notices::THIRD_PARTY_NOTICES.as_bytes()),
+        #[cfg(any(test, target_os = "ios"))]
+        4 => Some(PHONE_QUICK_GUIDE),
+        #[cfg(any(test, target_os = "ios"))]
+        5 => Some(PHONE_REFERENCE),
+        _ => None,
     }
 }
 
@@ -107,8 +146,15 @@ pub(super) fn open(manual: Manual) -> Result<PathBuf, String> {
     Err(format!("The {} opens in the desktop app; its pages are online at {ONLINE_URL}", manual.title()))
 }
 
+/// Show `path` in the iPad's document preview (iPadOS lets no app start
+/// another program).
+#[cfg(all(not(test), target_os = "ios"))]
+pub(super) fn launch(path: &Path) -> std::io::Result<()> {
+    crate::ios_documents::preview(path)
+}
+
 /// Open `path` with the system's default application.
-#[cfg(all(not(test), not(target_arch = "wasm32")))]
+#[cfg(all(not(test), not(target_arch = "wasm32"), not(target_os = "ios")))]
 pub(super) fn launch(path: &Path) -> std::io::Result<()> {
     use std::process::Command;
     let mut command = if cfg!(target_os = "macos") {
@@ -158,11 +204,17 @@ fn fnv1a_continue(mut h: u64, bytes: &[u8]) -> u64 {
 /// without carriage returns), in path order, skipping hidden files.
 #[cfg(test)]
 pub(super) fn docs_stamp(root: &Path) -> std::io::Result<String> {
-    const SOURCES: [&str; 8] = [
+    const SOURCES: [&str; 14] = [
         "docs/formulas.md",
         "docs/guide/book.toml",
         "docs/guide/pictures.css",
         "docs/guide/src",
+        "docs/iphone-guide/book.toml",
+        "docs/iphone-guide/pictures.css",
+        "docs/iphone-guide/src",
+        "docs/iphone-manual/book.toml",
+        "docs/iphone-manual/pictures.css",
+        "docs/iphone-manual/src",
         "docs/manual/book.toml",
         "docs/manual/pictures.css",
         "docs/manual/src",
@@ -219,14 +271,41 @@ mod tests {
         );
     }
 
+    /// The validation study reports the results of one version; a release
+    /// with a higher version must carry a study regenerated for it.
+    #[test]
+    fn validation_study_is_for_this_version() {
+        let study = include_str!("../../assets/manuals/validation-study-version.txt").trim();
+        assert_eq!(
+            study,
+            env!("CARGO_PKG_VERSION"),
+            "the embedded validation study reports version {study}: run ./validation/run-all.sh and \
+             ./scripts/build-validation-paper.sh validation/results/<version>-<platform>, and commit \
+             crates/app-gui/assets/manuals and docs/validation-paper/generated"
+        );
+    }
+
     #[test]
     fn embedded_manuals_are_pdfs() {
-        for manual in [Manual::QuickGuide, Manual::Reference] {
+        for manual in [Manual::QuickGuide, Manual::Reference, Manual::ValidationStudy] {
             let pdf = manual.pdf();
             assert!(pdf.starts_with(b"%PDF-"), "{manual:?}");
             assert!(pdf.len() > 100_000, "{manual:?}");
             assert!(pdf[pdf.len() - 1024..].windows(5).any(|w| w == b"%%EOF"), "{manual:?}");
         }
+    }
+
+    #[test]
+    fn bundled_documents_for_the_iphone() {
+        assert_eq!(bundled_document(0), Some(Manual::QuickGuide.pdf()));
+        assert_eq!(bundled_document(1), Some(Manual::Reference.pdf()));
+        assert_eq!(bundled_document(2), Some(Manual::ValidationStudy.pdf()));
+        assert!(bundled_document(3).is_some_and(|t| std::str::from_utf8(t).is_ok_and(|t| t.contains("Lucide"))));
+        for which in [4, 5] {
+            let pdf = bundled_document(which).unwrap();
+            assert!(pdf.starts_with(b"%PDF-") && pdf.len() > 50_000, "{which}");
+        }
+        assert_eq!(bundled_document(6), None);
     }
 
     #[test]

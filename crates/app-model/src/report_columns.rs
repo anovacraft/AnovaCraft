@@ -136,26 +136,62 @@ pub fn report_columns(saved: &SavedReport, table: &DataTable, rows: &RowStateMan
         SavedReport::CategoricalLogistic { request } => {
             crate::CategoricalLogisticAnalysis::run(table, rows, request)?.saveable_columns()
         }
-        SavedReport::Regularized { request, .. } => RegularizedAnalysis::run(table, rows, request)?.saveable_columns(),
-        SavedReport::DecisionTree { request, .. } => crate::TreeAnalysis::run(table, rows, request)?.saveable_columns(),
-        SavedReport::RandomForest { request, .. } => {
-            crate::ForestAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::RegressionModel { request, .. } => {
+            crate::RegressionModelAnalysis::run(table, rows, request)?.saveable_columns()
         }
-        SavedReport::BoostedTrees { request, .. } => {
-            crate::BoostAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::Regularized { request, profilers } => {
+            let a = RegularizedAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
         }
-        SavedReport::PartialLeastSquares { request, .. } => {
-            crate::PlsAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::DecisionTree { request, profilers } => {
+            let a = crate::TreeAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
         }
-        SavedReport::SupportVectorMachine { request, .. } => {
-            crate::SvmAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::RandomForest { request, profilers } => {
+            let a = crate::ForestAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
         }
-        SavedReport::Mars { request, .. } => crate::MarsAnalysis::run(table, rows, request)?.saveable_columns(),
-        SavedReport::NeuralNetwork { request, .. } => {
-            crate::NeuralAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::BoostedTrees { request, profilers } => {
+            let a = crate::BoostAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
         }
-        SavedReport::GaussianProcess { request, .. } => {
-            crate::GaussianProcessAnalysis::run(table, rows, request)?.saveable_columns()
+        SavedReport::PartialLeastSquares { request, profilers } => {
+            let a = crate::PlsAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
+        }
+        SavedReport::SupportVectorMachine { request, profilers } => {
+            let a = crate::SvmAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
+        }
+        SavedReport::Mars { request, profilers } => {
+            let a = crate::MarsAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
+        }
+        SavedReport::NeuralNetwork { request, profilers } => {
+            let a = crate::NeuralAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
+        }
+        SavedReport::GaussianProcess { request, profilers } => {
+            let a = crate::GaussianProcessAnalysis::run(table, rows, request)?;
+            let mut columns = a.saveable_columns();
+            columns.extend(crate::shapley_columns(&a, &profilers.explain, table.n_rows()));
+            columns
         }
         SavedReport::FunctionalData { request, .. } => {
             crate::FunctionalAnalysis::run(table, rows, request)?.saveable_columns()

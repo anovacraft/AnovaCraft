@@ -414,7 +414,13 @@ impl DesignEvaluationAnalysis {
         row("Average relative prediction variance (I)", &|e| format_number(e.average_variance, DIGITS));
         row("Largest relative prediction variance", &|e| format_number(e.max_variance, DIGITS));
         row("Where it is largest (coded)", &|e| {
-            e.max_at.iter().map(|v| format_number(*v, 3)).collect::<Vec<_>>().join(", ")
+            const SHOWN: usize = 8;
+            let point = |x: &Vec<f64>| x.iter().map(|v| format_number(*v, 3)).collect::<Vec<_>>().join(", ");
+            let mut text = e.max_points.iter().take(SHOWN).map(point).collect::<Vec<_>>().join("; ");
+            if e.max_points.len() > SHOWN {
+                text.push_str(&format!("; and {} more", e.max_points.len() - SHOWN));
+            }
+            text
         });
         t
     }
@@ -437,7 +443,7 @@ impl DesignEvaluationAnalysis {
                 let tp = &e.terms[j];
                 line.push(format_number(tp.relative_se, DIGITS));
                 line.push(format_number(tp.vif, DIGITS));
-                line.push(tp.power.map_or_else(|| "— (no error df)".to_owned(), |p| format!("{p:.4}")));
+                line.push(tp.power.map_or_else(|| "— (no error df)".to_owned(), |p| crate::format::format_fixed(p, 4)));
             }
             t.push(line);
         }
@@ -734,6 +740,10 @@ mod tests {
                 SectionKind::EvaluationNote,
             ]
         );
+        // All eight corners tie for the largest prediction variance, and all are listed.
+        let SectionContent::Table(summary) = &s[0].content else { panic!() };
+        let at = summary.rows.iter().find(|r| r[0] == "Where it is largest (coded)").unwrap();
+        assert_eq!(at[1].split("; ").count(), 8, "{}", at[1]);
         let SectionContent::Table(power) = &s[1].content else { panic!() };
         assert_eq!(power.rows.len(), 6);
         assert_eq!(power.rows[3][0], "Temp × Time");

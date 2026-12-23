@@ -1,4 +1,4 @@
-//! Multivariate ▸ Text exploration…, Topic model… and Sentiment scores…:
+//! Multivariate ▸ Text ▸ Text exploration…, Topic model… and Sentiment scores…:
 //! fill each dialog, run it, check the report, click a word of the word
 //! cloud to select its documents, and reopen a report with "Edit analysis…".
 

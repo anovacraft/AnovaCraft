@@ -1,5 +1,7 @@
 # Series and Signals
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Data recorded in order: series over time (daily sales, monthly demand),
 signals sampled along an axis (spectra, vibration traces) and images.
 Describe the pattern, forecast what comes next, filter out noise and find
@@ -7,6 +9,9 @@ the frequencies hidden in the data. The rows must be in time (or x)
 order.
 
 ![The Series and Signals menu](../images/guide-menu-series-and-signals.png)
+
+Each heading below is a submenu of the Series and Signals menu: rest the
+pointer on its name to see its items.
 
 ## Explore
 

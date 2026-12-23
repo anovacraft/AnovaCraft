@@ -37,6 +37,11 @@ fn direct_ll(f: &FittedDistribution, x: &[f64]) -> f64 {
                     let z = (v - m) / s;
                     -z - (-z).exp() - s.ln()
                 }
+                FitFamily::FoldedNormal => {
+                    let c = (2.0 * std::f64::consts::PI).sqrt() * s;
+                    let (a, b) = ((v - m) / s, (v + m) / s);
+                    ((-0.5 * a * a).exp() / c + (-0.5 * b * b).exp() / c).ln()
+                }
                 FitFamily::Weibull | FitFamily::Weibull3 => {
                     let (beta, alpha, u) = (1.0 / s, m.exp(), v - g);
                     (beta / alpha).ln() + (beta - 1.0) * (u / alpha).ln() - (u / alpha).powf(beta)
@@ -118,12 +123,35 @@ fn far_tails_stay_finite() {
 
 #[test]
 fn gamma_quantile_inverts_incomplete_gamma() {
-    for &k in &[0.05, 0.3, 1.0, 2.5, 40.0, 900.0] {
-        for &p in &[1e-10, 1e-3, 0.3, 0.5, 0.9, 0.999_999] {
+    // Relative to p: an absolute tolerance would accept P = 0 at p = 1e-10.
+    for &k in &[0.05, 0.3, 1.0, 1.3, 1.5, 2.0, 2.5, 3.0, 5.0, 40.0, 900.0] {
+        for &p in &[1e-12, 1e-10, 1e-8, 1e-5, 1e-3, 0.3, 0.5, 0.9, 0.999_999] {
             let u = gamma_quantile(k, p);
-            close(regularized_gamma_p(k, u).unwrap(), p, 1e-9);
+            let back = regularized_gamma_p(k, u).unwrap();
+            assert!(u > 0.0 && u.is_finite(), "k={k} p={p}: u={u}");
+            assert!((back - p).abs() <= 1e-9 * p, "k={k} p={p}: u={u} gives P={back}");
         }
     }
+    assert_eq!(gamma_quantile(2.0, 0.0), 0.0);
+    assert_eq!(gamma_quantile(2.0, 1.0), f64::INFINITY);
+}
+
+/// Lower-tail gamma quantiles against SciPy 1.17 `scipy.stats.gamma.ppf(p, k)`
+/// (the inputs for which the Wilson–Hilferty start used to go negative).
+#[test]
+fn gamma_quantile_lower_tail_matches_scipy() {
+    for &(k, p, want) in &[
+        (1.5, 1e-4, 0.002_607_416_164_513_988_4),
+        (2.0, 1e-5, 0.004_478_816_318_457_777),
+        (2.5, 1e-6, 0.006_448_080_103_248_543_5),
+        (3.0, 1e-8, 0.003_918_704_446_582_297_5),
+        (5.0, 1e-12, 0.010_389_344_852_501_8),
+    ] {
+        let got = gamma_quantile(k, p);
+        assert!((got - want).abs() <= 1e-9 * want, "k={k} p={p}: {got} vs {want}");
+    }
+    let fit = dist(FitFamily::Gamma, 0.0, 0.0, 1.0, 2.0);
+    assert!((fit.quantile(1e-5) - 0.004_478_816_318_457_777).abs() < 1e-11);
 }
 
 #[test]
@@ -468,4 +496,73 @@ fn density_at_threshold_is_the_right_limit() {
     assert_eq!(dist(FitFamily::Gamma3, 1.0, 0.0, 2.0, 0.5).pdf(1.0), f64::INFINITY);
     assert_eq!(dist(FitFamily::Gamma3, 1.0, 0.0, 2.0, 2.5).pdf(1.0), 0.0);
     assert_eq!(dist(FitFamily::Lognormal3, 1.0, 0.0, 1.0, 1.0).pdf(1.0), 0.0);
+}
+
+/// Folded normal against SciPy 1.16 `stats.foldnorm` (shape c = μ/σ) and a
+/// bounded scalar maximization of the profile likelihood with
+/// `xatol = 1e-14` (script `folded_reference.py`).
+#[test]
+#[allow(clippy::approx_constant)] // 1.4426 is a data value, not log₂ e.
+fn folded_normal_matches_scipy() {
+    let d = dist(FitFamily::FoldedNormal, 0.0, 1.3, 0.9, 1.0);
+    for (t, cdf, lsf, lpdf) in [
+        (0.05, 0.015626068605096466, -0.01574944253581052, -1.1619675895832613),
+        (0.5, 0.16428126679726202, -0.17946316604465481, -1.0255668415779249),
+        (1.0, 0.36414041839752037, -0.4527775236622116, -0.8295652320349294),
+        (2.0, 0.7815271182486561, -1.5210933831267277, -1.114419420403882),
+        (3.5, 0.9927461806620985, -4.926227143600925, -3.8012191290373507),
+        (6.0, 0.9999999116056836, -16.24145816345209, -14.449380482359398),
+    ] {
+        close(d.cdf(t), cdf, 1e-13);
+        close(d.ln_sf(t), lsf, 1e-13);
+        close(d.ln_pdf(t), lpdf, 1e-13);
+    }
+    for (p, q) in [
+        (1e-6, 3.2015680759160923e-06),
+        (0.00135, 0.004322098854004465),
+        (0.1, 0.313467332505023),
+        (0.5, 1.3042951343214069),
+        (0.9, 2.453474336103453),
+        (0.99865, 3.999979688239555),
+    ] {
+        close(d.quantile(p), q, 1e-12);
+    }
+    // SciPy's far upper quantile is good to about 3e-10; ours puts the
+    // survival function on 1 − p to rounding.
+    let far = d.quantile(1.0 - 1e-9);
+    close(far, 6.698026319411391, 1e-9);
+    close(d.ln_sf(far), (1.0 - (1.0 - 1e-9_f64)).ln(), 1e-13);
+    assert_eq!(d.cdf(-1.0), 0.0);
+    assert_eq!(d.lower_bound(), 0.0);
+
+    let x = [
+        0.005, 0.0552, 0.0584, 0.0664, 0.0799, 0.0964, 0.1506, 0.3762, 0.3902, 0.4639, 0.4837, 0.4874, 0.5024, 0.7045,
+        0.8065, 0.9454, 1.162, 1.222, 1.31, 1.4197, 1.4411, 1.4426, 1.4605, 1.4666, 1.6544, 1.7272, 1.8276, 1.9067,
+        2.0732, 2.0852, 2.1776, 2.1874, 2.1993, 2.2203, 2.3528, 2.4878, 2.5334, 2.6756, 3.1861, 3.401,
+    ];
+    let f = fit_distribution(&x, FitFamily::FoldedNormal).unwrap();
+    close(f.location, 1.212333915460461, 1e-6);
+    close(f.scale, 1.0863332989576946, 1e-6);
+    close(f.log_likelihood, -47.57664048806531, 1e-12);
+    close(f.log_likelihood, direct_ll(&f, &x), 1e-12);
+    // Half-normal data: the maximum sits at μ = 0 or close to it, and the
+    // fit refuses negative values.
+    assert!(fit_distribution(&[-0.1, 0.5, 1.0], FitFamily::FoldedNormal).is_err());
+    assert!(FitFamily::CAPABILITY.iter().all(|f| FitFamily::from_capability_key(f.key()) == Some(*f)));
+    assert_eq!(FitFamily::from_key("folded-normal"), None);
+    assert!(!FitFamily::ALL.contains(&FitFamily::FoldedNormal));
+}
+
+/// The two-parameter exponential's threshold test is exact: p = (1 − x₍₁₎/x̄)^(n−1),
+/// the F(2, 2n − 2) tail of (n − 1)x₍₁₎/(x̄ − x₍₁₎) (Lawless 2003, §3.5).
+#[test]
+fn exponential_threshold_test_is_the_exact_f_test() {
+    let x = [12.1, 15.3, 18.2, 20.5, 22.4, 25.0, 26.6, 29.9, 31.2, 35.7, 38.8, 43.1, 47.5, 55.2, 64.9];
+    let opts =
+        IdentifyOptions { threshold_replicates: 60, gamma_replicates: 200, replicates: 200, ..Default::default() };
+    let fits = identify_distribution(&x, &[FitFamily::Exponential2], &opts).unwrap();
+    let t = fits[0].1.as_ref().unwrap().threshold_test.unwrap();
+    let mean = x.iter().sum::<f64>() / 15.0;
+    let exact = (1.0 - x[0] / mean).powi(14);
+    assert!((t.p_value - exact).abs() < 1e-9 * exact, "{} vs {exact}", t.p_value);
 }

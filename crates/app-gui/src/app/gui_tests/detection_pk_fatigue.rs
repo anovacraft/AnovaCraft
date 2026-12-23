@@ -1,6 +1,6 @@
 //! Censored values in Describe ▸ Distribution…, Describe ▸ Pharmacokinetic
-//! parameters…, Reliability ▸ Fatigue (stress–life) curves…, Multivariate ▸
-//! Principal coordinates…, distances in Multivariate ▸ Clustering… and
+//! parameters…, Reliability ▸ Life data with predictors ▸ Fatigue (stress–life) curves…, Multivariate ▸
+//! Principal coordinates…, distances in Multivariate ▸ Clusters ▸ Clustering… and
 //! Data ▸ Reshape ▸ Distance matrix…: each dialog fills its request, says
 //! what is missing, and the report draws its plots.
 

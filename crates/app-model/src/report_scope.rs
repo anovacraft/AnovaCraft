@@ -70,7 +70,8 @@ pub fn plot_style_key(kind: crate::report::SectionKind, nth: usize) -> String {
 }
 
 impl ReportScope {
-    /// `true` when there is neither a filter nor a switcher.
+    /// `true` when nothing is scoped: no filter, switcher, specification
+    /// limits, pooling, contour setting or plot styles.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.filter.is_empty()
@@ -506,6 +507,40 @@ impl SavedReport {
     pub fn unscoped(&self) -> &Self {
         match self {
             Self::Scoped { report, .. } => report.unscoped(),
+            other => other,
+        }
+    }
+
+    /// The row states the report's plots are drawn with, as on screen:
+    /// `rows` with the rows outside the report's own filter (and, when
+    /// pooled, outside imputation 0) excluded and hidden, or `rows` itself
+    /// when the report has no scope that narrows the rows. Exports and saved
+    /// figures use this, so filtered-out rows are not drawn as data.
+    #[must_use]
+    pub fn plot_rows<'r>(&self, table: &DataTable, rows: &'r RowStateManager) -> std::borrow::Cow<'r, RowStateManager> {
+        match self.scope().and_then(|scope| scope.apply(table, rows)) {
+            Some(scoped) => std::borrow::Cow::Owned(scoped),
+            None => std::borrow::Cow::Borrowed(rows),
+        }
+    }
+
+    /// The Plot settings kept for the plot of `sections[k]` (the report's
+    /// sections as computed), when it keeps any.
+    #[must_use]
+    pub fn saved_plot_style(
+        &self,
+        sections: &[crate::ReportSection],
+        k: usize,
+    ) -> Option<&crate::plot_style::PlotStyle> {
+        let kind = sections.get(k)?.kind;
+        let nth = sections[..k].iter().filter(|s| s.kind == kind).count();
+        self.scope()?.plot_style(&plot_style_key(kind, nth))
+    }
+
+    /// The request without its scope, to change.
+    pub fn unscoped_mut(&mut self) -> &mut Self {
+        match self {
+            Self::Scoped { report, .. } => report.unscoped_mut(),
             other => other,
         }
     }

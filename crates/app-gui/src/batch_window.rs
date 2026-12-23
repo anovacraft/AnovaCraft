@@ -2,6 +2,8 @@
 //! a folder (see `stat_script::batch`) on a background thread, show its
 //! output as it comes, and open what the runs returned as a new table.
 
+#[cfg(target_os = "ios")]
+use crate::ios_shims::rfd;
 #[cfg(target_arch = "wasm32")]
 use crate::web_shims::rfd;
 use std::path::PathBuf;
@@ -45,6 +47,10 @@ pub struct BatchWindow {
     pattern: String,
     output: Vec<String>,
     running: Option<Running>,
+    /// The line naming the matching files, for (folder, pattern), and when
+    /// the folder was read: read again when either changes, and every few
+    /// seconds, rather than every frame.
+    listing: Option<((PathBuf, String), std::time::Instant, String)>,
 }
 
 impl Default for BatchWindow {
@@ -56,9 +62,13 @@ impl Default for BatchWindow {
             pattern: String::new(),
             output: Vec::new(),
             running: None,
+            listing: None,
         }
     }
 }
+
+/// Seconds a folder listing is shown before the folder is read again.
+const LISTING_SECONDS: u64 = 2;
 
 /// The script in the Script window: text, name, folder for relative paths.
 pub type WindowScript = (String, String, Option<PathBuf>);
@@ -69,6 +79,23 @@ impl BatchWindow {
         if self.output.len() > MAX_LINES {
             let extra = self.output.len() - MAX_LINES;
             self.output.drain(..extra);
+        }
+    }
+
+    /// The line naming the files in `folder` that match the pattern.
+    fn listing_text(&self, folder: &std::path::Path) -> String {
+        match batch_files(folder, self.pattern().as_deref()) {
+            Ok(files) if files.is_empty() => "No files in the folder match.".to_owned(),
+            Ok(files) => {
+                let names: Vec<String> = files
+                    .iter()
+                    .take(4)
+                    .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect();
+                let more = if files.len() > 4 { ", …" } else { "" };
+                format!("{} file(s): {}{more}", files.len(), names.join(", "))
+            }
+            Err(e) => e,
         }
     }
 
@@ -177,7 +204,7 @@ impl BatchWindow {
             return result;
         }
         let mut open = true;
-        egui::Window::new("Run script over a folder")
+        crate::dialog_window::DialogWindow::new("Run script over a folder")
             .id(egui::Id::new("batch_window"))
             .open(&mut open)
             .default_size([560.0, 420.0])
@@ -195,7 +222,12 @@ impl BatchWindow {
             egui::Grid::new("batch_inputs").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("Script");
                 ui.vertical(|ui| {
-                    let window_name = format!("The Script window's script ({})", window_script.1);
+                    // Name the Script window's tab only when it has a name of its own.
+                    let window_name = if window_script.1.trim().is_empty() || window_script.1 == "Script" {
+                        "The Script window's script".to_owned()
+                    } else {
+                        format!("The Script window's script ({})", window_script.1)
+                    };
                     ui.radio_value(&mut self.script, ScriptChoice::ScriptWindow, window_name);
                     ui.horizontal(|ui| {
                         let file_label = match &self.script {
@@ -203,9 +235,9 @@ impl BatchWindow {
                             ScriptChoice::ScriptWindow => "A script file".to_owned(),
                         };
                         let is_file = matches!(self.script, ScriptChoice::File(_));
-                        let radio = ui.radio(is_file, file_label).clicked();
+                        let radio = ui.radio(is_file, file_label.clone()).on_hover_text(file_label).clicked();
                         let choose = ui.button("Choose…").clicked();
-                        if radio || choose {
+                        if radio || choose || file_io::answer_waiting("Script to run") {
                             let ext = stat_script::SCRIPT_EXTENSION;
                             if let Some(path) = file_io::pick_open_file("Script to run", "Rhai script", &[ext]) {
                                 self.script = ScriptChoice::File(path);
@@ -218,7 +250,11 @@ impl BatchWindow {
                 ui.horizontal(|ui| {
                     let shown =
                         self.folder.as_ref().map_or_else(|| "None chosen".to_owned(), |f| f.display().to_string());
-                    ui.label(RichText::new(shown).monospace());
+                    ui.add_sized(
+                        [320.0, ui.spacing().interact_size.y],
+                        egui::Label::new(RichText::new(shown.clone()).monospace()).truncate(),
+                    )
+                    .on_hover_text(shown);
                     if ui.button("Choose…").clicked() {
                         if let Some(folder) = rfd::FileDialog::new().set_title("Folder of data files").pick_folder() {
                             self.folder = Some(folder);
@@ -233,19 +269,15 @@ impl BatchWindow {
             });
         });
         if let Some(folder) = &self.folder {
-            let summary = match batch_files(folder, self.pattern().as_deref()) {
-                Ok(files) if files.is_empty() => "No files in the folder match.".to_owned(),
-                Ok(files) => {
-                    let names: Vec<String> = files
-                        .iter()
-                        .take(4)
-                        .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
-                        .collect();
-                    let more = if files.len() > 4 { ", …" } else { "" };
-                    format!("{} file(s): {}{more}", files.len(), names.join(", "))
-                }
-                Err(e) => e,
-            };
+            let key = (folder.clone(), self.pattern.clone());
+            let fresh = self.listing.as_ref().is_some_and(|(k, at, _)| {
+                *k == key && at.elapsed() < std::time::Duration::from_secs(LISTING_SECONDS)
+            });
+            if !fresh {
+                self.listing = Some((key, std::time::Instant::now(), self.listing_text(folder)));
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(LISTING_SECONDS));
+            let summary = self.listing.as_ref().map(|(_, _, s)| s.clone()).unwrap_or_default();
             ui.label(RichText::new(summary).weak());
         }
         ui.label(
@@ -257,23 +289,30 @@ impl BatchWindow {
             .small(),
         );
         ui.horizontal(|ui| {
-            if running {
-                ui.spinner();
-                if ui.button("⏹ Stop").clicked() {
-                    if let Some(r) = &self.running {
-                        r.cancel.store(true, Ordering::Relaxed);
+            if !self.output.is_empty()
+                && ui.button("Copy log").on_hover_text("Copy every line below to the clipboard").clicked()
+            {
+                ui.ctx().copy_text(self.output.join("\n"));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if running {
+                    if ui.button("⏹ Stop").on_hover_text("Stop after the file being run").clicked() {
+                        if let Some(r) = &self.running {
+                            r.cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    ui.spinner();
+                } else {
+                    let ready = self.folder.is_some();
+                    if ui
+                        .add_enabled(ready, crate::theme::primary_button(ui, "▶ Run"))
+                        .on_disabled_hover_text("Choose a folder first")
+                        .clicked()
+                    {
+                        self.start(ui.ctx(), window_script);
                     }
                 }
-            } else {
-                let ready = self.folder.is_some();
-                if ui
-                    .add_enabled(ready, egui::Button::new("▶ Run"))
-                    .on_disabled_hover_text("Choose a folder first")
-                    .clicked()
-                {
-                    self.start(ui.ctx(), window_script);
-                }
-            }
+            });
         });
         ui.separator();
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {

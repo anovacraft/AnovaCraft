@@ -272,6 +272,30 @@ impl Likelihood {
         if self.distribution.has_scale() { theta[theta.len() - 1].exp() } else { 1.0 }
     }
 
+    /// Per parameter: the largest |x| of its column (1 for ln σ), so that a
+    /// change `d` of the parameter moves log time by about `d·size`, and the
+    /// column's standard deviation (its size if constant). Steps and
+    /// tolerances use them, so a covariate in pascals behaves like the same
+    /// covariate in megapascals.
+    fn column_scales(&self) -> (Vec<f64>, Vec<f64>) {
+        let k = self.n_params();
+        let pb = self.rows.first().map_or(1, Vec::len);
+        let mut size = vec![1.0; k];
+        let mut spread = vec![1.0; k];
+        let n = self.rows.len() as f64;
+        for j in 0..pb {
+            let col = || self.rows.iter().map(move |r| r[j]);
+            let big = col().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let mean = col().sum::<f64>() / n;
+            let sd = (col().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+            if big > 0.0 {
+                size[j] = big;
+                spread[j] = if sd > 1e-12 * big { sd } else { big };
+            }
+        }
+        (size, spread)
+    }
+
     fn mu(&self, i: usize, theta: &[f64]) -> f64 {
         self.rows[i].iter().zip(theta).map(|(x, b)| x * b).sum()
     }
@@ -338,8 +362,10 @@ impl Likelihood {
     fn information(&self, theta: &[f64], free: &[usize]) -> Vec<Vec<f64>> {
         let m = free.len();
         let mut h = vec![vec![0.0; m]; m];
+        let (size, _) = self.column_scales();
         for (a, &j) in free.iter().enumerate() {
-            let step = 1e-5 * (1.0 + theta[j].abs());
+            // Moves log time by about 10⁻⁵ of its size whatever the units.
+            let step = 1e-5 * (1.0 / size[j] + theta[j].abs());
             let mut tp = theta.to_vec();
             tp[j] += step;
             let mut tm = theta.to_vec();
@@ -370,18 +396,24 @@ impl Likelihood {
         if free.is_empty() {
             return Ok((theta, ll, 0));
         }
+        let (size, spread) = self.column_scales();
         let mut lambda = 0.0_f64;
+        let mut first_info: Option<Vec<Vec<f64>>> = None;
         for iteration in 1..=MAX_ITERATIONS {
             let g: Vec<f64> = free.iter().map(|&j| grad[j]).collect();
             let info = self.information(&theta, free);
-            let scale = (0..free.len()).map(|a| info[a][a].abs()).fold(0.0_f64, f64::max).max(1e-12);
-            // Levenberg damping until the system is positive definite.
+            let diag: Vec<f64> = (0..free.len()).map(|a| info[a][a].abs()).collect();
+            first_info.get_or_insert_with(|| info.clone());
+            let scale = diag.iter().copied().fold(0.0_f64, f64::max).max(1e-300);
+            // Levenberg–Marquardt damping (on each parameter's own diagonal,
+            // so columns in different units are damped alike) until the
+            // system is positive definite.
             let mut step = None;
             let mut damp = lambda;
             for _ in 0..40 {
                 let mut a = info.clone();
                 for (k, row) in a.iter_mut().enumerate() {
-                    row[k] += damp * scale;
+                    row[k] += damp * diag[k].max(1e-12 * scale);
                 }
                 if let Some(s) = spd_solve(&a, &g) {
                     step = Some(s);
@@ -393,7 +425,7 @@ impl Likelihood {
                 return Err(invalid("the information matrix is singular (collinear covariates?)"));
             };
             // Limit very large steps (in log-time units).
-            let largest = step.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
+            let largest = free.iter().zip(&step).fold(0.0_f64, |m, (&j, s)| m.max((s * size[j]).abs()));
             let cap = if largest > 5.0 { 5.0 / largest } else { 1.0 };
             let mut t = cap;
             let mut accepted = None;
@@ -410,7 +442,7 @@ impl Likelihood {
                 t *= 0.5;
             }
             let Some((cand, lc, gc)) = accepted else {
-                return Ok((theta, ll, iteration));
+                return self.finished(theta, ll, iteration, free, first_info.as_deref());
             };
             lambda = if t >= cap && damp > 0.0 {
                 damp / 10.0
@@ -422,23 +454,66 @@ impl Likelihood {
             if lambda < 1e-12 {
                 lambda = 0.0;
             }
-            let moved = free.iter().enumerate().all(|(k, &j)| (t * step[k]).abs() <= 1e-10 * (1.0 + cand[j].abs()));
+            let moved = free
+                .iter()
+                .enumerate()
+                .all(|(k, &j)| (t * step[k]).abs() * size[j] <= 1e-10 * (1.0 + (cand[j] * size[j]).abs()));
             let gain = lc - ll;
             theta = cand;
             ll = lc;
             grad = gc;
-            if theta.iter().any(|v| !v.is_finite() || v.abs() > 1e4) {
+            // A covariate effect over 10⁴ log-time units per standard
+            // deviation has no finite maximum behind it.
+            let pb = self.rows.first().map_or(1, Vec::len);
+            if theta.iter().any(|v| !v.is_finite())
+                || (1..theta.len()).any(|j| (theta[j] * if j < pb { spread[j] } else { 1.0 }).abs() > 1e4)
+            {
                 return Err(StatError::ConvergenceFailure {
                     routine: "survival regression (estimates diverge: the likelihood has no finite maximum)",
                     iterations: iteration,
                 });
             }
-            let gnorm = free.iter().map(|&j| grad[j].abs()).fold(0.0_f64, f64::max);
+            let gnorm = free.iter().map(|&j| (grad[j] / size[j]).abs()).fold(0.0_f64, f64::max);
             if (moved && gain.abs() <= 1e-10 * (1.0 + ll.abs())) || gnorm < 1e-10 {
-                return Ok((theta, ll, iteration));
+                return self.finished(theta, ll, iteration, free, first_info.as_deref());
             }
         }
         Err(StatError::ConvergenceFailure { routine: "survival regression", iterations: MAX_ITERATIONS })
+    }
+
+    /// The end of [`Self::maximize`]. A score that faded to 0 because the
+    /// information collapsed, in one parameter or in a combination of them
+    /// (one group has no failures), is a likelihood rising towards an
+    /// infinite estimate, not a maximum.
+    fn finished(
+        &self,
+        theta: Vec<f64>,
+        ll: f64,
+        iteration: usize,
+        free: &[usize],
+        first: Option<&[Vec<f64>]>,
+    ) -> Result<(Vec<f64>, f64, usize)> {
+        let end = self.information(&theta, free);
+        let well_posed = |m: &[Vec<f64>]| stat_core::eigen::cholesky_relative(m, 1e-6).is_some();
+        // The covariates themselves are not collinear: X'X over the free
+        // coefficients is well posed.
+        let pb = self.rows.first().map_or(1, Vec::len);
+        let cols: Vec<usize> = free.iter().copied().filter(|&j| j < pb).collect();
+        let xtx: Vec<Vec<f64>> = cols
+            .iter()
+            .map(|&a| cols.iter().map(|&b| self.rows.iter().map(|r| r[a] * r[b]).sum()).collect())
+            .collect();
+        let independent = stat_core::eigen::cholesky_relative(&xtx, 1e-10).is_some();
+        if let Some(start) = first
+            && ((0..free.len()).any(|a| end[a][a].abs() < 1e-8 * start[a][a].abs())
+                || (independent && !well_posed(&end)))
+        {
+            return Err(StatError::ConvergenceFailure {
+                routine: "survival regression (estimates diverge: the likelihood has no finite maximum)",
+                iterations: iteration,
+            });
+        }
+        Ok((theta, ll, iteration))
     }
 
     /// Least-squares start on representative log times.
@@ -840,6 +915,37 @@ mod tests {
             assert_eq!(test.df, 1);
             assert!(test.statistic > 0.0);
         }
+    }
+
+    /// The covariate in units 10⁵ times smaller or larger: the coefficient
+    /// and its standard error scale exactly (fixed steps gave wrong standard
+    /// errors from about 2·10⁴ and a singular information beyond).
+    #[test]
+    fn covariate_units_do_not_matter() {
+        let (o, x) = obs();
+        let base = fit_survival_regression(&o, &x, &SurvivalRegressionOptions::default()).unwrap();
+        for k in [1e5, 1e-5] {
+            let scaled = Matrix::from_columns(&[x.col(0).iter().map(|v| (v + 1.0) * k).collect::<Vec<f64>>()]).unwrap();
+            let f = fit_survival_regression(&o, &scaled, &SurvivalRegressionOptions::default()).unwrap();
+            let (a, b) = (&base.coefficients[1], &f.coefficients[1]);
+            assert!((b.estimate * k / a.estimate - 1.0).abs() < 1e-6, "{k}: {} vs {}", b.estimate * k, a.estimate);
+            assert!((b.std_error * k / a.std_error - 1.0).abs() < 1e-5, "{k}: {} vs {}", b.std_error * k, a.std_error);
+            let (pa, pb) = (a.profile.unwrap(), b.profile.unwrap());
+            assert!((pb.0 * k / pa.0 - 1.0).abs() < 1e-4 && (pb.1 * k / pa.1 - 1.0).abs() < 1e-4, "{k}");
+        }
+    }
+
+    /// No failures in one group: the coefficient has no finite estimate.
+    #[test]
+    fn a_group_without_failures_is_not_a_fit() {
+        let (o, x) = obs();
+        let o: Vec<LifeObservation> = o
+            .iter()
+            .enumerate()
+            .map(|(i, ob)| if i < 6 { LifeObservation::right(1000.0, 1.0) } else { *ob })
+            .collect();
+        let r = fit_survival_regression(&o, &x, &SurvivalRegressionOptions::default());
+        assert!(matches!(r, Err(StatError::ConvergenceFailure { .. })), "{r:?}");
     }
 
     #[test]

@@ -20,14 +20,40 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Before anything is built: the tag must name the version in Cargo.toml,
+  # CHANGELOG.md must have a section for it (the release notes), and the
+  # tests must pass.
+  check:
+    name: Version and tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag matches Cargo.toml and CHANGELOG.md
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$cargo_version" ]; then
+            echo "::error::Tag $TAG does not match Cargo.toml's version $cargo_version (expected v$cargo_version)"
+            exit 1
+          fi
+          if ! grep -Eq "^## ${version//./\\.}( |$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## $version' section for the release notes"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked
+
   macos:
     name: macOS app (universal)
+    needs: check
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
       - run: ./scripts/build-macos-app.sh universal
       - uses: actions/upload-artifact@v4
         with:
@@ -36,12 +62,13 @@ jobs:
 
   windows:
     name: Windows app (x64)
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-gnu,wasm32-unknown-unknown
       - name: MinGW-w64
         run: sudo apt-get update && sudo apt-get install -y mingw-w64 zip
       - run: ./scripts/build-windows-exe.sh
@@ -69,5 +96,6 @@ jobs:
           version="${tag#v}"
           # Notes: this version's section of CHANGELOG.md.
           awk -v v="$version" '$0 ~ "^## "v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::The CHANGELOG.md section for $version is empty"; exit 1; }
           gh release create "$tag" dist/*.zip --draft --target "$GITHUB_SHA" \
             --title "AnovaCraft $version" --notes-file notes.md

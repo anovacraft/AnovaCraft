@@ -47,12 +47,14 @@ fn close_all(got: &[f64], want: &[f64], tol: f64, what: &str) {
         if w.is_nan() {
             assert!(g.is_nan(), "{what}[{i}]: got {g}, reference NA");
         } else {
+            stat_core::accuracy::record_value(file!(), &format!("{what}[{i}]"), *g, *w, tol * scale);
             assert!((g - w).abs() <= tol * scale, "{what}[{i}]: got {g}, reference {w} (scale {scale})");
         }
     }
 }
 
 fn close(got: f64, want: f64, tol: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, got, want, tol * want.abs().max(1e-12));
     assert!((got - want).abs() <= tol * want.abs().max(1e-12), "{what}: got {got}, reference {want}");
 }
 

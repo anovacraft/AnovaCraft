@@ -291,7 +291,7 @@ pub(super) fn run(
                 SectionKind::ImageSpectrumMagnitude,
                 &format!("Log-Magnitude Spectrum{suffix}"),
                 &db,
-                &unit,
+                &images.frequency_units(),
                 "Magnitude (dB)",
                 peak_marks(&peaks),
             ));
@@ -300,7 +300,7 @@ pub(super) fn run(
                     SectionKind::ImageSpectrumPhase,
                     &format!("Phase Spectrum{suffix}"),
                     &spec.phase,
-                    &unit,
+                    &images.frequency_units(),
                     "Phase (radians)",
                     Vec::new(),
                 ));

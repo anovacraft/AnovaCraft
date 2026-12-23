@@ -291,7 +291,6 @@ pub struct ControlChartAnalysis {
     leftover: usize,
     /// Subgroups left out for having too few values.
     n_short: usize,
-    exclusion_revision: u64,
 }
 
 /// Rows of one phase, before subgrouping.
@@ -351,17 +350,14 @@ impl ControlChartAnalysis {
             let rows_of_phase: Vec<Vec<usize>> = if individuals {
                 phase.rows.iter().map(|&r| vec![r]).collect()
             } else if let Some(c) = subgroup_col {
-                let mut ids: Vec<String> = Vec::new();
+                let mut index = crate::level_index::LevelIndex::default();
                 let mut members: Vec<Vec<usize>> = Vec::new();
                 for &r in &phase.rows {
-                    let id = c.level_text(r);
-                    match ids.iter().position(|x| *x == id) {
-                        Some(k) => members[k].push(r),
-                        None => {
-                            ids.push(id);
-                            members.push(vec![r]);
-                        }
+                    let (k, new) = index.numbered(&c.level_text(r));
+                    if new {
+                        members.push(Vec::new());
                     }
+                    members[k].push(r);
                 }
                 members
             } else {
@@ -405,19 +401,10 @@ impl ControlChartAnalysis {
             phase_of.drain(..cut);
         }
         // Part numbers, indexed in order of first appearance.
-        let mut part_names: Vec<String> = Vec::new();
-        let parts = part_col.map(|c| {
-            point_rows
-                .iter()
-                .map(|rows| {
-                    let name = c.level_text(rows[0]);
-                    part_names.iter().position(|n| *n == name).unwrap_or_else(|| {
-                        part_names.push(name);
-                        part_names.len() - 1
-                    })
-                })
-                .collect::<Vec<usize>>()
-        });
+        let mut part_index = crate::level_index::LevelIndex::default();
+        let parts = part_col
+            .map(|c| point_rows.iter().map(|rows| part_index.numbered(&c.level_text(rows[0])).0).collect::<Vec<usize>>());
+        let part_names = part_index.into_names();
         let settings = ChartSettings {
             span: request.span,
             parts,
@@ -477,7 +464,6 @@ impl ControlChartAnalysis {
             n_missing,
             leftover,
             n_short,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -497,12 +483,6 @@ impl ControlChartAnalysis {
     #[must_use]
     pub fn phase_names(&self) -> &[String] {
         &self.phase_names
-    }
-
-    /// `true` if row exclusion changed since the chart was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Part numbers of a short-run chart, in order of first appearance.
@@ -838,14 +818,14 @@ impl ControlChartAnalysis {
 
     fn chart_spec(&self, chart: &VaryingChart, violations: &[RuleViolation], role: Role) -> ControlChartSpec {
         let zones = role == Role::Location && !self.chart.zones.is_empty();
+        let at = violations_by_point(violations, chart.values.len());
         let points = chart
             .values
             .iter()
             .enumerate()
             .filter_map(|(i, v)| {
                 v.map(|value| {
-                    let mut rules: Vec<u8> =
-                        violations.iter().filter(|x| x.index == i).map(|x| x.rule.number()).collect();
+                    let mut rules: Vec<u8> = at[i].iter().map(|x| x.rule.number()).collect();
                     rules.dedup();
                     let zone = zones.then(|| self.chart.zones[i]);
                     ChartPoint {
@@ -930,8 +910,9 @@ impl ControlChartAnalysis {
             }
             indices.sort_unstable();
             indices.dedup();
+            let at = violations_by_point(list, chart.values.len());
             for index in indices {
-                let same: Vec<&RuleViolation> = list.iter().filter(|v| v.index == index).collect();
+                let same: &[&RuleViolation] = at.get(index).map_or(&[], Vec::as_slice);
                 let value = chart.values[index].unwrap_or(f64::NAN);
                 let mut row = vec![(index + 1).to_string()];
                 if has_labels {
@@ -1062,6 +1043,18 @@ fn invalid(message: impl Into<String>) -> StatError {
     StatError::InvalidArgument { message: message.into() }
 }
 
+/// The rule violations at each of `n` points (in list order), gathered in
+/// one pass rather than by searching the list for every point.
+pub(crate) fn violations_by_point(violations: &[RuleViolation], n: usize) -> Vec<Vec<&RuleViolation>> {
+    let mut at: Vec<Vec<&RuleViolation>> = vec![Vec::new(); n];
+    for v in violations {
+        if let Some(slot) = at.get_mut(v.index) {
+            slot.push(v);
+        }
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,7 +1130,6 @@ mod tests {
         // Excluding the outlier makes the analysis stale; the recomputed chart has
         // 19 points and tighter limits.
         states.set_excluded([12], true);
-        assert!(a.is_stale(&states));
         let b = ControlChartAnalysis::run(&t, &states, &imr()).unwrap();
         assert_eq!(b.charts().location.values.len(), 19);
         assert!(b.charts().location.limits[0].upper < a.charts().location.limits[0].upper);

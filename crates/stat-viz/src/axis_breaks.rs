@@ -205,14 +205,25 @@ impl AxisBreaks {
         order.sort_by(|&a, &b| lo(self.breaks[a]).total_cmp(&lo(self.breaks[b])));
         let mut breaks: Vec<AxisBreak> = Vec::new();
         let mut segments = vec![self.segment(0)];
-        for i in order {
+        for (rank, i) in order.into_iter().enumerate() {
             let (a, b) = (lo(self.breaks[i]), hi(self.breaks[i]));
             match breaks.last_mut() {
-                Some(last) if a <= last.to => last.to = last.to.max(b),
+                Some(last) if a <= last.to => {
+                    // Merged: the piece between the two breaks goes, and
+                    // the piece above the later one is the one kept above.
+                    if b > last.to {
+                        last.to = b;
+                        if let Some(s) = segments.last_mut() {
+                            *s = self.segment(rank + 1);
+                        }
+                    }
+                }
                 _ => {
                     breaks.push(AxisBreak { from: a, to: b });
-                    // The piece above break i is segment i + 1 of the original order.
-                    segments.push(self.segment(i + 1));
+                    // Segments are listed lowest piece first: the piece
+                    // above the `rank`-th lowest break is segment rank + 1,
+                    // whatever order the breaks were typed in.
+                    segments.push(self.segment(rank + 1));
                 }
             }
         }
@@ -588,6 +599,14 @@ mod tests {
             ..AxisBreaks::default()
         };
         assert_eq!(merged.tidied().breaks, vec![AxisBreak { from: 10.0, to: 90.0 }]);
+        // Piece settings are listed lowest piece first, so they stay with
+        // their pieces when the breaks were typed out of order.
+        let share = |s: f64| AxisSegment { scale: None, share: Some(s) };
+        let shuffled = AxisBreaks { segments: vec![share(10.0), share(20.0), share(70.0)], ..b.clone() };
+        assert_eq!(shuffled.tidied().segments, vec![share(10.0), share(20.0), share(70.0)]);
+        // Merged breaks keep the piece above the later one.
+        let joined = AxisBreaks { segments: vec![share(10.0), share(20.0), share(70.0)], ..merged };
+        assert_eq!(joined.tidied().segments, vec![share(10.0), share(70.0)]);
         for w in [-3.0, 0.0, 9.0, 100.0, 150.0, 950.0, 4000.0] {
             assert!((m.unmap(m.map(w)) - w).abs() < 1e-9, "{w}");
         }

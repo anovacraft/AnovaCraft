@@ -235,11 +235,10 @@ impl SvmAnalysis {
         if !(request.epsilon >= 0.0 && request.epsilon.is_finite()) {
             return Err(invalid("ε must not be negative"));
         }
-        if let SvmKernel::Polynomial { degree } = request.kernel {
-            if !(1..=10).contains(&degree) {
+        if let SvmKernel::Polynomial { degree } = request.kernel
+            && !(1..=10).contains(&degree) {
                 return Err(invalid("the polynomial degree must be between 1 and 10"));
             }
-        }
         let included: Vec<usize> = (0..table.n_rows()).filter(|&r| !states.is_excluded(r)).collect();
         let response = Response::read(table, request.response, &included)?;
         let response_name = table.column(request.response).map_or(String::new(), |c| c.name.clone());
@@ -624,11 +623,10 @@ impl SvmAnalysis {
             .enumerate()
             .filter_map(|(k, l)| l.last().map(|&[x, y]| (x, y, labels[k].clone(), k)))
             .collect();
-        if let Some(k) = gammas.iter().position(|g| *g == self.gamma) {
-            if let Some(&(c, _, e)) = self.grid.iter().find(|p| p.0 == self.cost && p.1 == self.gamma) {
+        if let Some(k) = gammas.iter().position(|g| *g == self.gamma)
+            && let Some(&(c, _, e)) = self.grid.iter().find(|p| p.0 == self.cost && p.1 == self.gamma) {
                 items.push((c.log2(), e, "used".to_owned(), k));
             }
-        }
         let spec = PlotSpec {
             x_label: "log₂ C".to_owned(),
             y_label: self.error_name().to_owned(),

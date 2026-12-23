@@ -20,6 +20,7 @@
 //! The model logic (predictions, intervals, ranges) is
 //! [`app_model::surface_profiler::profile`]; this module only draws it.
 
+use crate::menus::ContextMenuExt as _;
 use crate::dialog_kit::ComboExt as _;
 use std::sync::Arc;
 
@@ -54,22 +55,33 @@ fn room(ui: &egui::Ui) -> f32 {
     ui.available_width().min(visible_plot_width(ui))
 }
 
-/// Lay out panels side by side within [`room`], wrapping onto more rows.
-fn panel_rows(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+/// Lay out `count` panels side by side within [`room`], `columns` to a row
+/// and onto more rows below, calling `add` for each panel by its index.
+/// (egui's wrapping rows wrap single widgets but not a panel, which is a
+/// column of widgets, so each row is laid out on its own.)
+fn panel_rows(ui: &mut egui::Ui, columns: usize, count: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
     let room = room(ui);
     ui.scope(|ui| {
         ui.set_max_width(room);
-        ui.horizontal_wrapped(add);
+        for start in (0..count).step_by(columns.max(1)) {
+            ui.horizontal(|ui| {
+                for j in start..(start + columns.max(1)).min(count) {
+                    add(ui, j);
+                }
+            });
+        }
     });
 }
 
 /// Width and height of each panel: the size chosen with the shared grip,
-/// otherwise `count` panels filling the [`room`] at `default_height`. Never
+/// otherwise as many of the `count` panels as fit across the [`room`] at
+/// [`MIN_PANEL_WIDTH`] or more, filling it, at `default_height`. Never
 /// wider than the room.
 fn panel_size(ui: &egui::Ui, size: &PlotSize, count: usize, default_height: f32) -> (f32, f32) {
-    let n = count.max(1) as f32;
     let gap = ui.spacing().item_spacing.x;
     let available = room(ui);
+    let across = (((available + gap) / (MIN_PANEL_WIDTH + gap)).floor() as usize).clamp(1, count.max(1));
+    let n = across as f32;
     let fill = ((available - gap * (n - 1.0)) / n).floor();
     let width = size.width.map_or(fill, |w| w.min(available)).max(MIN_PANEL_WIDTH);
     (width, size.height.unwrap_or(default_height))
@@ -108,10 +120,27 @@ pub fn show(ui: &mut egui::Ui, analysis: &dyn SurfaceModel, settings: &mut Vec<T
     if !settings_fit(analysis, settings) {
         *settings = analysis.default_profile_settings();
     }
-    let profile = match profile(analysis, settings) {
+    // The curves are worked out again only when the settings or the model
+    // change (a re-run of any report, or a prediction at the current
+    // settings that moved): a forest or Gaussian process takes hundreds of
+    // predictions.
+    let probe = analysis.predict_with_limits(std::slice::from_ref(settings)).map(|v| format!("{v:?}")).ok();
+    let key = (
+        settings.clone(),
+        probe,
+        format!("{:?}", analysis.profile_factors()),
+        crate::report_view::results_installed(),
+    );
+    let made = crate::dialog_kit::cached(
+        ui.ctx(),
+        egui::Id::new(("explorer_profile", id, analysis.response_name())),
+        key,
+        || profile(analysis, settings).map_err(|e| e.to_string()),
+    );
+    let profile = match &*made {
         Ok(p) => p,
         Err(e) => {
-            ui.colored_label(theme::ERROR, e.to_string());
+            ui.colored_label(theme::ERROR, e);
             return;
         }
     };
@@ -174,52 +203,51 @@ pub fn show(ui: &mut egui::Ui, analysis: &dyn SurfaceModel, settings: &mut Vec<T
             id,
             "Response Explorer",
             "Every panel at its current settings, laid out as on screen.",
-            &|format| Some(profile_figure(&profile, "Response Explorer", columns, format, layout.clone())),
+            &|format| Some(profile_figure(profile, "Response Explorer", columns, format, layout.clone())),
             Some(&maker),
         );
     };
     let mut area = egui::Rect::NOTHING;
-    panel_rows(ui, |ui| {
-        for (j, panel) in profile.panels.iter().enumerate() {
-            let cell = ui.vertical(|ui| {
-                ui.set_width(width);
-                let new_value = match panel {
-                    ProfilePanel::Continuous { name, curve, band, range, value } => continuous_panel(
-                        ui,
-                        (id, j),
-                        name,
-                        &profile.response,
-                        curve,
-                        band,
-                        *range,
-                        *value,
-                        profile.predicted,
-                        (y0, y1),
-                        (width, height),
-                        true,
-                        &menu,
-                    ),
-                    ProfilePanel::Categorical { name, levels, predictions, selected } => categorical_panel(
-                        ui,
-                        (id, j),
-                        name,
-                        &profile.response,
-                        levels,
-                        predictions,
-                        *selected,
-                        profile.predicted,
-                        (y0, y1),
-                        (width, height),
-                        true,
-                        &menu,
-                    ),
-                };
-                if let Some(v) = new_value {
-                    *settings = analysis.with_setting(settings, j, v);
-                }
-            });
-            area = area.union(cell.response.rect);
-        }
+    panel_rows(ui, columns, profile.panels.len(), |ui, j| {
+        let panel = &profile.panels[j];
+        let cell = ui.vertical(|ui| {
+            ui.set_width(width);
+            let new_value = match panel {
+                ProfilePanel::Continuous { name, curve, band, range, value } => continuous_panel(
+                    ui,
+                    (id, j),
+                    name,
+                    &profile.response,
+                    curve,
+                    band,
+                    *range,
+                    *value,
+                    profile.predicted,
+                    (y0, y1),
+                    (width, height),
+                    true,
+                    &menu,
+                ),
+                ProfilePanel::Categorical { name, levels, predictions, selected } => categorical_panel(
+                    ui,
+                    (id, j),
+                    name,
+                    &profile.response,
+                    levels,
+                    predictions,
+                    *selected,
+                    profile.predicted,
+                    (y0, y1),
+                    (width, height),
+                    true,
+                    &menu,
+                ),
+            };
+            if let Some(v) = new_value {
+                *settings = analysis.with_setting(settings, j, v);
+            }
+        });
+        area = area.union(cell.response.rect);
     });
     panels_grip(ui, &mut size, key, (width, height), area, [columns, rows_of_panels]);
 }
@@ -290,49 +318,48 @@ pub fn linked(ui: &mut egui::Ui, profiles: &[Profile], id: u64) -> Option<(usize
         let (y0, y1) = profile.y_range;
         // Typed inputs under the last row only (under every row if the row wraps).
         let inputs = row == last || wraps;
-        panel_rows(ui, |ui| {
-            for (j, panel) in profile.panels.iter().enumerate() {
-                let key = (id, row * 1000 + j);
-                let cell = ui.vertical(|ui| {
-                    ui.set_width(width);
-                    let size = (width, height);
-                    let new_value = match panel {
-                        ProfilePanel::Continuous { name, curve, band, range, value } => continuous_panel(
-                            ui,
-                            key,
-                            name,
-                            &profile.response,
-                            curve,
-                            band,
-                            *range,
-                            *value,
-                            profile.predicted,
-                            (y0, y1),
-                            size,
-                            inputs,
-                            &menu,
-                        ),
-                        ProfilePanel::Categorical { name, levels, predictions, selected } => categorical_panel(
-                            ui,
-                            key,
-                            name,
-                            &profile.response,
-                            levels,
-                            predictions,
-                            *selected,
-                            profile.predicted,
-                            (y0, y1),
-                            size,
-                            inputs,
-                            &menu,
-                        ),
-                    };
-                    if let Some(v) = new_value {
-                        change = Some((j, v));
-                    }
-                });
-                area = area.union(cell.response.rect);
-            }
+        panel_rows(ui, columns, profile.panels.len(), |ui, j| {
+            let panel = &profile.panels[j];
+            let key = (id, row * 1000 + j);
+            let cell = ui.vertical(|ui| {
+                ui.set_width(width);
+                let size = (width, height);
+                let new_value = match panel {
+                    ProfilePanel::Continuous { name, curve, band, range, value } => continuous_panel(
+                        ui,
+                        key,
+                        name,
+                        &profile.response,
+                        curve,
+                        band,
+                        *range,
+                        *value,
+                        profile.predicted,
+                        (y0, y1),
+                        size,
+                        inputs,
+                        &menu,
+                    ),
+                    ProfilePanel::Categorical { name, levels, predictions, selected } => categorical_panel(
+                        ui,
+                        key,
+                        name,
+                        &profile.response,
+                        levels,
+                        predictions,
+                        *selected,
+                        profile.predicted,
+                        (y0, y1),
+                        size,
+                        inputs,
+                        &menu,
+                    ),
+                };
+                if let Some(v) = new_value {
+                    change = Some((j, v));
+                }
+            });
+            area = area.union(cell.response.rect);
         });
     }
     let down = profiles.len() * n.div_ceil(columns);
@@ -415,6 +442,13 @@ fn fitted_marks(input: egui_plot::GridInput, room: impl Fn(&str) -> f64) -> Vec<
     marks(step).into_iter().map(|value| GridMark { value, step_size: step }).collect()
 }
 
+/// `c` (premultiplied) as it shows over `background`, made opaque.
+pub(crate) fn opaque_over(c: egui::Color32, background: egui::Color32) -> egui::Color32 {
+    let rest = 1.0 - f32::from(c.a()) / 255.0;
+    let mix = |a: u8, b: u8| (f32::from(a) + f32::from(b) * rest).round().min(255.0) as u8;
+    egui::Color32::from_rgb(mix(c.r(), background.r()), mix(c.g(), background.g()), mix(c.b(), background.b()))
+}
+
 /// Name a panel for screen readers (and tests): "Profile of <response> by
 /// <factor>".
 fn panel_name(panel: &egui::Response, response: &str, factor: &str) {
@@ -446,6 +480,8 @@ fn continuous_panel(
         ui,
         |plot| {
             plot.set_plot_bounds(PlotBounds::from_min_max([lo - pad, y0], [hi + pad, y1]));
+            // The setting's line, in its own ink, behind the band and curve.
+            plot.vline(VLine::new(value).color(pal.setting).width(1.5_f32).name("Setting"));
             for edge in band.iter().flat_map(|(lower, upper)| [lower, upper]) {
                 plot.line(
                     Line::new(PlotPoints::from(edge.clone()))
@@ -460,12 +496,11 @@ fn continuous_panel(
             plot.hline(
                 HLine::new(predicted).color(pal.divider).style(LineStyle::dashed_dense()).name("Current prediction"),
             );
-            plot.vline(VLine::new(value).color(pal.selected).width(2.0_f32).name("Setting"));
         },
     );
     chrome.finish(ui, &plot.transform, &PlotAxes::default(), false, Some(&(Box::new(nice_marks) as Spacer)));
     panel_name(&plot.response, response, name);
-    plot.response.context_menu(|ui| menu(ui));
+    plot.response.styled_context_menu(|ui| menu(ui));
     let mut out = None;
     let r = &plot.response;
     if r.hovered() {
@@ -480,7 +515,8 @@ fn continuous_panel(
     if !inputs {
         return out;
     }
-    ui.horizontal(|ui| {
+    // Wrapped, so a long factor name stays within the panel's width.
+    ui.horizontal_wrapped(|ui| {
         ui.label(format!("{name}:"));
         let mut v = value;
         let speed = ((hi - lo) / 200.0).max(f64::EPSILON);
@@ -527,13 +563,17 @@ fn categorical_panel(
             plot.hline(
                 HLine::new(predicted).color(pal.divider).style(LineStyle::dashed_dense()).name("Current prediction"),
             );
-            plot.vline(VLine::new((selected + 1) as f64).color(pal.selected).width(1.0_f32).name("Setting"));
+            // The setting's line, in its own ink, behind the chosen level's
+            // interval, which stays in view on it.
+            plot.vline(VLine::new((selected + 1) as f64).color(pal.setting).width(1.5_f32).name("Setting"));
+            // Opaque, so the chosen level's bar looks the same over the line.
+            let bar = opaque_over(pal.band, pal.plot_bg);
             for (i, &(_, limits)) in predictions.iter().enumerate() {
                 let Some((lo, hi)) = limits else { continue };
                 let x = (i + 1) as f64;
                 plot.line(
                     Line::new(PlotPoints::from(vec![[x, lo], [x, hi]]))
-                        .color(pal.band)
+                        .color(bar)
                         .width(2.0_f32)
                         .name("Confidence interval"),
                 );
@@ -550,14 +590,14 @@ fn categorical_panel(
                     Points::new(PlotPoints::from(vec![[(selected + 1) as f64, p.0]]))
                         .shape(MarkerShape::Diamond)
                         .radius(6.0_f32)
-                        .color(pal.selected)
-                        .name("Setting"),
+                        .color(pal.fit_line)
+                        .name("Prediction at the setting"),
                 );
             }
         });
     chrome.finish(ui, &plot.transform, &PlotAxes::default(), true, Some(&(Box::new(nice_marks) as Spacer)));
     panel_name(&plot.response, response, name);
-    plot.response.context_menu(|ui| menu(ui));
+    plot.response.styled_context_menu(|ui| menu(ui));
     let mut out = None;
     let r = &plot.response;
     if r.hovered() {
@@ -575,16 +615,18 @@ fn categorical_panel(
     if !inputs {
         return out;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(format!("{name}:"));
         let mut choice = selected;
-        egui::ComboBox::from_id_salt(("profile_level", id.0, id.1))
-            .selected_text(levels.get(selected).map_or("", String::as_str))
-            .show_list(ui, |ui| {
-                for (i, l) in levels.iter().enumerate() {
-                    ui.selectable_value(&mut choice, i, l);
-                }
-            });
+        crate::dialog_kit::unbroken(ui, ("profile_level", name), |ui| {
+            egui::ComboBox::from_id_salt(("profile_level", id.0, id.1))
+                .selected_text(levels.get(selected).map_or("", String::as_str))
+                .show_list(ui, |ui| {
+                    for (i, l) in levels.iter().enumerate() {
+                        ui.selectable_value(&mut choice, i, l);
+                    }
+                })
+        });
         if choice != selected {
             out = Some(TermValue::Level(choice));
         }

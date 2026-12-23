@@ -5,7 +5,7 @@ use super::*;
 /// Plant growth with a single distribution report of Height.
 fn plant_distribution() -> (Gui, usize) {
     let mut gui = Gui::with_sample("Plant growth");
-    gui.harness.set_size(egui::vec2(1400.0, 1600.0));
+    gui.harness.set_size(egui::vec2(1400.0, 2000.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     let height = gui.app().documents[active].table.find("Height").unwrap();

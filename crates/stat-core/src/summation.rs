@@ -66,6 +66,39 @@ pub fn sum_iter<I: IntoIterator<Item = f64>>(values: I) -> f64 {
 #[must_use]
 pub fn dot(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len(), "dot product of slices with different lengths");
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: `dot_with_fma` only requires the FMA instruction set, and
+        // the line above has just confirmed at run time that this processor
+        // has it. The function touches no memory beyond the two slices it
+        // borrows (indexing is bounds-checked as usual).
+        #[allow(unsafe_code)]
+        return unsafe { dot_with_fma(a, b) };
+    }
+    dot_compensated(a, b)
+}
+
+/// [`dot_compensated`] compiled with the FMA instruction set enabled.
+///
+/// Without a `target-cpu` setting, x86-64 builds assume no FMA, so every
+/// `mul_add` in [`two_prod`] becomes a call into the maths library (about
+/// twice the time of the whole dot product on a 10⁷-element pair). The
+/// result is bit-for-bit the same: `mul_add` is a correctly rounded fused
+/// multiply-add either way.
+///
+/// # Safety
+/// The caller must have checked that the processor supports FMA
+/// (`is_x86_feature_detected!("fma")`); executing it elsewhere is undefined.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "fma")]
+unsafe fn dot_with_fma(a: &[f64], b: &[f64]) -> f64 {
+    dot_compensated(a, b)
+}
+
+/// The compensated dot product (Ogita, Rump & Oishi 2005, Dot2).
+#[inline(always)]
+fn dot_compensated(a: &[f64], b: &[f64]) -> f64 {
     let mut s = 0.0;
     let mut c = 0.0;
     for (&x, &y) in a.iter().zip(b) {
@@ -100,6 +133,14 @@ mod tests {
         let v = [1.0, 1e100, 1.0, -1e100];
         assert_eq!(sum(&v), 2.0);
         assert_eq!(sum_iter(v.iter().copied()), 2.0);
+    }
+
+    #[test]
+    fn fma_path_gives_the_same_bits() {
+        let mut rng = crate::rng::Rng::new(9);
+        let x: Vec<f64> = (0..5000).map(|_| rng.normal() * 1e3).collect();
+        let y: Vec<f64> = (0..5000).map(|_| rng.normal()).collect();
+        assert_eq!(dot(&x, &y).to_bits(), dot_compensated(&x, &y).to_bits());
     }
 
     #[test]

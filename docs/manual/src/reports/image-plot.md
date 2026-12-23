@@ -14,7 +14,15 @@ Cells are drawn as they are, with no smoothing between them, so the picture
 shows every pixel exactly. The x and y columns must place the rows on one
 grid: the spacing on each axis is the smallest gap between distinct values,
 and every value must fall on it. Two rows in the same cell stop the plot with
-a message naming them; cells no row fills are left blank.
+a message naming them; cells no row fills are left blank. Excluded rows
+keep their cells (blank), unless one lies off the grid or far outside it:
+the grid then comes from the rows drawn, so excluding a stray row removes
+it.
+
+A grid with more cells across or down than the graphics card can hold in
+one picture (between 2,048 and 16,384, depending on the card) is drawn with
+neighbouring cells averaged together to fit. The data, selection and saved
+figures are not affected.
 
 ## Settings
 
@@ -31,7 +39,8 @@ The dialog and the report's **Plot settings** hold the same choices:
 - **Vertical axis**: **downwards** (as image files store their rows, the
   first row at the top; the default) or **upwards**.
 - **Equal scale**: one unit is the same length on both axes, so cells are
-  square (on by default).
+  square (on by default). The plot then opens on a canvas of the picture's
+  own shape, tall for a tall picture, with no blank strips beside it.
 
 ## Reading and selecting
 

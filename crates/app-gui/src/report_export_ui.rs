@@ -124,7 +124,8 @@ impl ExportDialog {
             if let Some(title) = report_title {
                 ui.radio_value(&mut self.all, false, format!("Only this report: {title}"));
             }
-            ui.checkbox(&mut self.skip_collapsed, "Leave out collapsed sections and reports").on_hover_text(
+            ui.add_space(4.0);
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.skip_collapsed, "Leave out collapsed sections and reports")).on_hover_text(
                 "Export only what is open on screen. Otherwise every section is exported, collapsed or not.",
             );
             ui.add_space(6.0);
@@ -137,7 +138,8 @@ impl ExportDialog {
                 });
             }
             if self.format.is_paged() {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Paper size").strong());
                     for p in PaperSize::ALL {

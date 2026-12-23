@@ -340,7 +340,13 @@ pub fn linear_grid(from: f64, to: f64, n: usize) -> Vec<f64> {
     match n {
         0 => Vec::new(),
         1 => vec![from],
-        _ => (0..n).map(|i| from + (to - from) * i as f64 / (n - 1) as f64).collect(),
+        _ => {
+            let mut grid: Vec<f64> = (0..n).map(|i| from + (to - from) * i as f64 / (n - 1) as f64).collect();
+            // from + (to − from) can round past `to` (5.1 to 26.8), where an
+            // interpolant has no value.
+            grid[n - 1] = to;
+            grid
+        }
     }
 }
 
@@ -356,6 +362,14 @@ pub fn resample(x: &[f64], y: &[f64], grid: &[f64], method: Interpolation) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last grid point is exactly `to` (5.1 + 21.7 rounds above 26.8).
+    #[test]
+    fn grid_ends_exactly_at_its_end() {
+        let g = linear_grid(5.1, 26.8, 11);
+        assert_eq!(g[10], 26.8);
+        assert_eq!(g[0], 5.1);
+    }
 
     #[test]
     fn gradient_is_exact_for_quadratics() {

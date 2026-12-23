@@ -67,6 +67,9 @@ def ekf_press(xr, standardize, folds, max_a):
 def jm_limit(res, alpha):
     t1, t2, t3 = (np.sum(res ** k) for k in (1, 2, 3))
     h0 = 1 - 2 * t1 * t3 / (3 * t2 ** 2)
+    if h0 <= 0:
+        # The normal approximation needs h0 > 0; otherwise the scaled chi-square.
+        return box_limit(res, alpha)
     c = stats.norm.ppf(1 - alpha)
     return t1 * (c * np.sqrt(2 * t2 * h0 ** 2) / t1 + 1 + t2 * h0 * (h0 - 1) / t1 ** 2) ** (1 / h0)
 

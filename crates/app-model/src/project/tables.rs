@@ -13,7 +13,7 @@
 //! operation on the current sources through [`TableOperation::run`].
 //!
 //! [`save_project_file`] writes a project with exactly one table, an empty
-//! layout and no dashboards in the single-table form of [`save_project`] (byte for byte), so
+//! layout and no dashboards in the single-table form of [`save_project`](super::save_project) (byte for byte), so
 //! builds that predate version 3 still open it; anything else is written in
 //! the version-3 form. [`load_project_file`] reads both.
 
@@ -24,7 +24,7 @@ use stat_data::{DataTable, JsonValue, RowStateManager, parse_json};
 
 use super::{
     LoadedTable, PROJECT_FORMAT, PROJECT_VERSION, Project, ProjectScript, SavedReport, array, invalid, member, obj,
-    read_scripts, read_table_members, s, save_project, scripts_json, table_members,
+    read_scripts, read_table_members, s, scripts_json, table_members,
 };
 use crate::dashboard::{Dashboard, DashboardId};
 use crate::external::ExternalSource;
@@ -640,7 +640,9 @@ fn read_id(v: &JsonValue, key: &str, context: &str) -> Result<TableId> {
 }
 
 impl ProjectLayout {
-    fn to_json(&self) -> JsonValue {
+    /// The layout as the `layout` member of a project file.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
         let mut members = Vec::new();
         if let Some(active) = &self.active_table {
             members.push(("active_table".to_owned(), s(active.as_str())));
@@ -695,6 +697,17 @@ impl ProjectLayout {
         JsonValue::Object(members)
     }
 
+    /// Read a layout written by [`to_json`](Self::to_json) for project
+    /// `file`, dropping entries that name a table, report or dashboard it
+    /// does not have (used for recovery copies, which keep the layout
+    /// beside the project).
+    ///
+    /// # Errors
+    /// `v` is not a layout.
+    pub fn read_for(v: &JsonValue, file: &ProjectFile) -> Result<Self> {
+        Self::from_json(v, file, &HashMap::new())
+    }
+
     /// Read a layout, dropping entries that name a table not in `file`, a
     /// report it does not have, or a dashboard it does not have. `skipped`
     /// lists, per table, the file positions of reports left out on reading
@@ -737,10 +750,8 @@ impl ProjectLayout {
                         .and_then(JsonValue::as_usize)
                         .ok_or_else(|| invalid("layout.windows: \"report\" must be a report index"))?;
                     let left_out = skipped.get(&table).map_or(&[][..], Vec::as_slice);
-                    if left_out.binary_search(&i).is_ok() {
-                        continue;
-                    }
-                    WindowContent::Report(i - left_out.iter().filter(|&&k| k < i).count())
+                    let Some(i) = moved_report(i, left_out) else { continue };
+                    WindowContent::Report(i)
                 }
                 _ => {
                     return Err(invalid(
@@ -788,16 +799,81 @@ impl ProjectLayout {
     }
 }
 
+/// Where report `index` of a table moves when the reports at positions
+/// `left_out` (ascending) are taken out: `None` for one of those.
+pub(super) fn moved_report(index: usize, left_out: &[usize]) -> Option<usize> {
+    if left_out.binary_search(&index).is_ok() {
+        return None;
+    }
+    Some(index - left_out.partition_point(|&k| k < index))
+}
+
+impl ProjectLayout {
+    /// This layout once the reports listed in `left_out` (per table, by
+    /// position, ascending) are taken out: windows of those reports are
+    /// dropped and windows of later reports follow them to their new
+    /// positions.
+    #[must_use]
+    pub fn without_reports(&self, left_out: &HashMap<TableId, Vec<usize>>) -> Self {
+        let mut layout = self.clone();
+        layout.windows.retain_mut(|w| match w.content {
+            WindowContent::Report(i) => {
+                let gone = left_out.get(&w.table).map_or(&[][..], Vec::as_slice);
+                moved_report(i, gone).map(|i| w.content = WindowContent::Report(i)).is_some()
+            }
+            _ => true,
+        });
+        layout
+    }
+}
+
+impl ProjectFile {
+    /// Per table, the positions (ascending) of the reports a project file
+    /// cannot hold, which saving leaves out (see
+    /// [`checked_report_to_json`](super::checked_report_to_json)); tables
+    /// with none are not listed.
+    #[must_use]
+    pub fn unsaveable_reports(&self) -> HashMap<TableId, Vec<usize>> {
+        self.tables
+            .iter()
+            .filter_map(|t| {
+                let n = t.table.n_cols();
+                let gone: Vec<usize> = t
+                    .reports
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.columns().iter().any(|&c| c >= n))
+                    .map(|(i, _)| i)
+                    .collect();
+                (!gone.is_empty()).then(|| (t.id.clone(), gone))
+            })
+            .collect()
+    }
+}
+
 /// Serialize a project file to JSON text.
 ///
 /// A project with exactly one table, an empty layout, no dashboards, no
-/// notebooks, folders or notes and no name is written exactly as [`save_project`] writes that table as a
+/// notebooks, folders or notes and no name is written exactly as [`save_project`](super::save_project) writes that table as a
 /// [`Project`] (version 1 or 2), so older builds open it. Otherwise the
 /// version-3 form is written, with the notes (when there are any) as the
 /// string member `notes`. Source links that name a table not in the project are left out,
-/// as are dashboard tiles bound to such a table.
+/// as are dashboard tiles bound to such a table. A report or dashboard
+/// tile the file cannot hold is left out too ([`save_project_file_noting`]
+/// says which); folder items and windows of later reports follow them to
+/// their new positions.
 #[must_use]
 pub fn save_project_file(file: &ProjectFile) -> String {
+    save_project_file_noting(file).0
+}
+
+/// [`save_project_file`], with a note for each report and dashboard tile
+/// left out because the file cannot hold it (a report or tile naming a
+/// column its table does not have, or a tile whose table is not in the
+/// project). Empty notes mean everything was written. Saving should show
+/// the notes, since what they name is not in the file.
+#[must_use]
+pub fn save_project_file_noting(file: &ProjectFile) -> (String, Vec<String>) {
     if file.tables.len() == 1
         && file.layout.is_empty()
         && file.dashboards.is_empty()
@@ -806,15 +882,29 @@ pub fn save_project_file(file: &ProjectFile) -> String {
         && file.name.is_none()
         && file.folders.is_empty()
     {
-        return save_project(&file.tables[0].to_project(file.scripts.clone()));
+        let t = &file.tables[0];
+        return super::save_project_parts(
+            &t.table,
+            &t.rows,
+            &t.reports,
+            t.lineage.as_ref().map(|l| &l.origin),
+            t.external.as_ref(),
+            &file.scripts,
+        );
     }
+    let mut notes = Vec::new();
+    let mut left_out = HashMap::new();
     let tables = file
         .tables
         .iter()
         .map(|t| {
             let origin = t.lineage.as_ref().map(|l| &l.origin);
             let mut members = vec![("id".to_owned(), s(t.id.as_str()))];
-            members.extend(table_members(&t.table, &t.rows, &t.reports, origin, t.external.as_ref()));
+            let (reports, gone) = super::reports_json(&t.table, &t.reports, &mut notes);
+            if !gone.is_empty() {
+                left_out.insert(t.id.clone(), gone);
+            }
+            members.extend(table_members(&t.table, &t.rows, reports, origin, t.external.as_ref()));
             if let Some(lineage) = &t.lineage {
                 let links = lineage
                     .sources
@@ -849,15 +939,16 @@ pub fn save_project_file(file: &ProjectFile) -> String {
         members.push(("notebooks".to_owned(), crate::notebook::notebooks_json(&file.notebooks)));
     }
     if !file.folders.is_empty() {
-        members.push(("folders".to_owned(), super::folders::folders_json(&file.folders)));
+        let folders = super::folders::without_reports(&file.folders, &left_out);
+        members.push(("folders".to_owned(), super::folders::folders_json(&folders)));
     }
     if !file.dashboards.is_empty() {
-        members.push(("dashboards".to_owned(), crate::dashboard::dashboards_json(file)));
+        members.push(("dashboards".to_owned(), crate::dashboard::dashboards_json(file, &mut notes)));
     }
     if !file.layout.is_empty() {
-        members.push(("layout".to_owned(), file.layout.to_json()));
+        members.push(("layout".to_owned(), file.layout.without_reports(&left_out).to_json()));
     }
-    JsonValue::Object(members).to_pretty()
+    (JsonValue::Object(members).to_pretty(), notes)
 }
 
 /// Parse a project file in either form: a version 1 or 2 single-table
@@ -898,7 +989,8 @@ pub fn load_project_file_noting(text: &str) -> Result<(ProjectFile, Vec<String>)
         )));
     }
     if version <= PROJECT_VERSION {
-        return super::load_project_noting(text).map(|(project, notes)| (ProjectFile::from(project), notes));
+        // Read from the document already parsed.
+        return super::project_from_doc(&doc).map(|(project, notes)| (ProjectFile::from(project), notes));
     }
     from_version_3(&doc)
 }
@@ -962,7 +1054,7 @@ pub(super) fn from_version_3(doc: &JsonValue) -> Result<(ProjectFile, Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::load_project;
+    use crate::project::{load_project, save_project};
     use stat_core::descriptive::QuantileMethod;
     use stat_data::table_ops::Statistic;
     use stat_data::{Column, ColumnData, SelectionMode};
@@ -1322,5 +1414,74 @@ mod tests {
         let dangling = text.replace("\"view\": \"data\"", "\"view\": {\"report\": 5}");
         let back = load_project_file(&dangling).unwrap();
         assert!(back.layout.windows.is_empty() && back.layout.views.len() == 1);
+    }
+
+    /// A report or dashboard tile naming a column its table does not have is
+    /// left out of the file with a note naming it, and folder items and
+    /// windows of later reports still open the same reports.
+    #[test]
+    fn saving_notes_what_it_leaves_out_and_keeps_references_right() {
+        use crate::dashboard::TileContent;
+        use crate::project::{FolderItem, ProjectFolder};
+        let mut file = crate::sample::greenhouse_project();
+        let t1 = file.tables[0].id.clone();
+        let broken = SavedReport::Distribution {
+            request: crate::DistributionRequest { column: 999, quantile_method: QuantileMethod::default(), censoring: None },
+            options: crate::DistributionOptions::default(),
+        };
+        // Table 1 now holds [linear, broken, distribution of Height].
+        file.tables[0].reports.insert(1, broken.clone());
+        let mut folder = ProjectFolder::new("Plants");
+        folder.items = (0..2).map(|index| FolderItem::Report { table: t1.clone(), index }).collect();
+        let mut inner = ProjectFolder::new("Inner");
+        inner.items.push(FolderItem::Report { table: t1.clone(), index: 2 });
+        folder.folders.push(inner);
+        file.folders.push(folder);
+        for i in [1, 2] {
+            file.layout.windows.push(PoppedOutWindow {
+                table: t1.clone(),
+                content: WindowContent::Report(i),
+                position: None,
+                size: None,
+            });
+        }
+        let TileContent::Report { report, .. } = &mut file.dashboards[0].tiles[3].content else { panic!("a report tile") };
+        **report = broken;
+
+        let (text, notes) = save_project_file_noting(&file);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains(": report 2 (distribution) could not be saved"), "{notes:?}");
+        assert!(notes[1].starts_with("Dashboard Greenhouse overview: tile 4 (distribution) could not be saved"), "{notes:?}");
+        assert_eq!(save_project_file(&file), text, "the same text without notes");
+        assert_eq!(file.unsaveable_reports().get(&t1).map(Vec::as_slice), Some(&[1][..]));
+
+        let (back, read_notes) = load_project_file_noting(&text).unwrap();
+        assert!(read_notes.is_empty(), "{read_notes:?}");
+        let reports = &back.tables[0].reports;
+        assert_eq!(reports.len(), 2);
+        let height = &file.tables[0].reports[2];
+        assert_eq!(&reports[1], height);
+        // The folder keeps the linear model; the inner folder's Height
+        // report follows it to position 1.
+        let f = &back.folders[0];
+        assert_eq!(f.items, vec![FolderItem::Report { table: t1.clone(), index: 0 }]);
+        assert_eq!(f.folders[0].items, vec![FolderItem::Report { table: t1.clone(), index: 1 }]);
+        // The window of the left-out report is gone; the other follows.
+        let windows: Vec<_> = back.layout.windows.iter().map(|w| w.content).collect();
+        assert_eq!(windows, vec![WindowContent::Report(1)]);
+        assert_eq!(back.dashboards[0].tiles.len(), file.dashboards[0].tiles.len() - 1);
+        // A layout kept apart (recovery copies) follows the same way.
+        let apart = file.layout.without_reports(&file.unsaveable_reports());
+        assert_eq!(apart.windows.iter().map(|w| w.content).collect::<Vec<_>>(), windows);
+        // Nothing left out: no notes.
+        assert!(save_project_file_noting(&back).1.is_empty());
+    }
+
+    #[test]
+    fn moved_report_skips_left_out_positions() {
+        assert_eq!(moved_report(0, &[]), Some(0));
+        assert_eq!(moved_report(3, &[1]), Some(2));
+        assert_eq!(moved_report(1, &[1]), None);
+        assert_eq!(moved_report(5, &[0, 2, 7]), Some(3));
     }
 }

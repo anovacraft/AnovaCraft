@@ -26,6 +26,7 @@ fn num(v: &JsonValue, key: &str) -> f64 {
 }
 
 fn close(a: f64, b: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, rel * b.abs());
     assert!((a - b).abs() <= rel * b.abs(), "{what}: {a} vs {b} (rel {:e})", ((a - b) / b).abs());
 }
 
@@ -187,5 +188,15 @@ fn hougaard_skewness_matches_symbolic_derivatives() {
     let fit = fit_nonlinear(&mut FormModel { form: CurveForm::StraightLine, x: &x }, &y, &[100.0, 50.0], &o).unwrap();
     for p in &fit.parameters {
         assert!(p.skewness.abs() < 1e-6, "{}", p.skewness);
+    }    // Also when an estimate is close to 0: shift y so that the intercept is
+    // about 10⁻¹⁶ (its skewness was 10⁸ from a step lost in rounding).
+    let line = fit_nonlinear(&mut FormModel { form: CurveForm::StraightLine, x: &x }, &y, &[100.0, 50.0], &o).unwrap();
+    let b0 = line.parameters[0].estimate;
+    let shifted: Vec<f64> = y.iter().map(|v| v - b0).collect();
+    let near_zero =
+        fit_nonlinear(&mut FormModel { form: CurveForm::StraightLine, x: &x }, &shifted, &[1.0, 50.0], &o).unwrap();
+    assert!(near_zero.parameters[0].estimate.abs() < 1e-6 * near_zero.parameters[0].std_error);
+    for p in &near_zero.parameters {
+        assert!(p.skewness.abs() < 1e-6, "{}: {}", p.name, p.skewness);
     }
 }

@@ -25,6 +25,7 @@
 //! exercised even without the NIST files.
 
 use stat_core::Matrix;
+use stat_core::accuracy::{allowed_for_lre, record_value};
 use stat_linear::nonlinear::{ModelFunction, NonlinearOptions, fit_nonlinear};
 use stat_strd::log_relative_error;
 use stat_strd::nls::{ModelExpr, NLS_DATASETS, NlsProblem, parse_nls};
@@ -78,7 +79,7 @@ fn lre(computed: f64, certified: f64) -> f64 {
 
 /// Fit `p` from start `s` and return the smallest LRE over the certified
 /// values (with a description of each).
-fn score(p: &NlsProblem, s: usize) -> Result<(f64, String), String> {
+fn score(label: &str, p: &NlsProblem, s: usize) -> Result<(f64, String), String> {
     let n_par = p.certified.len();
     let derivatives = (0..n_par).map(|k| p.model.derivative(k)).collect();
     let mut model = ExprModel { model: &p.model, derivatives, x: &p.x };
@@ -101,6 +102,18 @@ fn score(p: &NlsProblem, s: usize) -> Result<(f64, String), String> {
             return Err(format!("{} residual df, certified {}", fit.df, p.df));
         }
     }
+    let floor = if p.residual_ss < 1e-20 { LANCZOS1_RESIDUAL_LRE } else { REQUIRED_LRE };
+    let start = s + 1;
+    for (k, (q, c)) in fit.parameters.iter().zip(&p.certified).enumerate() {
+        let quantity = format!("NIST {label} start {start} b{} estimate", k + 1);
+        record_value(file!(), &quantity, q.estimate, c.0, allowed_for_lre(c.0, REQUIRED_LRE));
+        let quantity = format!("NIST {label} start {start} b{} std dev", k + 1);
+        record_value(file!(), &quantity, q.std_error, c.1, allowed_for_lre(c.1, floor));
+    }
+    let quantity = format!("NIST {label} start {start} residual SS");
+    record_value(file!(), &quantity, fit.sse, p.residual_ss, allowed_for_lre(p.residual_ss, floor));
+    let quantity = format!("NIST {label} start {start} residual SD");
+    record_value(file!(), &quantity, fit.residual_se, p.residual_sd, allowed_for_lre(p.residual_sd, floor));
     let est = fit.parameters.iter().map(|q| q.estimate).zip(&p.certified).map(|(a, c)| lre(a, c.0));
     let se = fit.parameters.iter().map(|q| q.std_error).zip(&p.certified).map(|(a, c)| lre(a, c.1));
     let est: Vec<f64> = est.collect();
@@ -134,7 +147,7 @@ fn check(name: &str, text: &str, failures: &mut Vec<String>) {
         }
     };
     for s in 0..2 {
-        match score(&p, s) {
+        match score(name, &p, s) {
             Ok((worst, detail)) => {
                 println!("{name:10} start {}: score {worst:4.1} ({detail})", s + 1);
                 if worst < REQUIRED_LRE {
@@ -218,7 +231,7 @@ fn harness_runs_on_a_synthetic_file() {
     // fit should reproduce nearly all of them.
     let p = parse_nls(include_str!("data/synthetic_nls.dat")).unwrap();
     for s in 0..2 {
-        let (worst, _) = score(&p, s).unwrap();
+        let (worst, _) = score("synthetic", &p, s).unwrap();
         assert!(worst >= 8.0, "start {}: {worst}", s + 1);
     }
 }

@@ -796,11 +796,10 @@ impl TreatmentEffectsAnalysis {
         let mut rows: Vec<(String, f64, (f64, f64))> =
             vec![("All rows used".to_owned(), overall.estimate, overall.interval)];
         for s in &self.subgroups {
-            if let Ok(fit) = &s.fit {
-                if let Some(e) = fit.effects.iter().find(|e| e.scale == scale) {
+            if let Ok(fit) = &s.fit
+                && let Some(e) = fit.effects.iter().find(|e| e.scale == scale) {
                     rows.push((format!("{}: {}", s.column, s.level), e.estimate, e.interval));
                 }
-            }
         }
         if rows.len() < 2 {
             return None;

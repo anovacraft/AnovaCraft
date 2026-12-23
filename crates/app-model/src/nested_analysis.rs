@@ -114,27 +114,28 @@ impl NestedReport {
                 !states.is_excluded(r) && y[r].is_finite() && !gc.level_text(r).is_empty() && !sc.level_text(r).is_empty()
             })
             .collect();
-        let mut groups: Vec<String> = Vec::new();
+        let mut seen = crate::level_index::LevelIndex::new();
         for &r in &used {
-            let g = gc.level_text(r);
-            if !groups.contains(&g) {
-                groups.push(g);
-            }
+            seen.number(&gc.level_text(r));
         }
+        let mut groups = seen.into_names();
         groups.sort_by(|a, b| natural_order(a, b));
+        let group_of = crate::level_index::positions(&groups);
+        let row_group: Vec<usize> = used.iter().map(|&r| group_of[gc.level_text(r).as_str()]).collect();
         let mut keys: Vec<(usize, String)> = Vec::new();
-        for &r in &used {
-            let g = groups.iter().position(|x| *x == gc.level_text(r)).unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
+        for (&r, &g) in used.iter().zip(&row_group) {
             let key = (g, sc.level_text(r));
-            if !keys.contains(&key) {
+            if seen.insert(key.clone()) {
                 keys.push(key);
             }
         }
         keys.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| natural_order(&a.1, &b.1)));
+        let key_of: std::collections::HashMap<(usize, &str), usize> =
+            keys.iter().enumerate().map(|(k, (g, s))| ((*g, s.as_str()), k)).collect();
         let mut rows = Vec::new();
-        for &r in &used {
-            let g = groups.iter().position(|x| *x == gc.level_text(r)).unwrap_or(0);
-            let s = keys.iter().position(|k| k.0 == g && k.1 == sc.level_text(r)).unwrap_or(0);
+        for (&r, &g) in used.iter().zip(&row_group) {
+            let s = key_of[&(g, sc.level_text(r).as_str())];
             rows.push((r, g, s, y[r]));
         }
         let subject_names: Vec<String> = keys.iter().map(|(g, s)| format!("{}/{s}", groups[*g])).collect();
@@ -252,7 +253,7 @@ impl NestedReport {
                 name,
                 format_number(v, DIGITS),
                 format_number(v.max(0.0).sqrt(), DIGITS),
-                format!("{:.1}", 100.0 * v / total),
+                crate::format::format_fixed(100.0 * v / total, 1),
             ]);
         }
         let note = if a.fit.warnings.is_empty() { String::new() } else { format!("; {}", a.fit.warnings.join("; ")) };
@@ -336,9 +337,13 @@ impl NestedReport {
             self.rows.iter().map(|&(row, _, s, v)| RowPoint { row, x: x_of(s), y: v }).collect();
         let membership = self.rows.iter().map(|r| r.1).collect();
         let mut segments = Vec::new();
-        for s in 0..self.subjects.len() {
-            let v: Vec<f64> = self.rows.iter().filter(|r| r.2 == s).map(|r| r.3).collect();
-            let m = v.iter().sum::<f64>() / v.len() as f64;
+        let mut sums = vec![(0.0, 0usize); self.subjects.len()];
+        for r in &self.rows {
+            sums[r.2].0 += r.3;
+            sums[r.2].1 += 1;
+        }
+        for (s, &(sum, count)) in sums.iter().enumerate() {
+            let m = sum / count as f64;
             let x = x_of(s);
             segments.push(vec![[x - 0.05, m], [x + 0.05, m]]);
         }

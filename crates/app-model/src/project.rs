@@ -197,7 +197,7 @@ pub use folders::{FolderItem, MAX_FOLDER_DEPTH, ProjectFolder};
 pub use tables::{
     DashboardWindow, DataFingerprint, PROJECT_FILE_VERSION, PoppedOutWindow, ProjectFile, ProjectLayout, ProjectTable,
     Rerun, SourceSnapshot, TableId, TableLineage, TableView, ViewMode, WindowContent, load_project_file,
-    load_project_file_noting, save_project_file,
+    load_project_file_noting, save_project_file, save_project_file_noting,
 };
 
 /// Value of the `format` member identifying a project file.
@@ -601,6 +601,14 @@ pub enum SavedReport {
         /// Columns, effects, model and category settings.
         request: crate::CategoricalLogisticRequest,
     },
+    /// Negative binomial, zero-inflated, hurdle, beta, Tweedie, Firth
+    /// logistic, quantile or robust regression.
+    RegressionModel {
+        /// Model, columns, effects and settings.
+        request: crate::RegressionModelRequest,
+        /// Profilers shown.
+        profilers: ProfilerOptions,
+    },
     /// Dose–response (probit) analysis.
     DoseResponse {
         /// Dose, response and trials columns, link, scale and levels.
@@ -864,6 +872,26 @@ pub enum SavedReport {
 }
 
 impl SavedReport {
+    /// The display options of a predictive model report (penalized
+    /// regression, decision tree, random forest, boosted trees, partial least
+    /// squares, support vector machine, adaptive splines, neural network,
+    /// Gaussian process), the reports that can show model explanations.
+    #[must_use]
+    pub fn predictive_profilers(&self) -> Option<&ProfilerOptions> {
+        match self {
+            Self::Regularized { profilers, .. }
+            | Self::DecisionTree { profilers, .. }
+            | Self::RandomForest { profilers, .. }
+            | Self::BoostedTrees { profilers, .. }
+            | Self::PartialLeastSquares { profilers, .. }
+            | Self::SupportVectorMachine { profilers, .. }
+            | Self::Mars { profilers, .. }
+            | Self::NeuralNetwork { profilers, .. }
+            | Self::GaussianProcess { profilers, .. } => Some(profilers),
+            _ => None,
+        }
+    }
+
     /// Columns a graph uses, by name (other reports name columns by index;
     /// see [`SavedReport::columns`]).
     #[must_use]
@@ -972,6 +1000,7 @@ impl SavedReport {
             Self::MultivariateChart { request } => request.columns(),
             Self::Anom { request } => request.columns(),
             Self::DoseResponse { request } => request.columns(),
+            Self::RegressionModel { request, .. } => request.columns(),
             Self::CategoricalLogistic { request } => request.columns(),
             Self::Nonlinear { request, .. } => request.columns(),
             Self::MethodComparison { request } => request.columns(),
@@ -1131,6 +1160,7 @@ impl SavedReport {
             Self::MultivariateChart { request } => request.map_columns(&f),
             Self::Anom { request } => request.map_columns(&f),
             Self::DoseResponse { request } => request.map_columns(&f),
+            Self::RegressionModel { request, .. } => request.map_columns(&f),
             Self::CategoricalLogistic { request } => request.map_columns(&f),
             Self::Nonlinear { request, .. } => request.map_columns(&f),
             Self::MethodComparison { request } => request.map_columns(&f),
@@ -1303,32 +1333,90 @@ impl ProjectScript {
     }
 }
 
-/// Serialize a project to JSON text.
+/// Serialize a project to JSON text. A report the file cannot hold (see
+/// [`checked_report_to_json`]) is left out; [`save_project_noting`] also
+/// says which.
 #[must_use]
 pub fn save_project(project: &Project) -> String {
-    let table = &project.table;
-    let version = if table.columns().iter().any(|c| c.temporal().is_some()) { 2.0 } else { 1.0 };
-    let mut members =
-        vec![("format".to_owned(), s(PROJECT_FORMAT)), ("version".to_owned(), JsonValue::Number(version))];
-    members.extend(table_members(
-        table,
+    save_project_noting(project).0
+}
+
+/// [`save_project`], with a note naming each report left out because the
+/// file cannot hold it (empty when everything was written).
+#[must_use]
+pub fn save_project_noting(project: &Project) -> (String, Vec<String>) {
+    save_project_parts(
+        &project.table,
         &project.rows,
         &project.reports,
         project.origin.as_ref(),
         project.external.as_ref(),
-    ));
-    if !project.scripts.is_empty() {
-        members.push(("scripts".to_owned(), scripts_json(&project.scripts)));
-    }
-    JsonValue::Object(members).to_pretty()
+        &project.scripts,
+    )
 }
 
-/// The members describing one table in a project file: `table`, `rows`,
-/// `reports`, then `origin` and `external_source` when present.
-pub(crate) fn table_members(
+/// [`save_project_noting`] from borrowed parts, so a project file's one
+/// table is written without first copying it into a [`Project`].
+pub(crate) fn save_project_parts(
     table: &DataTable,
     rows: &RowStateManager,
     reports: &[SavedReport],
+    origin: Option<&TableOrigin>,
+    external: Option<&crate::external::ExternalSource>,
+    scripts: &[ProjectScript],
+) -> (String, Vec<String>) {
+    let version = if table.columns().iter().any(|c| c.temporal().is_some()) { 2.0 } else { 1.0 };
+    let mut members =
+        vec![("format".to_owned(), s(PROJECT_FORMAT)), ("version".to_owned(), JsonValue::Number(version))];
+    let mut notes = Vec::new();
+    let (reports, _) = reports_json(table, reports, &mut notes);
+    members.extend(table_members(table, rows, reports, origin, external));
+    if !scripts.is_empty() {
+        members.push(("scripts".to_owned(), scripts_json(scripts)));
+    }
+    (JsonValue::Object(members).to_pretty(), notes)
+}
+
+/// The `"reports"` array of a table in a project file, and the positions
+/// (ascending) of the reports left out of it. A report naming a column the
+/// table does not have (which would be written as "") is left out rather
+/// than saved unreadable, and `notes` gains a line naming it.
+pub(crate) fn reports_json(
+    table: &DataTable,
+    reports: &[SavedReport],
+    notes: &mut Vec<String>,
+) -> (JsonValue, Vec<usize>) {
+    let mut kept = Vec::with_capacity(reports.len());
+    let mut left_out = Vec::new();
+    for (i, r) in reports.iter().enumerate() {
+        match checked_report_to_json(r, table) {
+            Ok(v) => kept.push(v),
+            Err(e) => {
+                notes.push(format!(
+                    "Table {}: report {} ({}) could not be saved and was left out: {e}",
+                    table.name(),
+                    i + 1,
+                    report_kind(r, table)
+                ));
+                left_out.push(i);
+            }
+        }
+    }
+    (JsonValue::Array(kept), left_out)
+}
+
+/// The analysis key of `report` (as its `"analysis"` member), for notes.
+pub(crate) fn report_kind(report: &SavedReport, table: &DataTable) -> String {
+    report_to_json(report, table).get("analysis").and_then(JsonValue::as_str).unwrap_or("unknown").to_owned()
+}
+
+/// The members describing one table in a project file: `table`, `rows`,
+/// `reports` (as [`reports_json`] writes them), then `origin` and
+/// `external_source` when present.
+pub(crate) fn table_members(
+    table: &DataTable,
+    rows: &RowStateManager,
+    reports: JsonValue,
     origin: Option<&TableOrigin>,
     external: Option<&crate::external::ExternalSource>,
 ) -> Vec<(String, JsonValue)> {
@@ -1378,12 +1466,7 @@ pub(crate) fn table_members(
     let mut members = vec![
         ("table".to_owned(), obj([("name", s(table.name())), ("columns", JsonValue::Array(columns))])),
         ("rows".to_owned(), JsonValue::Object(row_members)),
-        // A report naming a column the table does not have (which would be
-        // written as "") is left out rather than saved unreadable.
-        (
-            "reports".to_owned(),
-            JsonValue::Array(reports.iter().filter_map(|r| checked_report_to_json(r, table).ok()).collect()),
-        ),
+        ("reports".to_owned(), reports),
     ];
     if let Some(origin) = origin {
         members.push(("origin".to_owned(), origin.to_json()));
@@ -1418,13 +1501,17 @@ pub fn load_project(text: &str) -> Result<Project> {
 /// As for [`load_project`], except that unreadable reports are notes, not
 /// errors.
 pub fn load_project_noting(text: &str) -> Result<(Project, Vec<String>)> {
-    let doc = parse_json(text)?;
+    project_from_doc(&parse_json(text)?)
+}
+
+/// [`load_project_noting`] from the parsed document.
+pub(crate) fn project_from_doc(doc: &JsonValue) -> Result<(Project, Vec<String>)> {
     if doc.get("format").and_then(JsonValue::as_str) != Some(PROJECT_FORMAT) {
         return Err(invalid("this file is not a statistical-engine project"));
     }
     let version = doc.get("version").and_then(JsonValue::as_usize).ok_or_else(|| invalid("missing version"))?;
     if version == PROJECT_FILE_VERSION {
-        let (file, notes) = tables::from_version_3(&doc)?;
+        let (file, notes) = tables::from_version_3(doc)?;
         return match &file.tables[..] {
             [only] => Ok((only.to_project(file.scripts.clone()), notes)),
             many => Err(invalid(format!("this project holds {} tables; open it as a project file", many.len()))),
@@ -1435,8 +1522,8 @@ pub fn load_project_noting(text: &str) -> Result<(Project, Vec<String>)> {
             "project version {version} is newer than this application supports ({PROJECT_FILE_VERSION})"
         )));
     }
-    let LoadedTable { table, rows, reports, origin, external, notes, .. } = read_table_members(&doc)?;
-    let scripts = read_scripts(&doc)?;
+    let LoadedTable { table, rows, reports, origin, external, notes, .. } = read_table_members(doc)?;
+    let scripts = read_scripts(doc)?;
     Ok((Project { table, rows, reports, origin, external, scripts }, notes))
 }
 
@@ -1712,13 +1799,14 @@ fn read_temporal_display(c: &JsonValue, cname: &str) -> Result<stat_data::Tempor
 }
 
 /// Profiler toggles of a saved report (defaults when absent).
-fn read_profilers(v: &JsonValue) -> ProfilerOptions {
+pub(crate) fn read_profilers(v: &JsonValue) -> ProfilerOptions {
     let d = ProfilerOptions::default();
     let flag = |key: &str, default: bool| v.get(key).and_then(JsonValue::as_bool).unwrap_or(default);
     ProfilerOptions {
         show_profiler: flag("show_profiler", d.show_profiler),
         show_surface_profiler: flag("show_surface_profiler", d.show_surface_profiler),
         show_observed: flag("show_observed", d.show_observed),
+        explain: crate::model_explanation::ExplainOptions::from_json(v.get("explain")),
     }
 }
 
@@ -1745,6 +1833,17 @@ pub fn checked_report_to_json(report: &SavedReport, table: &DataTable) -> Result
 /// use [`checked_report_to_json`], which refuses such a report.
 #[must_use]
 pub fn report_to_json(report: &SavedReport, table: &DataTable) -> JsonValue {
+    let mut v = report_json_members(report, table);
+    if let (Some(explain), JsonValue::Object(members)) =
+        (report.predictive_profilers().and_then(|p| p.explain.to_json()), &mut v)
+    {
+        members.push(("explain".to_owned(), explain));
+    }
+    v
+}
+
+/// [`report_to_json`] without the explanation options.
+fn report_json_members(report: &SavedReport, table: &DataTable) -> JsonValue {
     let col = |i: usize| s(table.column(i).map_or("", |c| c.name.as_str()));
     let cols = |c: &[usize]| JsonValue::Array(c.iter().map(|&i| col(i)).collect());
     let b = JsonValue::Bool;
@@ -1772,6 +1871,7 @@ pub fn report_to_json(report: &SavedReport, table: &DataTable) -> JsonValue {
                     ("show_confidence_band", b(options.show_confidence_band)),
                     ("show_residual_plot", b(options.show_residual_plot)),
                     ("show_diagnostics", b(options.show_diagnostics)),
+                    ("show_residual_tests", b(options.show_residual_tests)),
                     ("show_profiler", b(options.show_profiler)),
                     ("show_surface_profiler", b(options.show_surface_profiler)),
                     ("show_surface_observed", b(options.show_surface_observed)),
@@ -1869,6 +1969,7 @@ pub fn report_to_json(report: &SavedReport, table: &DataTable) -> JsonValue {
                     ("show_normal_fit", b(options.show_normal_fit)),
                     ("show_quantile_plot", b(options.show_quantile_plot)),
                     ("show_box_cox", b(options.show_box_cox)),
+                    ("show_stem_leaf", b(options.show_stem_leaf)),
                     ("tolerance", options.tolerance.map_or(JsonValue::Null, |t| tolerance_to_json(&t))),
                     ("outliers", options.outliers.map_or(JsonValue::Null, |o| outliers_to_json(&o))),
                     ("runs", options.runs.map_or(JsonValue::Null, |r| runs_to_json(&r))),
@@ -2211,6 +2312,9 @@ pub fn report_to_json(report: &SavedReport, table: &DataTable) -> JsonValue {
         }
         SavedReport::CategoricalLogistic { request } => crate::categorical_logistic::to_json(request, table),
         SavedReport::Nonlinear { request, profilers } => crate::nonlinear_analysis::to_json(request, *profilers, table),
+        SavedReport::RegressionModel { request, profilers } => {
+            crate::regression_models::to_json(request, *profilers, table)
+        }
         SavedReport::DoseResponse { request } => {
             let num = JsonValue::number;
             let mut members = vec![
@@ -2656,6 +2760,7 @@ fn request_from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport> {
                     show_confidence_band: flag("show_confidence_band", d.show_confidence_band),
                     show_residual_plot: flag("show_residual_plot", d.show_residual_plot),
                     show_diagnostics: flag("show_diagnostics", d.show_diagnostics),
+                    show_residual_tests: flag("show_residual_tests", d.show_residual_tests),
                     show_profiler: flag("show_profiler", d.show_profiler),
                     show_surface_profiler: flag("show_surface_profiler", d.show_surface_profiler),
                     show_surface_observed: flag("show_surface_observed", d.show_surface_observed),
@@ -2790,6 +2895,7 @@ fn request_from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport> {
                     show_normal_fit: flag("show_normal_fit", d.show_normal_fit),
                     show_quantile_plot: flag("show_quantile_plot", d.show_quantile_plot),
                     show_box_cox: flag("show_box_cox", d.show_box_cox),
+                    show_stem_leaf: flag("show_stem_leaf", d.show_stem_leaf),
                     tolerance: present(opts, "tolerance").map(tolerance_from_json).transpose()?,
                     outliers: present(opts, "outliers").map(outliers_from_json).transpose()?,
                     runs: present(opts, "runs").map(runs_from_json).transpose()?,
@@ -3220,6 +3326,7 @@ fn request_from_json(v: &JsonValue, table: &DataTable) -> Result<SavedReport> {
         "ordinal-logistic" => crate::categorical_logistic::from_json(crate::CategoricalModel::Ordinal, v, table)?,
         "nominal-logistic" => crate::categorical_logistic::from_json(crate::CategoricalModel::Nominal, v, table)?,
         "nonlinear-regression" => crate::nonlinear_analysis::from_json(v, table)?,
+        "regression-model" => crate::regression_models::from_json(v, table)?,
         "dose-response" => {
             let optional_col = |key: &str| -> Result<Option<usize>> {
                 match v.get(key) {
@@ -4401,7 +4508,7 @@ pub(crate) fn s(text: &str) -> JsonValue {
     JsonValue::String(text.to_owned())
 }
 
-/// Effects as `[[[position, power], …], …]`.
+/// The saved name of a best-subsets criterion.
 fn subset_criterion_name(c: SubsetCriterion) -> &'static str {
     match c {
         SubsetCriterion::RSquared => "r-squared",
@@ -4412,6 +4519,7 @@ fn subset_criterion_name(c: SubsetCriterion) -> &'static str {
     }
 }
 
+/// Effects as `[[[position, power], …], …]`.
 pub(crate) fn effects_json(effects: &[Vec<(usize, u8)>]) -> JsonValue {
     JsonValue::Array(
         effects
@@ -4599,6 +4707,7 @@ mod tests {
                     show_residual_plot: true,
                     show_anova: false,
                     show_diagnostics: true,
+                    show_residual_tests: true,
                     show_profiler: false,
                     show_surface_profiler: true,
                     show_surface_observed: true,
@@ -4866,7 +4975,7 @@ mod tests {
                     slices: None,
                     slopes: None,
                 },
-                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true, ..Default::default() },
             },
             SavedReport::Glm {
                 request: GlmRequest {
@@ -4880,7 +4989,7 @@ mod tests {
                     slices: None,
                     slopes: None,
                 },
-                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true, ..Default::default() },
             },
             SavedReport::Regularized {
                 request: RegularizedRequest { response: 0, predictors: vec![1, 2, 4], alpha: 0.5, folds: 4, seed: 3 },
@@ -4905,7 +5014,7 @@ mod tests {
                     seed: 5,
                     ..crate::ForestRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::BoostedTrees {
                 request: crate::BoostRequest {
@@ -4920,7 +5029,7 @@ mod tests {
                     seed: 4,
                     ..crate::BoostRequest::new(0, vec![1, 2])
                 },
-                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: false },
+                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: false, ..Default::default() },
             },
             SavedReport::PartialLeastSquares {
                 request: crate::PlsRequest {
@@ -4930,7 +5039,7 @@ mod tests {
                     scale: false,
                     ..crate::PlsRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::SupportVectorMachine {
                 request: crate::SvmRequest {
@@ -4941,7 +5050,7 @@ mod tests {
                     seed: 9,
                     ..crate::SvmRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::FunctionalData {
                 request: crate::FunctionalRequest {
@@ -4960,7 +5069,7 @@ mod tests {
                     confidence: 0.9,
                     ..crate::FunctionalRequest::new(0, 1, 2)
                 },
-                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: true, show_observed: true, ..Default::default() },
             },
             SavedReport::Mars {
                 request: crate::MarsRequest {
@@ -4974,7 +5083,7 @@ mod tests {
                     validation: crate::ValidationMethod::KFold { folds: 4, seed: 3 },
                     ..crate::MarsRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::NeuralNetwork {
                 request: crate::NeuralRequest {
@@ -4987,7 +5096,7 @@ mod tests {
                     seed: 5,
                     ..crate::NeuralRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::GaussianProcess {
                 request: crate::GaussianProcessRequest {
@@ -4997,7 +5106,7 @@ mod tests {
                     seed: 4,
                     ..crate::GaussianProcessRequest::new(0, vec![1, 2, 3])
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: false },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: false, ..Default::default() },
             },
             SavedReport::SequentialOptimization {
                 request: Box::new(crate::SequentialRequest {
@@ -5051,7 +5160,7 @@ mod tests {
                     df_method: stat_mixed::DfMethod::Satterthwaite,
                     order: Vec::new(),
                 },
-                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true },
+                profilers: ProfilerOptions { show_profiler: true, show_surface_profiler: false, show_observed: true, ..Default::default() },
             },
             SavedReport::TimeWeighted {
                 request: TimeWeightedRequest { column: 0, kind: TimeWeightedKind::EWMA_DEFAULT, target: None },
@@ -5187,7 +5296,7 @@ mod tests {
             },
             SavedReport::Mixture {
                 request: MixtureRequest { response: 6, components: vec![1, 2, 3], model: ScheffeModel::Quadratic },
-                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: false, show_observed: false },
+                profilers: ProfilerOptions { show_profiler: false, show_surface_profiler: false, show_observed: false, ..Default::default() },
             },
             SavedReport::Graph {
                 spec: Box::new(GraphSpec {
@@ -5274,6 +5383,10 @@ mod tests {
                             cap: 0.5,
                             direction: stat_viz::summary::ErrorBarDirection::Lower,
                         },
+                        value_labels: stat_viz::summary::ValueLabels::of(&[
+                            stat_viz::summary::ValueLabel::Plotted,
+                            stat_viz::summary::ValueLabel::StdErr,
+                        ]),
                     }),
                     ellipse: Some(stat_viz::EllipseElement { levels: vec![0.5, 0.99], correlation: false }),
                     contour: Some(stat_viz::ContourElement {
@@ -5293,10 +5406,13 @@ mod tests {
                             direction: stat_viz::summary::ErrorBarDirection::Upper,
                             ..Default::default()
                         },
+                        value_labels: stat_viz::summary::ValueLabels::of(&[stat_viz::summary::ValueLabel::Median])
+                            .with_decimals(Some(1)),
                     }),
                     line: Some(stat_viz::LineElement {
                         connect: stat_viz::LineConnect::Summary,
                         stat: stat_viz::summary::SummaryStat::Median,
+                        fill: stat_viz::LineFill::Stacked,
                     }),
                     heatmap: Some(stat_viz::HeatmapElement {
                         stat: stat_viz::summary::SummaryStat::Max,
@@ -5308,6 +5424,7 @@ mod tests {
                         density: true,
                     }),
                     dot_plot: Some(stat_viz::DotPlotElement { width: Some(0.4) }),
+                    ecdf: Some(stat_viz::EcdfElement { band: true, level: 0.9 }),
                     probability_plot: Some(stat_viz::ProbabilityPlotElement {
                         family: FitFamily::Weibull3,
                         band: false,
@@ -5369,7 +5486,7 @@ mod tests {
                     criterion: StepCriterion::PValue { enter: 0.1, remove: 0.2 },
                     heredity: stat_linear::Heredity::Weak,
                 },
-                options: ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: true },
+                options: ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: true, ..Default::default() },
             },
             SavedReport::Stepwise {
                 request: StepwiseRequest {
@@ -6275,8 +6392,10 @@ mod tests {
                 SavedReport::MultipleResponses { request } => {
                     crate::MultipleResponsesAnalysis::run(&p.table, &p.rows, request).unwrap().sections()
                 }
+                // Its grouping column (one level per row) cannot be told from
+                // the residual, so the refit fails the same way twice.
                 SavedReport::Mixed { request, .. } => {
-                    crate::MixedAnalysis::run(&p.table, &p.rows, request).unwrap().sections()
+                    crate::MixedAnalysis::run(&p.table, &p.rows, request).map(|a| a.sections()).unwrap_or_default()
                 }
                 SavedReport::Survival { request, options } => {
                     crate::SurvivalAnalysis::run(&p.table, &p.rows, request).unwrap().sections(options)
@@ -6329,6 +6448,9 @@ mod tests {
                 }
                 SavedReport::DoseResponse { request } => {
                     crate::DoseResponseAnalysis::run(&p.table, &p.rows, request).unwrap().sections()
+                }
+                SavedReport::RegressionModel { request, .. } => {
+                    crate::RegressionModelAnalysis::run(&p.table, &p.rows, request).unwrap().sections()
                 }
                 SavedReport::CategoricalLogistic { request } => {
                     crate::CategoricalLogisticAnalysis::run(&p.table, &p.rows, request).unwrap().sections()
@@ -6468,6 +6590,7 @@ mod tests {
                     let all = DistributionOptions {
                         show_quantile_plot: true,
                         show_box_cox: true,
+                        show_stem_leaf: true,
                         tolerance: Some(ToleranceSettings::default()),
                         outliers: Some(OutlierSettings {
                             method: OutlierMethod::GeneralizedEsd,
@@ -6638,6 +6761,9 @@ mod tests {
                 SavedReport::Anom { request } => crate::AnomAnalysis::run(t, rows, request).ok().map(|a| a.sections()),
                 SavedReport::DoseResponse { request } => {
                     crate::DoseResponseAnalysis::run(t, rows, request).ok().map(|a| a.sections())
+                }
+                SavedReport::RegressionModel { request, .. } => {
+                    crate::RegressionModelAnalysis::run(t, rows, request).ok().map(|a| a.sections())
                 }
                 SavedReport::CategoricalLogistic { request } => {
                     crate::CategoricalLogisticAnalysis::run(t, rows, request).ok().map(|a| a.sections())

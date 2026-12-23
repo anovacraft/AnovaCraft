@@ -65,7 +65,7 @@ fn report_id(gui: &Gui) -> u64 {
     shown(gui).reports[0].id()
 }
 
-/// The data grid opens in its own window from "New window" and comes back
+/// The data grid opens in its own window from "Open in window" and comes back
 /// from the main window's panel, from "Back to main window" and from the
 /// window's close button.
 #[test]
@@ -75,7 +75,7 @@ fn data_grid_pops_out_and_comes_back() {
     gui.app_mut().documents[shown_index].workspace = Workspace::Data;
     gui.run();
     let id = shown(&gui).id;
-    gui.click("New window");
+    gui.click("Open in window");
     assert!(gui.app().in_window(id, View::Data));
     let data_title = title(&gui, View::Data);
     assert!(data_title.starts_with("Longley") && data_title.ends_with(" · Data · AnovaCraft"), "{data_title}");
@@ -92,25 +92,25 @@ fn data_grid_pops_out_and_comes_back() {
     assert!(!gui.shows("This data grid is in its own window"));
     assert_eq!(gui.harness.query_all_by_label("In its own window").count(), 0);
 
-    gui.click("New window");
+    gui.click("Open in window");
     gui.click("Back to main window");
     assert!(!gui.app().in_window(id, View::Data));
 
-    gui.click("New window");
+    gui.click("Open in window");
     gui.window(&data_title).get_by_label("Close window").simulate_click();
     gui.run();
     assert!(!gui.app().in_window(id, View::Data), "closing the window puts the grid back");
     assert_eq!(gui.app().documents.len(), 1, "nothing closed");
 }
 
-/// Side by side, "New window" moves the results; ⌘W in that window puts
+/// Side by side, "Open in window" moves the results; ⌘W in that window puts
 /// them back without closing the dataset.
 #[test]
 fn results_pop_out_and_command_w_brings_them_back() {
     let mut gui = Gui::with_sample("Longley");
     let id = shown(&gui).id;
     assert_eq!(shown(&gui).workspace, Workspace::SideBySide);
-    gui.click("New window");
+    gui.click("Open in window");
     assert!(gui.app().in_window(id, View::Results));
     let results_title = title(&gui, View::Results);
     assert!(results_title.ends_with(" · Results · AnovaCraft"));
@@ -133,11 +133,19 @@ fn results_pop_out_and_command_w_brings_them_back() {
 /// results show a placeholder with Show window and Bring back here.
 #[test]
 fn report_pops_out_from_its_options_menu() {
+    /// The menu's "Open in window" (the toolbar's button of the same name comes first).
+    fn click_menu_open_in_window(gui: &mut Gui) {
+        let items =
+            gui.harness.get_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Open in window"));
+        items.last().expect("menu item").simulate_click();
+        gui.run();
+    }
+
     let mut gui = longley_bivariate();
     let id = shown(&gui).id;
     let report = report_id(&gui);
     gui.click("⋯ Options");
-    gui.click("Open in new window");
+    click_menu_open_in_window(&mut gui);
     assert!(gui.app().in_window(id, View::Report(report)));
     let report_title = title(&gui, View::Report(report));
     let window = gui.window(&report_title);
@@ -157,12 +165,12 @@ fn report_pops_out_from_its_options_menu() {
     assert!(!gui.shows("This report is in its own window."));
 
     gui.click("⋯ Options");
-    gui.click("Open in new window");
+    click_menu_open_in_window(&mut gui);
     gui.press("Bring back here");
     assert!(!gui.app().in_window(id, View::Report(report)));
     // A removed report's window goes with it.
     gui.click("⋯ Options");
-    gui.click("Open in new window");
+    click_menu_open_in_window(&mut gui);
     gui.app_mut().documents[0].reports[0].remove_requested = true;
     gui.run();
     assert!(gui.app().windows.is_empty());
@@ -230,7 +238,7 @@ fn a_window_makes_its_dataset_the_command_target() {
     let a_cell = gui.app().documents[a].table.column(0).unwrap().cell_text(0);
     gui.app_mut().documents[b].workspace = Workspace::Data;
     gui.run();
-    gui.click("New window");
+    gui.click("Open in window");
     assert!(gui.app().in_window(b_id, View::Data));
     // The main window goes back to the first dataset, showing only its results.
     gui.perform(Action::Activate(a));
@@ -242,7 +250,7 @@ fn a_window_makes_its_dataset_the_command_target() {
     use_window(&mut gui, &data_title);
     assert_eq!(gui.app().shown, a, "the main window still shows the first dataset");
     assert_eq!(gui.app().active, b, "commands act on the window's dataset");
-    assert!(gui.shows("From the window you used last; menus act on this dataset"));
+    assert!(gui.shows(&format!("Of {b_name}, from the window you used last; menus act on this table")));
     gui.shot("windows-command-target");
 
     // An edit, then ⌘Z in the window, undoes it in that dataset.
@@ -308,7 +316,7 @@ fn graph_canvas_window_has_its_own_column_list() {
         let window = gui.window(&graph_title);
         assert!(window.query_by_label("Drag onto a shelf").is_some());
         let column = window.get_all_by_label("GNP").next().expect("GNP in the column list");
-        let shelf = window.get_by_label("Horizontal axis");
+        let shelf = window.get_by_label("X axis");
         (rect(&column), rect(&shelf))
     };
     gui.drag(column.center(), shelf.center() + egui::vec2(40.0, 0.0));
@@ -361,7 +369,7 @@ fn side_by_side_with_results_away_fills_the_width_with_the_grid() {
     let mut gui = Gui::with_sample("Longley");
     let id = shown(&gui).id;
     assert_eq!(shown(&gui).workspace, Workspace::SideBySide);
-    gui.click("New window");
+    gui.click("Open in window");
     assert!(gui.app().in_window(id, View::Results));
     if gui.shows("Got it") {
         gui.click("Got it");
@@ -390,4 +398,31 @@ fn side_by_side_with_results_away_fills_the_width_with_the_grid() {
     gui.click("Back to main window");
     assert!(!gui.app().in_window(id, View::Results));
     assert!(!gui.shows("The results are in their own window"));
+}
+
+/// A table and a report with a view in a window of their own keep the
+/// sidebar's width: their names are cut to leave room for the window mark
+/// beside them, rather than the mark pushing the sidebar wider on every
+/// frame (as it did while the pointer moved).
+#[test]
+fn window_marks_do_not_widen_the_sidebar() {
+    let mut gui = Gui::with_sample("Catalyst factorial");
+    let id = shown(&gui).id;
+    let report = report_id(&gui);
+    // The sidebar's Open… button sits at its right edge.
+    let edge = |gui: &Gui| rect(&gui.widget("Open…")).right();
+    let before = edge(&gui);
+    assert!(
+        shown(&gui).reports[0].title().len() > 60,
+        "the report's title is wider than the sidebar, so the sidebar cuts it"
+    );
+    gui.perform(Action::PopOut { doc: id, view: View::Report(report) });
+    assert!(gui.harness.query_all_by_label("In its own window").count() >= 2, "the table and the report are marked");
+    for step in 0..12 {
+        let pos = egui::pos2(600.0 + 10.0 * step as f32, 400.0);
+        gui.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        gui.harness.step();
+    }
+    gui.run();
+    assert!((edge(&gui) - before).abs() < 0.5, "the sidebar kept its width: {before} → {}", edge(&gui));
 }

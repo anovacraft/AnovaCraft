@@ -249,7 +249,11 @@ fn poisson_random_intercept_matches_pymc() {
         autoscale: false,
         ..Priors::default()
     };
-    let fit = fit_bayes_glm(&m, &priors, &long_run(13), 0.95).unwrap();
+    // The group effects' SDs ride on the heavy right tail of SD(Intercept | g),
+    // so their Monte Carlo spread is several times their MCSE suggests: at 5,000
+    // draws per chain, seeds 13-18 gave g[3]'s SD from 0.475 to 0.507. Four
+    // times the draws halves that spread, inside the 5% allowance for any seed.
+    let fit = fit_bayes_glm(&m, &priors, &NutsSettings { draws: 20000, ..long_run(13) }, 0.95).unwrap();
     check(
         &fit,
         &[

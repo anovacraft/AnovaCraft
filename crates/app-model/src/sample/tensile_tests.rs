@@ -3,6 +3,7 @@
 //! formatted graph and a linear model, the last with its columns named
 //! differently.
 
+use stat_core::portable::PortableMath;
 use super::{col, round_to, table};
 use crate::LinearModelSpec;
 use crate::ReportOptions;
@@ -28,7 +29,7 @@ fn batch(name: &str, seed: u64, modulus: f64, yield_mpa: f64, names: [&str; 3]) 
         for k in 0..=20 {
             let e = f64::from(k) * 0.1;
             let elastic_end = y / modulus;
-            let sigma = if e <= elastic_end { modulus * e } else { y + 180.0 * (e - elastic_end).powf(0.45) };
+            let sigma = if e <= elastic_end { modulus * e } else { y + 180.0 * (e - elastic_end).p_powf(0.45) };
             specimen.push(format!("{}{s}", &name[name.len() - 1..]));
             strain.push(round_to(e, 2));
             stress.push(round_to(sigma + 3.0 * rng.normal(), 1));

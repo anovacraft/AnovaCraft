@@ -69,7 +69,7 @@ pub(crate) fn split_by_group(
         Some(g) => Some(table.column(g).ok_or_else(|| invalid("no such column"))?),
         None => None,
     };
-    let mut labels: Vec<String> = Vec::new();
+    let mut index = crate::level_index::LevelIndex::default();
     let mut members: Vec<Vec<(usize, f64)>> = Vec::new();
     for r in 0..table.n_rows() {
         if states.is_excluded(r) || !values[r].is_finite() {
@@ -79,13 +79,13 @@ pub(crate) fn split_by_group(
         if group_col.is_some() && label.is_empty() {
             continue;
         }
-        let g = labels.iter().position(|l| *l == label).unwrap_or_else(|| {
-            labels.push(label);
+        let (g, new) = index.numbered(&label);
+        if new {
             members.push(Vec::new());
-            labels.len() - 1
-        });
+        }
         members[g].push((r, values[r]));
     }
+    let labels = index.into_names();
     let mut order: Vec<usize> = (0..labels.len()).collect();
     order.sort_by(|&a, &b| natural_order(&labels[a], &labels[b]));
     Ok((
@@ -583,7 +583,7 @@ impl GroupComparison {
             return Err(invalid("a comparison needs at least two groups with values"));
         }
         let groups: Vec<Vec<f64>> = members.iter().map(|m| values(m)).collect();
-        let pairwise = (groups.len() >= 3).then(|| compare_all_pairs(&groups, request.method, request.level));
+        let pairwise = (groups.len() >= 3).then(|| all_pairs_for_report(&groups, request.method, request.level));
         Ok(Self { request: request.clone(), value_name, group_name, labels, members, pairwise })
     }
 
@@ -848,12 +848,20 @@ pub(crate) fn equal_variances_section(groups: &[Vec<f64>], title: &str) -> Repor
                     format_p_value(f.p_value),
                 ]);
             }
-            t.push([
-                "Bartlett (assumes normality)".to_owned(),
-                format!("χ² = {}", format_number(v.bartlett.statistic, DIGITS)),
-                format_number(v.bartlett.df, 4),
-                format_p_value(v.bartlett.p_value),
-            ]);
+            match v.bartlett {
+                Some(b) => t.push([
+                    "Bartlett (assumes normality)".to_owned(),
+                    format!("χ² = {}", format_number(b.statistic, DIGITS)),
+                    format_number(b.df, 4),
+                    format_p_value(b.p_value),
+                ]),
+                None => t.push([
+                    "Bartlett (assumes normality)".to_owned(),
+                    "not available: a group has no spread".to_owned(),
+                    String::new(),
+                    String::new(),
+                ]),
+            }
         }
         Err(e) => t.push(["Equal variances".to_owned(), format!("not available: {e}"), String::new(), String::new()]),
     }
@@ -910,6 +918,28 @@ pub(crate) fn median_test_section(
         ),
         SectionContent::Table(t),
     )
+}
+
+/// Most groups compared in all pairs: 100 groups are 4,950 pairs, and each
+/// pair's p-value is an integral, so a grouping column with hundreds of
+/// levels would stall the report (and give a table nobody can read).
+pub(crate) const MAX_ALL_PAIRS_GROUPS: usize = 100;
+
+/// [`compare_all_pairs`] for a report, refusing more than
+/// [`MAX_ALL_PAIRS_GROUPS`] groups with a message the report shows.
+pub(crate) fn all_pairs_for_report<G: AsRef<[f64]> + Sync>(
+    groups: &[G],
+    method: ComparisonMethod,
+    level: f64,
+) -> stat_core::Result<Vec<stat_inference::multiple::PairwiseComparison>> {
+    if groups.len() > MAX_ALL_PAIRS_GROUPS {
+        return Err(invalid(format!(
+            "{} groups; comparisons of all pairs take at most {MAX_ALL_PAIRS_GROUPS}. Group by a column with \
+             fewer levels",
+            groups.len()
+        )));
+    }
+    compare_all_pairs(groups, method, level)
 }
 
 /// Most groups compared with a control: each adjusted p-value is a double
@@ -1317,7 +1347,7 @@ impl PairedComparison {
                     return Err(invalid("the condition column needs at least two levels"));
                 }
                 let subj_col = table.column(*subject).ok_or_else(|| invalid("no such column"))?;
-                let mut ids: Vec<String> = Vec::new();
+                let mut index = crate::level_index::LevelIndex::default();
                 let mut cells: Vec<Vec<Option<(usize, f64)>>> = Vec::new();
                 for (c, m) in members.iter().enumerate() {
                     for &(row, v) in m {
@@ -1325,11 +1355,10 @@ impl PairedComparison {
                         if id.is_empty() {
                             continue;
                         }
-                        let s = ids.iter().position(|x| *x == id).unwrap_or_else(|| {
-                            ids.push(id.clone());
+                        let (s, new) = index.numbered(&id);
+                        if new {
                             cells.push(vec![None; conds.len()]);
-                            ids.len() - 1
-                        });
+                        }
                         if cells[s][c].is_some() {
                             return Err(invalid(format!(
                                 "subject {id:?} has more than one value for condition {:?}",
@@ -1340,7 +1369,7 @@ impl PairedComparison {
                     }
                 }
                 let mut subjects = Vec::new();
-                for (id, row) in ids.into_iter().zip(cells) {
+                for (id, row) in index.into_names().into_iter().zip(cells) {
                     if row.iter().all(Option::is_some) {
                         subjects.push((id, row.into_iter().flatten().collect()));
                     } else {
@@ -1535,10 +1564,12 @@ impl PairedComparison {
         ));
         // Pairwise paired t tests, Holm-adjusted.
         let mut list = Vec::new();
+        let mut untested = Vec::new();
         for i in 0..k {
             for j in i + 1..k {
-                if let Ok(t) = paired_t(&cols[i], &cols[j], 0.0, r.level, Alternative::TwoSided) {
-                    list.push(PairwiseComparison {
+                match paired_t(&cols[i], &cols[j], 0.0, r.level, Alternative::TwoSided) {
+                    Err(e) => untested.push(format!("{} – {}: {e}", self.conditions[i], self.conditions[j])),
+                    Ok(t) => list.push(PairwiseComparison {
                         first: i,
                         second: j,
                         difference: t.estimate,
@@ -1547,7 +1578,7 @@ impl PairedComparison {
                         df: t.df.unwrap_or(f64::NAN),
                         p_value: t.p_value,
                         confidence_interval: t.confidence_interval,
-                    });
+                    }),
                 }
             }
         }
@@ -1560,6 +1591,16 @@ impl PairedComparison {
             "All Pairs of Conditions: paired t, Holm-adjusted p (unadjusted intervals)",
             SectionContent::Table(pairwise_table(&self.conditions, &list, ComparisonMethod::HolmT, r.level)),
         ));
+        if !untested.is_empty() {
+            out.push(section(
+                SectionKind::PairwiseComparisons,
+                "Pairs Not Tested",
+                SectionContent::Note(format!(
+                    "These pairs could not be tested and are left out of the Holm adjustment: {}.",
+                    untested.join("; ")
+                )),
+            ));
+        }
         // Profiles: one thin line per subject across conditions; means as the fit line.
         let mut points = Vec::new();
         let mut membership = Vec::new();
@@ -1666,6 +1707,19 @@ mod tests {
         assert!(start.elapsed().as_secs() < 5);
         let SectionContent::Note(text) = &out[0].content else { panic!("expected a note") };
         assert!(text.contains("the limit is 100"), "{text}");
+    }
+
+    /// Comparisons of all pairs stop at 100 groups with a message, instead of
+    /// computing tens of thousands of pairs.
+    #[test]
+    fn all_pairs_group_limit() {
+        let many = MAX_ALL_PAIRS_GROUPS + 1;
+        let groups: Vec<Vec<f64>> = (0..many).map(|g| vec![g as f64, g as f64 + 1.0, g as f64 + 3.0]).collect();
+        let start = std::time::Instant::now();
+        let e = all_pairs_for_report(&groups, ComparisonMethod::GamesHowell, 0.95).unwrap_err().to_string();
+        assert!(start.elapsed().as_secs() < 1);
+        assert!(e.contains("at most 100"), "{e}");
+        assert_eq!(all_pairs_for_report(&groups[..4], ComparisonMethod::GamesHowell, 0.95).unwrap().len(), 6);
     }
 
     const SLEEP_1: [f64; 10] = [0.7, -1.6, -0.2, -1.2, -0.1, 3.4, 3.7, 0.8, 0.0, 2.0];
@@ -1856,6 +1910,32 @@ mod tests {
         assert_eq!(tests.rows[3][3], "0.8826");
         assert_eq!(tests.rows[4][1], "χ² = 8.3333", "Friedman (SciPy: 8.3333)");
         assert_eq!(table_of(&s, SectionKind::PairwiseComparisons).rows.len(), 3);
+        assert!(!s.iter().any(|x| x.title == "Pairs Not Tested"));
+    }
+
+    /// A pair whose differences are all equal has no paired t test; it is
+    /// named in a note instead of vanishing from the comparisons.
+    #[test]
+    fn untestable_pairs_of_conditions_are_named() {
+        let a = [8.0, 9.1, 7.5, 8.8, 9.5, 7.9];
+        let c = [6.1, 7.0, 6.8, 7.9, 7.2, 7.1];
+        let cols = vec![
+            Column::numeric("A", a.to_vec()),
+            Column::numeric("B", a.iter().map(|v| v + 1.0).collect()),
+            Column::numeric("C", c.to_vec()),
+        ];
+        let t = DataTable::new("rm", cols).unwrap();
+        let r = PairedComparison::run(
+            &t,
+            &RowStateManager::new(6),
+            &PairedRequest::new(PairedLayout::Columns(vec![0, 1, 2])),
+        )
+        .unwrap();
+        let s = r.sections();
+        assert_eq!(table_of(&s, SectionKind::PairwiseComparisons).rows.len(), 2);
+        let note = s.iter().find(|x| x.title == "Pairs Not Tested").expect("a note");
+        let SectionContent::Note(text) = &note.content else { panic!() };
+        assert!(text.contains("A – B"), "{text}");
     }
 
     /// Hsu's comparisons with the best in the group report (engine values

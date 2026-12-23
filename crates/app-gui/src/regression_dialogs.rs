@@ -3,6 +3,7 @@
 
 use crate::dialog_kit::ComboExt as _;
 use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
+use crate::regression_model_dialog::{ModelDialog, ModelFamily};
 use crate::report_view::ReportRequest;
 use app_model::{
     DoseResponseRequest, DoseScale, Link, MethodComparisonRequest, SavedReport, ShelfLifeRequest, StabilityTimeUnit,
@@ -60,6 +61,8 @@ pub enum RegressionKind {
     DoseResponse(DoseDialog),
     MethodComparison(MethodDialog),
     ShelfLife(ShelfDialog),
+    /// Count, beta, Tweedie, Firth logistic, quantile or robust regression.
+    Model(Box<ModelDialog>),
 }
 
 #[derive(Clone)]
@@ -125,6 +128,11 @@ impl RegressionDialog {
         }
     }
 
+    /// Count, beta, Tweedie, Firth logistic, quantile or robust regression.
+    pub fn model(family: ModelFamily) -> Self {
+        Self { edit: None, kind: RegressionKind::Model(Box::new(ModelDialog::new(family))) }
+    }
+
     /// The dialog filled from a saved dose–response, method comparison or
     /// shelf-life report.
     pub fn from_saved(saved: &SavedReport, table: &DataTable) -> Option<Self> {
@@ -169,6 +177,9 @@ impl RegressionDialog {
                     future_batch: r.future_batch,
                 })
             }
+            SavedReport::RegressionModel { request, .. } => {
+                RegressionKind::Model(Box::new(ModelDialog::from_request(request, table)))
+            }
             _ => return None,
         };
         Some(Self { edit: None, kind })
@@ -179,6 +190,7 @@ impl RegressionDialog {
             RegressionKind::DoseResponse(_) => "Dose–response (probit) analysis",
             RegressionKind::MethodComparison(_) => "Method comparison",
             RegressionKind::ShelfLife(_) => "Shelf life",
+            RegressionKind::Model(ref d) => d.family.title(),
         }
     }
 
@@ -188,6 +200,7 @@ impl RegressionDialog {
             RegressionKind::DoseResponse(_) => Self::dose_response(),
             RegressionKind::MethodComparison(_) => Self::method_comparison(),
             RegressionKind::ShelfLife(_) => Self::shelf_life(),
+            RegressionKind::Model(ref d) => Self::model(d.family),
         }
     }
 
@@ -197,6 +210,7 @@ impl RegressionDialog {
             RegressionKind::DoseResponse(d) => d.contents(ui, table),
             RegressionKind::MethodComparison(d) => d.contents(ui, table),
             RegressionKind::ShelfLife(d) => d.contents(ui, table),
+            RegressionKind::Model(d) => d.contents(ui, table),
         });
         match outcome {
             Outcome::Reset => {
@@ -224,6 +238,7 @@ impl Remember for RegressionDialog {
             RegressionKind::DoseResponse(d) => (d.dose, d.response) = (first, second),
             RegressionKind::MethodComparison(d) => (d.reference, d.test) = (first, second),
             RegressionKind::ShelfLife(d) => (d.time, d.response) = (first, second),
+            RegressionKind::Model(d) => d.prefill(columns, table),
         }
     }
 }
@@ -334,8 +349,8 @@ impl MethodDialog {
             ui.end_row();
             ui.label("Fits:");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.deming, "Deming");
-                ui.checkbox(&mut self.passing_bablok, "Passing–Bablok");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.deming, "Deming"));
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.passing_bablok, "Passing–Bablok"));
             });
             ui.end_row();
         });
@@ -425,10 +440,10 @@ impl ShelfDialog {
                 .response
                 .on_hover_text("ICH Q1E allows a shelf life of at most twice the data and 12 months beyond them");
             ui.end_row();
-            ui.checkbox(&mut self.use_lower, "Lower limit:");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_lower, "Lower limit:"));
             ui.add_enabled(self.use_lower, egui::DragValue::new(&mut self.lower).speed(0.1));
             ui.end_row();
-            ui.checkbox(&mut self.use_upper, "Upper limit:");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_upper, "Upper limit:"));
             ui.add_enabled(self.use_upper, egui::DragValue::new(&mut self.upper).speed(0.1));
             ui.end_row();
         });

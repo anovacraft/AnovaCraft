@@ -32,6 +32,7 @@
 //! * [`correlation`] — Pearson and Spearman correlation with inference.
 //! * [`error`] — the [`StatError`] type shared by the workspace.
 
+pub mod accuracy;
 pub mod box_cox;
 pub mod catalog;
 pub mod correlation;
@@ -43,15 +44,18 @@ pub mod eigen;
 pub mod error;
 pub mod interrupt;
 pub mod matrix;
+pub mod multiplicity;
 pub mod noncentral;
 pub mod normality;
 pub mod ode;
 pub mod optimize;
+pub mod portable;
 pub mod qr;
 pub mod quadrature;
 pub mod ranking;
 pub mod rng;
 pub mod special;
+pub mod stem_leaf;
 pub mod studentized_range;
 pub mod summation;
 pub mod svd;

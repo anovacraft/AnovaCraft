@@ -444,6 +444,25 @@ impl SurfaceModel for ForestAnalysis {
         })
     }
 
+    fn tree_shapley(&self, points: &[Vec<TermValue>]) -> Option<crate::model_explanation::TreeShapley> {
+        let p = self.predictors.len();
+        let mut expected = f64::NAN;
+        let values = points
+            .iter()
+            .map(|s| {
+                let (phi, e) = stat_predictive::explain::forest_tree_shap(
+                    &self.forest,
+                    if self.is_classification() { self.profile_class } else { 0 },
+                    &|j| s.get(j).map_or(stat_predictive::Value::Missing, |v| setting_value(&self.features[j], v)),
+                    p,
+                );
+                expected = e;
+                phi
+            })
+            .collect();
+        Some(crate::model_explanation::TreeShapley { values, expected, scale: None })
+    }
+
     fn profile_note(&self) -> Option<String> {
         Some(format!(
             "Average of {} trees, so predictions change in many small steps; no confidence bands.{}",

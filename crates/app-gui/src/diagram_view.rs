@@ -8,6 +8,7 @@ use app_model::{CauseEffectDiagram, SectionKind};
 use eframe::egui::{self, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, vec2};
 use stat_data::{RowStateManager, SelectionMode};
 
+use crate::menus::ContextMenuExt as _;
 use crate::theme;
 
 /// Screen pixels per layout point.
@@ -114,7 +115,7 @@ pub(crate) fn show(
             rows.select(n.rows.iter().copied().filter(|&r| r < count), mode);
         }
     }
-    response.context_menu(|ui| {
+    response.styled_context_menu(|ui| {
         crate::report_view::save_figure_items(ui, report, title, "The diagram as shown.", &|format| {
             Some(app_model::report_figure::fishbone_figure(d, title, format))
         });

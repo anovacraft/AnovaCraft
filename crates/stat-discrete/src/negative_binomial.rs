@@ -21,6 +21,7 @@
 
 use stat_core::distributions::{ContinuousDistribution, Normal};
 use stat_core::special::{digamma, ln_gamma, trigamma};
+use stat_core::portable::PortableMath;
 use stat_core::{Matrix, QrDecomposition, Result, StatError};
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -129,6 +130,7 @@ pub fn fit_negative_binomial(x: &Matrix, y: &[f64], options: &NegativeBinomialOp
         return Err(invalid("every count is zero"));
     }
     let design = |i: usize, j: usize| if options.intercept && j == 0 { 1.0 } else { x[(i, j - off)] };
+    crate::ml_support::check_full_rank(design, n, p)?;
 
     // Poisson start (θ = ∞), then alternate θ and β.
     let (mut beta, mut mu) = irls(&design, y, n, p, f64::INFINITY, None)?;
@@ -266,17 +268,67 @@ fn moment_theta(y: &[f64], mu: &[f64], p: usize) -> f64 {
     if s > 0.0 { n / s } else { 1.0 }
 }
 
-fn theta_score(y: &[f64], mu: &[f64], t: f64) -> f64 {
-    y.iter()
-        .zip(mu)
-        .map(|(&yi, &m)| digamma(t + yi) - digamma(t) + t.ln() + 1.0 - (t + m).ln() - (yi + t) / (m + t))
-        .sum()
+/// Largest count whose `ψ(θ + y) − ψ(θ)` is summed term by term.
+const DIRECT_SUM_MAX: f64 = 64.0;
+
+/// Smallest `θ` at which larger counts use the asymptotic difference.
+const ASYMPTOTIC_MIN: f64 = 20.0;
+
+/// `Dₖ = t⁻ᵏ − (t + y)⁻ᵏ = −expm1(−k·ln(1 + y/t))/tᵏ`, free of cancellation.
+fn power_difference(t: f64, r: f64, k: i32) -> f64 {
+    -(-f64::from(k) * r).exp_m1() / t.powi(k)
 }
 
+/// `ψ(t + y) − ψ(t)`: for a small whole count `y` the exact sum
+/// `Σ_{k<y} 1/(t + k)`; for a larger count at `t ≥ 20` the difference of
+/// the asymptotic series `ψ(x) ~ ln x − 1/(2x) − Σ B₂ₖ/(2k x²ᵏ)` term by
+/// term, `ln(1 + y/t) + D₁/2 + D₂/12 − D₄/120 + D₆/252 − D₈/240` (the next
+/// term is below 10⁻¹⁴), which keeps its relative accuracy when `t` is huge
+/// (where two digammas would cancel); otherwise the digammas themselves,
+/// which do not cancel there (`ψ(t + 64) − ψ(t) > 1.2` for `t < 20`). The
+/// cost no longer grows with the count.
+fn digamma_difference(t: f64, y: f64) -> f64 {
+    if y == y.floor() && y <= DIRECT_SUM_MAX {
+        (0..y as usize).map(|k| 1.0 / (t + k as f64)).sum()
+    } else if t >= ASYMPTOTIC_MIN {
+        let r = (y / t).ln_1p();
+        let d = |k| power_difference(t, r, k);
+        r + d(1) / 2.0 + d(2) / 12.0 - d(4) / 120.0 + d(6) / 252.0 - d(8) / 240.0
+    } else {
+        digamma(t + y) - digamma(t)
+    }
+}
+
+/// `ψ′(t + y) − ψ′(t)`, as [`digamma_difference`]: the series
+/// `ψ′(x) ~ 1/x + 1/(2x²) + Σ B₂ₖ/x²ᵏ⁺¹` gives
+/// `−[D₁ + D₂/2 + D₃/6 − D₅/30 + D₇/42 − D₉/30]`.
+fn trigamma_difference(t: f64, y: f64) -> f64 {
+    if y == y.floor() && y <= DIRECT_SUM_MAX {
+        -(0..y as usize).map(|k| 1.0 / (t + k as f64).powi(2)).sum::<f64>()
+    } else if t >= ASYMPTOTIC_MIN {
+        let r = (y / t).ln_1p();
+        let d = |k| power_difference(t, r, k);
+        -(d(1) + d(2) / 2.0 + d(3) / 6.0 - d(5) / 30.0 + d(7) / 42.0 - d(9) / 30.0)
+    } else {
+        trigamma(t + y) - trigamma(t)
+    }
+}
+
+/// `∂ℓ/∂θ = Σ ψ(θ + y) − ψ(θ) + ln θ + 1 − ln(θ + μ) − (y + θ)/(μ + θ)`,
+/// written as `Σ [ψ(θ + y) − ψ(θ)] − ln(1 + μ/θ) + (μ − y)/(μ + θ)` so that
+/// no term is a difference of nearly equal numbers. Without that, the
+/// score at a large θ (data with little overdispersion) is rounding noise
+/// whose sign, and so the Newton path, differs between maths libraries.
+fn theta_score(y: &[f64], mu: &[f64], t: f64) -> f64 {
+    y.iter().zip(mu).map(|(&yi, &m)| digamma_difference(t, yi) - (m / t).p_ln_1p() + (m - yi) / (m + t)).sum()
+}
+
+/// `−∂²ℓ/∂θ² = Σ −[ψ′(θ + y) − ψ′(θ)] − μ/(θ(μ + θ)) + (μ − y)/(μ + θ)²`
+/// (the same cancellation-free arrangement as [`theta_score`]).
 fn theta_information(y: &[f64], mu: &[f64], t: f64) -> f64 {
     y.iter()
         .zip(mu)
-        .map(|(&yi, &m)| -trigamma(t + yi) + trigamma(t) - 1.0 / t + 2.0 / (m + t) - (yi + t) / (m + t).powi(2))
+        .map(|(&yi, &m)| -trigamma_difference(t, yi) - m / (t * (m + t)) + (m - yi) / (m + t).powi(2))
         .sum()
 }
 
@@ -330,4 +382,85 @@ pub fn negative_binomial_lr_test(
     let chi2 = (2.0 * (full.log_likelihood - reduced.log_likelihood)).max(0.0);
     let p = stat_core::distributions::ChiSquared::new(df as f64)?.sf(chi2)?;
     Ok((chi2, df, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The series and digamma forms equal the exact sums Σ 1/(t + k) and
+    /// −Σ 1/(t + k)² (summed from the smallest term up) for counts 65 to
+    /// 10⁵ and θ from 10⁻³ to 10¹², where the digammas alone cancel.
+    #[test]
+    fn digamma_differences_match_exact_sums() {
+        for t in [1e-3, 0.5, 7.0, 19.9, 20.0, 35.0, 1e3, 1e6, 1e9, 1e12] {
+            for y in [65.0, 100.0, 1234.0, 10_000.0, 100_000.0] {
+                let n = y as usize;
+                let psi: f64 = (0..n).rev().map(|k| 1.0 / (t + k as f64)).sum();
+                let tri: f64 = -(0..n).rev().map(|k| 1.0 / (t + k as f64).powi(2)).sum::<f64>();
+                let (a, b) = (digamma_difference(t, y), trigamma_difference(t, y));
+                assert!((a - psi).abs() <= 1e-12 * psi.abs(), "ψ t={t} y={y}: {a} vs {psi}");
+                assert!((b - tri).abs() <= 1e-12 * tri.abs(), "ψ′ t={t} y={y}: {b} vs {tri}");
+            }
+        }
+    }
+
+    /// Counts with almost no overdispersion (a gene of the transcript-counts
+    /// sample), treatment and batch effects.
+    fn underdispersed() -> (Matrix, Matrix, Vec<f64>) {
+        let y = vec![
+            1., 8., 6., 7., 4., 6., 5., 4., 5., 4., 4., 6., 4., 10., 5., 5., 15., 8., 6., 6., 10., 4., 5., 8.,
+        ];
+        let mut full = Matrix::zeros(24, 3);
+        let mut reduced = Matrix::zeros(24, 2);
+        for i in 0..24 {
+            full[(i, 0)] = if i >= 12 { 1.0 } else { 0.0 };
+            for (j, b) in [1, 2].into_iter().enumerate() {
+                let v = if i % 3 == b { 1.0 } else { 0.0 };
+                full[(i, j + 1)] = v;
+                reduced[(i, j)] = v;
+            }
+        }
+        (full, reduced, y)
+    }
+
+    #[test]
+    fn shape_score_matches_the_digamma_form_and_stays_signed_at_large_shapes() {
+        let (_, _, y) = underdispersed();
+        let mu: Vec<f64> = (0..y.len()).map(|i| 5.0 + (i % 5) as f64).collect();
+        for t in [0.7, 3.0, 40.0] {
+            let direct: f64 = y
+                .iter()
+                .zip(&mu)
+                .map(|(&yi, &m)| digamma(t + yi) - digamma(t) + t.ln() + 1.0 - (t + m).ln() - (yi + t) / (m + t))
+                .sum();
+            assert!((theta_score(&y, &mu, t) - direct).abs() < 1e-11 * (1.0 + direct.abs()), "{t}");
+            let info: f64 = y
+                .iter()
+                .zip(&mu)
+                .map(|(&yi, &m)| -trigamma(t + yi) + trigamma(t) - 1.0 / t + 2.0 / (m + t) - (yi + t) / (m + t).powi(2))
+                .sum();
+            assert!((theta_information(&y, &mu, t) - info).abs() < 1e-10 * (1.0 + info.abs()), "{t}");
+        }
+        // About the treatment and batch means these counts spread less than
+        // Poisson, so the likelihood rises toward θ = ∞ at every θ; the score
+        // keeps that sign even where the digamma form is rounding noise.
+        let (full, _, _) = underdispersed();
+        let fit = fit_negative_binomial(&full, &y, &NegativeBinomialOptions::default()).unwrap();
+        for t in [1e2, 1e4, 1e6, 1e7, 5e7] {
+            assert!(theta_score(&y, &fit.fitted, t) > 0.0, "{t}");
+        }
+    }
+
+    #[test]
+    fn no_overdispersion_reaches_the_shape_limit_and_keeps_its_test() {
+        let (full, reduced, y) = underdispersed();
+        let f = fit_negative_binomial(&full, &y, &NegativeBinomialOptions::default()).unwrap();
+        assert_eq!(f.theta, MAX_THETA);
+        assert!(!f.warnings.is_empty());
+        let r = fit_negative_binomial(&reduced, &y, &NegativeBinomialOptions::default()).unwrap();
+        let (chi2, df, p) = negative_binomial_lr_test(&f, &r).unwrap();
+        assert_eq!(df, 1);
+        assert!(chi2 > 0.0 && p > 0.0 && p < 0.1, "{chi2} {p}");
+    }
 }

@@ -188,10 +188,12 @@ pub fn can_bootstrap(saved: &SavedReport) -> bool {
         && !saved.columns().is_empty()
 }
 
-/// Value of the `(row, column)` cell of `table` (first row with that label).
-fn lookup(table: &TextTable, row: &str, column: &str) -> Option<f64> {
+/// Value of the `(row, column)` cell of `table`, in the `occurrence`-th
+/// (from 0) row with that label: tables whose first column repeats keep
+/// each of their rows apart.
+fn lookup(table: &TextTable, row: &str, occurrence: usize, column: &str) -> Option<f64> {
     let j = table.columns.iter().position(|c| c == column)?;
-    table.rows.iter().find(|r| r[0] == row).and_then(|r| cell_value(&r[j]))
+    table.rows.iter().filter(|r| r[0] == row).nth(occurrence).and_then(|r| cell_value(&r[j]))
 }
 
 /// The rows of `table` at positions `rows` (repeats allowed), as a new table
@@ -281,7 +283,23 @@ impl BootstrapAnalysis {
         // A report's own row filter limits the rows resampled.
         let filtered = request.report.scope().and_then(|scope| scope.apply(table, states));
         let states = filtered.as_ref().unwrap_or(states);
-        let original = crate::run_report(&request.report, table, states)?;
+        // Rows used: included, with a value in every column the report uses.
+        // The estimate is computed on these same rows, so the bias compares
+        // like with like.
+        let used_columns: Vec<&Column> = request.columns().iter().filter_map(|&c| table.column(c)).collect();
+        let used: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| !states.is_excluded(r) && used_columns.iter().all(|c| !c.level_text(r).is_empty()))
+            .collect();
+        if used.len() < 2 {
+            return Err(invalid("the bootstrap needs at least two rows with values in the report's columns"));
+        }
+        let mut used_states = states.clone();
+        let mut is_used = vec![false; table.n_rows()];
+        for &r in &used {
+            is_used[r] = true;
+        }
+        used_states.set_excluded((0..table.n_rows()).filter(|&r| !is_used[r] && !states.is_excluded(r)), true);
+        let original = crate::run_report(&request.report, table, &used_states)?;
         let section_table = find_table(&original.sections, &request.section)
             .ok_or_else(|| invalid(format!("the report has no table titled {:?}", request.section)))?;
         let rows: Vec<String> = if request.rows.is_empty() {
@@ -289,12 +307,17 @@ impl BootstrapAnalysis {
         } else {
             request.rows.clone()
         };
-        let mut cells: Vec<(String, String, f64)> = Vec::new();
+        // (row label, its occurrence, column, estimate); a label that repeats
+        // in the table names each of its rows.
+        let mut cells: Vec<(String, usize, String, f64)> = Vec::new();
         for row in &rows {
-            for column in &request.columns {
-                if let Some(v) = lookup(section_table, row, column) {
-                    if !cells.iter().any(|c| c.0 == *row && c.1 == *column) {
-                        cells.push((row.clone(), column.clone(), v));
+            let repeats = section_table.rows.iter().filter(|r| r[0] == *row).count();
+            for occurrence in 0..repeats {
+                for column in &request.columns {
+                    if let Some(v) = lookup(section_table, row, occurrence, column)
+                        && !cells.iter().any(|c| c.0 == *row && c.1 == occurrence && c.2 == *column)
+                    {
+                        cells.push((row.clone(), occurrence, column.clone(), v));
                     }
                 }
             }
@@ -304,14 +327,6 @@ impl BootstrapAnalysis {
                 "no numeric cells of {:?} match the chosen rows and columns",
                 request.section
             )));
-        }
-        // Rows used: included, with a value in every column the report uses.
-        let used_columns: Vec<&Column> = request.columns().iter().filter_map(|&c| table.column(c)).collect();
-        let used: Vec<usize> = (0..table.n_rows())
-            .filter(|&r| !states.is_excluded(r) && used_columns.iter().all(|c| !c.level_text(r).is_empty()))
-            .collect();
-        if used.len() < 2 {
-            return Err(invalid("the bootstrap needs at least two rows with values in the report's columns"));
         }
         let (codes, strata) = match request.stratify {
             None => (None, None),
@@ -336,7 +351,7 @@ impl BootstrapAnalysis {
             let t = take_rows(table, &picked).ok()?;
             let computed = crate::run_report(&request.report, &t, &RowStateManager::new(t.n_rows())).ok()?;
             let tt = find_table(&computed.sections, &request.section)?;
-            Some(cells.iter().map(|(r, c, _)| lookup(tt, r, c)).collect())
+            Some(cells.iter().map(|(r, k, c, _)| lookup(tt, r, *k, c)).collect())
         };
         let n = used.len();
         let reps = bootstrap_map(n, codes.as_deref(), request.replicates, request.seed, evaluate)?;
@@ -344,7 +359,8 @@ impl BootstrapAnalysis {
         let jack = (n <= JACKKNIFE_LIMIT).then(|| jackknife_map(n, evaluate)).transpose()?;
         let jackknife_failures = jack.as_ref().map(|j| j.iter().filter(|r| r.is_none()).count());
         let mut statistics = Vec::new();
-        for (k, (row, column, estimate)) in cells.iter().enumerate() {
+        for (k, (row, occurrence, column, estimate)) in cells.iter().enumerate() {
+            let row = if *occurrence == 0 { row.clone() } else { format!("{row} ({})", occurrence + 1) };
             let values: Vec<f64> = reps.iter().map(|r| r.as_ref().and_then(|v| v[k]).unwrap_or(f64::NAN)).collect();
             // BCa needs every jackknife value.
             let jack_k: Option<Vec<f64>> =
@@ -352,7 +368,7 @@ impl BootstrapAnalysis {
             let summary = summarize(*estimate, &values, jack_k.as_deref(), codes.as_deref(), request.level)
                 .map_err(|e| invalid(format!("{row} · {column}: {e}")))?;
             statistics.push(BootstrapStatistic {
-                row: row.clone(),
+                row,
                 column: column.clone(),
                 summary,
                 values: values.into_iter().filter(|v| v.is_finite()).collect(),
@@ -609,5 +625,33 @@ mod tests {
         assert_eq!(a.statistics()[0].summary.failed, 0);
         let SectionContent::Table(tab) = &a.sections()[0].content else { panic!() };
         assert_eq!(tab.cell(1, "Failed"), Some(skew.failed.to_string().as_str()));
+    }
+
+    /// The estimate uses the rows the resamples draw from, and a repeated
+    /// row label keeps each row apart (fix-plan D31, 620).
+    #[test]
+    fn estimate_on_resampled_rows_and_repeated_labels() {
+        let t = DataTable::new(
+            "t",
+            vec![
+                Column::numeric("x", vec![1.0, 2.0, 4.0, 8.0, 100.0]),
+                Column::text("s", ["a", "a", "b", "b", ""].map(String::from).to_vec()),
+            ],
+        )
+        .unwrap();
+        let rows = RowStateManager::new(5);
+        let mut req = BootstrapRequest::new(distribution(0), "Summary Statistics", vec!["Value".into()]);
+        req.rows = vec!["Mean".into()];
+        req.replicates = 50;
+        req.stratify = Some(1);
+        let a = BootstrapAnalysis::run(&t, &rows, &req).unwrap();
+        assert_eq!(a.rows_used, 4);
+        assert!((a.statistics()[0].summary.estimate - 3.75).abs() < 1e-12);
+        let mut tab = TextTable::new(["Term", "Value"]);
+        tab.push(["b", "1"]);
+        tab.push(["b", "2"]);
+        assert_eq!(lookup(&tab, "b", 0, "Value"), Some(1.0));
+        assert_eq!(lookup(&tab, "b", 1, "Value"), Some(2.0));
+        assert_eq!(lookup(&tab, "b", 2, "Value"), None);
     }
 }

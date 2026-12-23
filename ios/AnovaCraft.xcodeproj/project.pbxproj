@@ -1,0 +1,517 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AC0000000000000000000102 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000204 /* Assets.xcassets */; };
+		AC0000000000000000001001 /* Agent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000001011 /* Agent.swift */; };
+		AC0000000000000000001002 /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000001012 /* Intents.swift */; };
+		AC0000000000000000001003 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000001017 /* main.swift */; };
+		AC0000000000000000002000 /* PhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002100 /* PhoneApp.swift */; };
+		AC0000000000000000002001 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002101 /* Engine.swift */; };
+		AC0000000000000000002002 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002102 /* Library.swift */; };
+		AC0000000000000000002003 /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002103 /* ProjectsView.swift */; };
+		AC0000000000000000002004 /* ReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002104 /* ReportView.swift */; };
+		AC0000000000000000002005 /* DataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002105 /* DataView.swift */; };
+		AC0000000000000000002006 /* AnalyzeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002106 /* AnalyzeView.swift */; };
+		AC0000000000000000002007 /* ManualView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002107 /* ManualView.swift */; };
+		AC000000000000000000200A /* DesignView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210A /* DesignView.swift */; };
+		AC000000000000000000200B /* DataEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210B /* DataEditing.swift */; };
+		AC000000000000000000200C /* ColumnEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210C /* ColumnEditor.swift */; };
+		AC000000000000000000200D /* ScriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210D /* ScriptModel.swift */; };
+		AC000000000000000000200E /* CodeEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210E /* CodeEditor.swift */; };
+		AC000000000000000000200F /* ScriptEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000210F /* ScriptEditorView.swift */; };
+		AC0000000000000000002010 /* NotebookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002110 /* NotebookView.swift */; };
+		AC0000000000000000002011 /* FormulaEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002111 /* FormulaEditorView.swift */; };
+		AC0000000000000000002012 /* ScriptsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002112 /* ScriptsTab.swift */; };
+		AC0000000000000000002013 /* DataMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002113 /* DataMenu.swift */; };
+		AC0000000000000000002014 /* DataOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002114 /* DataOperation.swift */; };
+		AC0000000000000000002015 /* DataRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002115 /* DataRows.swift */; };
+		AC0000000000000000002016 /* ChartModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002116 /* ChartModel.swift */; };
+		AC0000000000000000002017 /* ChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002117 /* ChartView.swift */; };
+		AC0000000000000000002018 /* Explorer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002118 /* Explorer.swift */; };
+		AC0000000000000000002019 /* RowStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002119 /* RowStates.swift */; };
+		AC000000000000000000201A /* SurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211A /* SurfaceView.swift */; };
+		AC000000000000000000201B /* ProjectFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211B /* ProjectFile.swift */; };
+		AC000000000000000000201C /* FileMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211C /* FileMenu.swift */; };
+		AC000000000000000000201D /* OpenPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211D /* OpenPreview.swift */; };
+		AC000000000000000000201E /* GraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211E /* GraphBuilder.swift */; };
+		AC000000000000000000201F /* Dashboards.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000211F /* Dashboards.swift */; };
+		AC0000000000000000002060 /* FigurePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002160 /* FigurePage.swift */; };
+		AC0000000000000000002061 /* NotesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002161 /* NotesView.swift */; };
+		AC0000000000000000002062 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002162 /* SettingsView.swift */; };
+		AC0000000000000000002063 /* HelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002163 /* HelpView.swift */; };
+		AC0000000000000000002064 /* ColumnSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002164 /* ColumnSelection.swift */; };
+		AC0000000000000000002065 /* Autosave.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002165 /* Autosave.swift */; };
+		AC0000000000000000002078 /* LabelFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002178 /* LabelFit.swift */; };
+		AC0000000000000000002077 /* ReportSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002177 /* ReportSettingsView.swift */; };
+		AC0000000000000000002076 /* ThreeDViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002176 /* ThreeDViews.swift */; };
+		AC0000000000000000002075 /* SeveralResponses.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002175 /* SeveralResponses.swift */; };
+		AC0000000000000000002074 /* ReportScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002174 /* ReportScope.swift */; };
+		AC0000000000000000002073 /* ProjectFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002173 /* ProjectFolders.swift */; };
+		AC0000000000000000002072 /* PictureOpen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002172 /* PictureOpen.swift */; };
+		AC0000000000000000002071 /* ModelExplain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002171 /* ModelExplain.swift */; };
+		AC0000000000000000002070 /* Keyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002170 /* Keyboard.swift */; };
+		AC000000000000000000206F /* HelpExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216F /* HelpExtras.swift */; };
+		AC000000000000000000206E /* GraphExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216E /* GraphExtras.swift */; };
+		AC000000000000000000206D /* FormExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216D /* FormExtras.swift */; };
+		AC000000000000000000206C /* FigureSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216C /* FigureSave.swift */; };
+		AC000000000000000000206B /* CurveTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216B /* CurveTemplates.swift */; };
+		AC000000000000000000206A /* BatchRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC000000000000000000216A /* BatchRun.swift */; };
+		AC0000000000000000002069 /* PlotExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002169 /* PlotExport.swift */; };
+		AC0000000000000000002068 /* PlotSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002168 /* PlotSettings.swift */; };
+		AC0000000000000000002067 /* GridTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002167 /* GridTools.swift */; };
+		AC0000000000000000002066 /* ReportMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002166 /* ReportMenu.swift */; };
+		AC0000000000000000002008 /* Demo.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002108 /* Demo.swift */; };
+		AC0000000000000000002009 /* FormView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000002109 /* FormView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AC0000000000000000000202 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AC0000000000000000000204 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AC0000000000000000000203 /* AnovaCraft.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnovaCraft.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000001011 /* Agent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Agent.swift; sourceTree = "<group>"; };
+		AC0000000000000000001012 /* Intents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
+		AC0000000000000000001013 /* AnovaCraftAgent.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AnovaCraftAgent.h; sourceTree = "<group>"; };
+		AC0000000000000000001017 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		AC0000000000000000002100 /* PhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneApp.swift; sourceTree = "<group>"; };
+		AC0000000000000000002101 /* Engine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Engine.swift; sourceTree = "<group>"; };
+		AC0000000000000000002102 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		AC0000000000000000002103 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002104 /* ReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002105 /* DataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002106 /* AnalyzeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyzeView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002107 /* ManualView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualView.swift; sourceTree = "<group>"; };
+		AC000000000000000000210A /* DesignView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignView.swift; sourceTree = "<group>"; };
+		AC000000000000000000210B /* DataEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataEditing.swift; sourceTree = "<group>"; };
+		AC000000000000000000210C /* ColumnEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnEditor.swift; sourceTree = "<group>"; };
+		AC000000000000000000210D /* ScriptModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptModel.swift; sourceTree = "<group>"; };
+		AC000000000000000000210E /* CodeEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeEditor.swift; sourceTree = "<group>"; };
+		AC000000000000000000210F /* ScriptEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptEditorView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002110 /* NotebookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002111 /* FormulaEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormulaEditorView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002112 /* ScriptsTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptsTab.swift; sourceTree = "<group>"; };
+		AC0000000000000000002113 /* DataMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataMenu.swift; sourceTree = "<group>"; };
+		AC0000000000000000002114 /* DataOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataOperation.swift; sourceTree = "<group>"; };
+		AC0000000000000000002115 /* DataRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataRows.swift; sourceTree = "<group>"; };
+		AC0000000000000000002116 /* ChartModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartModel.swift; sourceTree = "<group>"; };
+		AC0000000000000000002117 /* ChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002118 /* Explorer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Explorer.swift; sourceTree = "<group>"; };
+		AC0000000000000000002119 /* RowStates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowStates.swift; sourceTree = "<group>"; };
+		AC000000000000000000211A /* SurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceView.swift; sourceTree = "<group>"; };
+		AC000000000000000000211B /* ProjectFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFile.swift; sourceTree = "<group>"; };
+		AC000000000000000000211C /* FileMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMenu.swift; sourceTree = "<group>"; };
+		AC000000000000000000211D /* OpenPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenPreview.swift; sourceTree = "<group>"; };
+		AC000000000000000000211E /* GraphBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphBuilder.swift; sourceTree = "<group>"; };
+		AC000000000000000000211F /* Dashboards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dashboards.swift; sourceTree = "<group>"; };
+		AC0000000000000000002160 /* FigurePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FigurePage.swift; sourceTree = "<group>"; };
+		AC0000000000000000002161 /* NotesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002162 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002163 /* HelpView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002164 /* ColumnSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnSelection.swift; sourceTree = "<group>"; };
+		AC0000000000000000002165 /* Autosave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Autosave.swift; sourceTree = "<group>"; };
+		AC0000000000000000002178 /* LabelFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelFit.swift; sourceTree = "<group>"; };
+		AC0000000000000000002177 /* ReportSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportSettingsView.swift; sourceTree = "<group>"; };
+		AC0000000000000000002176 /* ThreeDViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreeDViews.swift; sourceTree = "<group>"; };
+		AC0000000000000000002175 /* SeveralResponses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeveralResponses.swift; sourceTree = "<group>"; };
+		AC0000000000000000002174 /* ReportScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportScope.swift; sourceTree = "<group>"; };
+		AC0000000000000000002173 /* ProjectFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFolders.swift; sourceTree = "<group>"; };
+		AC0000000000000000002172 /* PictureOpen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureOpen.swift; sourceTree = "<group>"; };
+		AC0000000000000000002171 /* ModelExplain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelExplain.swift; sourceTree = "<group>"; };
+		AC0000000000000000002170 /* Keyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard.swift; sourceTree = "<group>"; };
+		AC000000000000000000216F /* HelpExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpExtras.swift; sourceTree = "<group>"; };
+		AC000000000000000000216E /* GraphExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphExtras.swift; sourceTree = "<group>"; };
+		AC000000000000000000216D /* FormExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormExtras.swift; sourceTree = "<group>"; };
+		AC000000000000000000216C /* FigureSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FigureSave.swift; sourceTree = "<group>"; };
+		AC000000000000000000216B /* CurveTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurveTemplates.swift; sourceTree = "<group>"; };
+		AC000000000000000000216A /* BatchRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchRun.swift; sourceTree = "<group>"; };
+		AC0000000000000000002169 /* PlotExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlotExport.swift; sourceTree = "<group>"; };
+		AC0000000000000000002168 /* PlotSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlotSettings.swift; sourceTree = "<group>"; };
+		AC0000000000000000002167 /* GridTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridTools.swift; sourceTree = "<group>"; };
+		AC0000000000000000002166 /* ReportMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportMenu.swift; sourceTree = "<group>"; };
+		AC0000000000000000002108 /* Demo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Demo.swift; sourceTree = "<group>"; };
+		AC0000000000000000002109 /* FormView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC0000000000000000000301 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AC0000000000000000000401 = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000402 /* AnovaCraft */,
+				AC0000000000000000001021 /* AnovaCraftIntents */,
+				AC0000000000000000002200 /* AnovaCraftPhone */,
+				AC0000000000000000000403 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000402 /* AnovaCraft */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000202 /* Info.plist */,
+				AC0000000000000000000204 /* Assets.xcassets */,
+			);
+			path = AnovaCraft;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000403 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000203 /* AnovaCraft.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000001021 /* AnovaCraftIntents */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000001017 /* main.swift */,
+				AC0000000000000000001011 /* Agent.swift */,
+				AC0000000000000000001012 /* Intents.swift */,
+				AC0000000000000000001013 /* AnovaCraftAgent.h */,
+			);
+			name = AnovaCraftIntents;
+			path = ../apple/AnovaCraftIntents;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000002200 /* AnovaCraftPhone */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000002100 /* PhoneApp.swift */,
+				AC0000000000000000002101 /* Engine.swift */,
+				AC0000000000000000002102 /* Library.swift */,
+				AC0000000000000000002103 /* ProjectsView.swift */,
+				AC0000000000000000002104 /* ReportView.swift */,
+				AC0000000000000000002105 /* DataView.swift */,
+				AC0000000000000000002106 /* AnalyzeView.swift */,
+				AC0000000000000000002107 /* ManualView.swift */,
+				AC0000000000000000002108 /* Demo.swift */,
+				AC0000000000000000002165 /* Autosave.swift */,
+				AC0000000000000000002178 /* LabelFit.swift */,
+				AC0000000000000000002177 /* ReportSettingsView.swift */,
+				AC0000000000000000002176 /* ThreeDViews.swift */,
+				AC0000000000000000002175 /* SeveralResponses.swift */,
+				AC0000000000000000002174 /* ReportScope.swift */,
+				AC0000000000000000002173 /* ProjectFolders.swift */,
+				AC0000000000000000002172 /* PictureOpen.swift */,
+				AC0000000000000000002171 /* ModelExplain.swift */,
+				AC0000000000000000002170 /* Keyboard.swift */,
+				AC000000000000000000216F /* HelpExtras.swift */,
+				AC000000000000000000216E /* GraphExtras.swift */,
+				AC000000000000000000216D /* FormExtras.swift */,
+				AC000000000000000000216C /* FigureSave.swift */,
+				AC000000000000000000216B /* CurveTemplates.swift */,
+				AC000000000000000000216A /* BatchRun.swift */,
+				AC0000000000000000002169 /* PlotExport.swift */,
+				AC0000000000000000002168 /* PlotSettings.swift */,
+				AC0000000000000000002167 /* GridTools.swift */,
+				AC0000000000000000002166 /* ReportMenu.swift */,
+				AC0000000000000000002164 /* ColumnSelection.swift */,
+				AC0000000000000000002163 /* HelpView.swift */,
+				AC0000000000000000002162 /* SettingsView.swift */,
+				AC0000000000000000002161 /* NotesView.swift */,
+				AC0000000000000000002160 /* FigurePage.swift */,
+				AC000000000000000000211F /* Dashboards.swift */,
+				AC000000000000000000211E /* GraphBuilder.swift */,
+				AC000000000000000000211D /* OpenPreview.swift */,
+				AC000000000000000000211C /* FileMenu.swift */,
+				AC000000000000000000211B /* ProjectFile.swift */,
+				AC000000000000000000211A /* SurfaceView.swift */,
+				AC0000000000000000002119 /* RowStates.swift */,
+				AC0000000000000000002118 /* Explorer.swift */,
+				AC0000000000000000002117 /* ChartView.swift */,
+				AC0000000000000000002116 /* ChartModel.swift */,
+				AC0000000000000000002115 /* DataRows.swift */,
+				AC0000000000000000002114 /* DataOperation.swift */,
+				AC0000000000000000002113 /* DataMenu.swift */,
+				AC0000000000000000002112 /* ScriptsTab.swift */,
+				AC0000000000000000002111 /* FormulaEditorView.swift */,
+				AC0000000000000000002110 /* NotebookView.swift */,
+				AC000000000000000000210F /* ScriptEditorView.swift */,
+				AC000000000000000000210E /* CodeEditor.swift */,
+				AC000000000000000000210D /* ScriptModel.swift */,
+				AC000000000000000000210C /* ColumnEditor.swift */,
+				AC000000000000000000210B /* DataEditing.swift */,
+				AC000000000000000000210A /* DesignView.swift */,
+				AC0000000000000000002109 /* FormView.swift */,
+			);
+			name = AnovaCraftPhone;
+			path = ../apple/AnovaCraftPhone;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC0000000000000000000501 /* AnovaCraft */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000802 /* Build configuration list for PBXNativeTarget "AnovaCraft" */;
+			buildPhases = (
+				AC0000000000000000000604 /* Build AnovaCraft library */,
+				AC0000000000000000000601 /* Sources */,
+				AC0000000000000000000301 /* Frameworks */,
+				AC0000000000000000000602 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AnovaCraft;
+			productName = AnovaCraft;
+			productReference = AC0000000000000000000203 /* AnovaCraft.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AC0000000000000000000701 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					AC0000000000000000000501 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = AC0000000000000000000801 /* Build configuration list for PBXProject "AnovaCraft" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AC0000000000000000000401;
+			productRefGroup = AC0000000000000000000403 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC0000000000000000000501 /* AnovaCraft */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AC0000000000000000000602 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0000000000000000000102 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AC0000000000000000000604 /* Build AnovaCraft library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build AnovaCraft library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$PROJECT_DIR/../scripts/build-intents-lib.sh\" --xcode-phase\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AC0000000000000000000601 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0000000000000000001003 /* main.swift in Sources */,
+				AC0000000000000000001001 /* Agent.swift in Sources */,
+				AC0000000000000000001002 /* Intents.swift in Sources */,
+				AC0000000000000000002000 /* PhoneApp.swift in Sources */,
+				AC0000000000000000002001 /* Engine.swift in Sources */,
+				AC0000000000000000002002 /* Library.swift in Sources */,
+				AC0000000000000000002003 /* ProjectsView.swift in Sources */,
+				AC0000000000000000002004 /* ReportView.swift in Sources */,
+				AC0000000000000000002005 /* DataView.swift in Sources */,
+				AC0000000000000000002006 /* AnalyzeView.swift in Sources */,
+				AC0000000000000000002007 /* ManualView.swift in Sources */,
+				AC0000000000000000002008 /* Demo.swift in Sources */,
+				AC0000000000000000002065 /* Autosave.swift in Sources */,
+				AC0000000000000000002078 /* LabelFit.swift in Sources */,
+				AC0000000000000000002077 /* ReportSettingsView.swift in Sources */,
+				AC0000000000000000002076 /* ThreeDViews.swift in Sources */,
+				AC0000000000000000002075 /* SeveralResponses.swift in Sources */,
+				AC0000000000000000002074 /* ReportScope.swift in Sources */,
+				AC0000000000000000002073 /* ProjectFolders.swift in Sources */,
+				AC0000000000000000002072 /* PictureOpen.swift in Sources */,
+				AC0000000000000000002071 /* ModelExplain.swift in Sources */,
+				AC0000000000000000002070 /* Keyboard.swift in Sources */,
+				AC000000000000000000206F /* HelpExtras.swift in Sources */,
+				AC000000000000000000206E /* GraphExtras.swift in Sources */,
+				AC000000000000000000206D /* FormExtras.swift in Sources */,
+				AC000000000000000000206C /* FigureSave.swift in Sources */,
+				AC000000000000000000206B /* CurveTemplates.swift in Sources */,
+				AC000000000000000000206A /* BatchRun.swift in Sources */,
+				AC0000000000000000002069 /* PlotExport.swift in Sources */,
+				AC0000000000000000002068 /* PlotSettings.swift in Sources */,
+				AC0000000000000000002067 /* GridTools.swift in Sources */,
+				AC0000000000000000002066 /* ReportMenu.swift in Sources */,
+				AC0000000000000000002064 /* ColumnSelection.swift in Sources */,
+				AC0000000000000000002063 /* HelpView.swift in Sources */,
+				AC0000000000000000002062 /* SettingsView.swift in Sources */,
+				AC0000000000000000002061 /* NotesView.swift in Sources */,
+				AC0000000000000000002060 /* FigurePage.swift in Sources */,
+				AC000000000000000000201F /* Dashboards.swift in Sources */,
+				AC000000000000000000201E /* GraphBuilder.swift in Sources */,
+				AC000000000000000000201D /* OpenPreview.swift in Sources */,
+				AC000000000000000000201C /* FileMenu.swift in Sources */,
+				AC000000000000000000201B /* ProjectFile.swift in Sources */,
+				AC000000000000000000201A /* SurfaceView.swift in Sources */,
+				AC0000000000000000002019 /* RowStates.swift in Sources */,
+				AC0000000000000000002018 /* Explorer.swift in Sources */,
+				AC0000000000000000002017 /* ChartView.swift in Sources */,
+				AC0000000000000000002016 /* ChartModel.swift in Sources */,
+				AC0000000000000000002015 /* DataRows.swift in Sources */,
+				AC0000000000000000002014 /* DataOperation.swift in Sources */,
+				AC0000000000000000002013 /* DataMenu.swift in Sources */,
+				AC0000000000000000002012 /* ScriptsTab.swift in Sources */,
+				AC0000000000000000002011 /* FormulaEditorView.swift in Sources */,
+				AC0000000000000000002010 /* NotebookView.swift in Sources */,
+				AC000000000000000000200F /* ScriptEditorView.swift in Sources */,
+				AC000000000000000000200E /* CodeEditor.swift in Sources */,
+				AC000000000000000000200D /* ScriptModel.swift in Sources */,
+				AC000000000000000000200C /* ColumnEditor.swift in Sources */,
+				AC000000000000000000200B /* DataEditing.swift in Sources */,
+				AC000000000000000000200A /* DesignView.swift in Sources */,
+				AC0000000000000000002009 /* FormView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AC0000000000000000000901 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SDKROOT = iphoneos;
+			};
+			name = Debug;
+		};
+		AC0000000000000000000902 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AC0000000000000000000903 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				EXCLUDED_ARCHS = x86_64;
+				INFOPLIST_FILE = AnovaCraft/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anovacraft.ipad;
+				PRODUCT_NAME = AnovaCraft;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = "-lapp_intents @$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)/link-flags.txt";
+				SWIFT_OBJC_BRIDGING_HEADER = ../apple/AnovaCraftIntents/AnovaCraftAgent.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AC0000000000000000000904 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				EXCLUDED_ARCHS = x86_64;
+				INFOPLIST_FILE = AnovaCraft/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anovacraft.ipad;
+				PRODUCT_NAME = AnovaCraft;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = "-lapp_intents @$(PROJECT_DIR)/../target/intents/$(PLATFORM_NAME)/link-flags.txt";
+				SWIFT_OBJC_BRIDGING_HEADER = ../apple/AnovaCraftIntents/AnovaCraftAgent.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AC0000000000000000000801 /* Build configuration list for PBXProject "AnovaCraft" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000901 /* Debug */,
+				AC0000000000000000000902 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000802 /* Build configuration list for PBXNativeTarget "AnovaCraft" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000903 /* Debug */,
+				AC0000000000000000000904 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AC0000000000000000000701 /* Project object */;
+}

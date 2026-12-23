@@ -1,0 +1,14 @@
+test	method	statistic	p_value	pass
+next_f64 uniform frequency, 1,024 cells	chi-square	976.1505279999988	0.8501772044144945	true
+next_f64 uniform distribution	Kolmogorov-Smirnov	0.000788679833092526	0.562509816965663	true
+successive pairs, 64 x 64 grid	chi-square	4137.103359999992	0.3188157210635081	true
+next_u64 byte 0 frequency	chi-square	220.41753599999998	0.9425724081230235	true
+next_u64 byte 1 frequency	chi-square	252.31820799999994	0.5357048611624898	true
+next_u64 byte 2 frequency	chi-square	254.39846399999988	0.49885327537151714	true
+next_u64 byte 3 frequency	chi-square	247.62009599999996	0.6180626811039951	true
+next_u64 byte 4 frequency	chi-square	214.675456	0.9685258246091316	true
+next_u64 byte 5 frequency	chi-square	244.7825919999999	0.6660371867370471	true
+next_u64 byte 6 frequency	chi-square	255.05331199999992	0.4872814552924791	true
+next_u64 byte 7 frequency	chi-square	245.9095040000001	0.6472121168144098	true
+next_u64 bit positions (64 bits)	chi-square	62.822703999999995	0.5182031927766757	true
+normal (Box-Muller)	Kolmogorov-Smirnov	0.0010884091591319978	0.18683888430217768	true

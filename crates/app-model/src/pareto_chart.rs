@@ -289,6 +289,7 @@ impl ParetoAnalysis {
         let mut n_missing = 0;
         let mut n_excluded = 0;
         let mut panels: Vec<PanelData> = Vec::new();
+        let mut panel_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for r in 0..table.n_rows() {
             let label = category.level_text(r);
             let weight = frequency.as_ref().map_or(1.0, |(_, v)| v[r]);
@@ -304,9 +305,10 @@ impl ParetoAnalysis {
             if !weight.is_finite() || weight < 0.0 {
                 return Err(invalid(format!("row {}: frequencies must be finite and not negative", r + 1)));
             }
-            let k = match panels.iter().position(|p| p.0 == level) {
+            let k = match panel_index.get(&level).copied() {
                 Some(k) => k,
                 None => {
+                    panel_index.insert(level.clone(), panels.len());
                     panels.push((level, Vec::new(), Vec::new(), Vec::new()));
                     panels.len() - 1
                 }

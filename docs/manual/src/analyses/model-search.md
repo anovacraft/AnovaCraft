@@ -1,6 +1,6 @@
 # Model: model search
 
-Model ▸ Model search… fits every kind of predictive model that suits the
+Model ▸ Predictive models ▸ Model search… fits every kind of predictive model that suits the
 response, each with its own default settings and the same validation roles,
 ranks them by their error on rows they were not fitted to, and opens the
 best one's full report below the ranking.

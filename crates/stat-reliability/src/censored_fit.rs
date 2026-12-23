@@ -93,7 +93,11 @@ enum Layout {
 
 fn layout(family: FitFamily) -> Layout {
     match family {
-        FitFamily::Normal | FitFamily::Logistic | FitFamily::SmallestExtremeValue | FitFamily::LargestExtremeValue => {
+        FitFamily::Normal
+        | FitFamily::Logistic
+        | FitFamily::SmallestExtremeValue
+        | FitFamily::LargestExtremeValue
+        | FitFamily::FoldedNormal => {
             Layout::LocationScale { log: false }
         }
         FitFamily::Lognormal
@@ -390,7 +394,11 @@ impl Transform {
 /// of [`FittedDistribution::parameters`].
 fn reported(family: FitFamily) -> Vec<(&'static str, usize, Transform)> {
     let mut out = match family {
-        FitFamily::Normal | FitFamily::Logistic | FitFamily::SmallestExtremeValue | FitFamily::LargestExtremeValue => {
+        FitFamily::Normal
+        | FitFamily::Logistic
+        | FitFamily::SmallestExtremeValue
+        | FitFamily::LargestExtremeValue
+        | FitFamily::FoldedNormal => {
             vec![("Location μ", 0, Transform::Identity), ("Scale σ", 1, Transform::Exp)]
         }
         FitFamily::Lognormal | FitFamily::Lognormal3 | FitFamily::LogLogistic | FitFamily::LogLogistic3 => {
@@ -502,6 +510,22 @@ fn check_support(data: &LifeData, family: FitFamily) -> Result<()> {
         return Err(invalid(
             "every unit is right-censored, so a distribution cannot be estimated (a Weibull with a known shape can be)",
         ));
+    }
+    // With no exact failure, a time inside every observation's interval
+    // (all left-censored, all in one interval, or every unit still running
+    // at an inspection earlier than every failure) lets the likelihood rise
+    // towards 1 as the distribution piles up there: it has no maximum, and
+    // the optimizer would stop at a point set only by its start. The
+    // one-parameter exponential can pile up only at 0, so for it that point
+    // must be 0 (every observation left-censored).
+    let obs = data.observations();
+    if obs.iter().all(|o| o.kind() != CensorKind::Exact) {
+        let highest_lower = obs.iter().map(|o| o.lower).fold(f64::NEG_INFINITY, f64::max);
+        let lowest_upper = obs.iter().map(|o| o.upper).fold(f64::INFINITY, f64::min);
+        let collapses = if family == FitFamily::Exponential { highest_lower <= 0.0 } else { highest_lower < lowest_upper };
+        if collapses {
+            return Err(no_maximum(family));
+        }
     }
     if family.needs_positive() {
         for o in data.observations() {
@@ -1144,9 +1168,10 @@ pub struct NestedComparison {
     pub full: FitFamily,
     /// `2(ℓ_full − ℓ_reduced)` (at least zero).
     pub statistic: f64,
-    /// Difference in the number of parameters.
+    /// Degrees of freedom of the reference χ²: the difference in the number
+    /// of parameters, except 2 for the exponential within its threshold form.
     pub df: usize,
-    /// Upper tail of χ² with `df` degrees of freedom.
+    /// Upper tail of the reference distribution (see [`nested_comparison`]).
     pub p_value: f64,
 }
 
@@ -1165,9 +1190,18 @@ pub const NESTED_FAMILIES: [(FitFamily, FitFamily); 7] = [
 ];
 
 /// The likelihood-ratio test of `reduced` within `full`: `2(ℓ_full − ℓ_red)`
-/// referred to χ² with the difference in parameter counts (Wilks 1938). For
-/// a threshold the reduced model `γ = 0` is an interior point, so the usual
-/// reference distribution applies; it is approximate in small samples.
+/// referred to χ² with the difference in parameter counts (Wilks 1938).
+///
+/// The exponential within the two-parameter (threshold) exponential is not
+/// a regular problem: the threshold's estimate is the earliest failure, and
+/// `2(ℓ₂ − ℓ₁) = −2n ln(1 − x₍₁₎/x̄)` tends to χ² with **2** degrees of
+/// freedom. For complete data the test is exact: `(n − 1)x₍₁₎/(x̄ − x₍₁₎)`
+/// follows F(2, 2n − 2), so `p = (1 − x₍₁₎/x̄)^(n−1) = exp(−(n − 1)·stat/(2n))`
+/// (Lawless, *Statistical Models and Methods for Lifetime Data*, 2nd ed.,
+/// 2003, §3.5); with censoring χ²₂ is used. The threshold forms of the
+/// Weibull, gamma and log-logistic are likewise non-regular when their shape
+/// is below 2 (and the lognormal's for any shape), where χ²₁ is only a rough
+/// guide.
 ///
 /// # Errors
 /// [`StatError::InvalidArgument`] when the pair is not in [`NESTED_FAMILIES`]
@@ -1181,6 +1215,16 @@ pub fn nested_comparison(reduced: &CensoredFit, full: &CensoredFit) -> Result<Ne
         return Err(invalid("the two fits are to different data"));
     }
     let statistic = (2.0 * (full.log_likelihood() - reduced.log_likelihood())).max(0.0);
+    if pair == (FitFamily::Exponential, FitFamily::Exponential2) {
+        let obs = full.data.observations();
+        let p_value = if obs.iter().all(|o| o.kind() == CensorKind::Exact) {
+            let n = full.data.total_weight();
+            if n > 1.0 { (-(n - 1.0) * statistic / (2.0 * n)).exp() } else { f64::NAN }
+        } else {
+            (-statistic / 2.0).exp()
+        };
+        return Ok(NestedComparison { reduced: pair.0, full: pair.1, statistic, df: 2, p_value });
+    }
     let df = full.family().n_parameters() - reduced.family().n_parameters();
     let p_value = ChiSquared::new(df as f64)?.sf(statistic)?;
     Ok(NestedComparison { reduced: pair.0, full: pair.1, statistic, df, p_value })
@@ -1361,5 +1405,74 @@ mod tests {
         assert!(fit_censored(&negative, FitFamily::Normal).is_ok());
         let interval = LifeData::new(vec![LifeObservation::interval(1.0, 2.0, 1.0)]).unwrap();
         assert!(weibull_known_shape(&interval, 2.0, 0.9).is_err());
+    }
+
+    /// Exponential within the threshold exponential on complete data: the
+    /// exact F(2, 2n − 2) test, p = (1 − x₍₁₎/x̄)^(n−1); with censoring, χ²₂.
+    #[test]
+    fn threshold_exponential_test_is_exact() {
+        let d = complete(&SAMPLE);
+        let (a, b) = (fit_censored(&d, FitFamily::Exponential).unwrap(), fit_censored(&d, FitFamily::Exponential2).unwrap());
+        let c = nested_comparison(&a, &b).unwrap();
+        let mean = SAMPLE.iter().sum::<f64>() / 15.0;
+        let exact = (1.0 - SAMPLE[0] / mean).powi(14);
+        assert_eq!(c.df, 2);
+        assert!((c.p_value - exact).abs() < 1e-6 * exact, "{} vs {exact}", c.p_value);
+        let f = 14.0 * SAMPLE[0] / (mean - SAMPLE[0]);
+        let p_f = stat_core::distributions::FisherSnedecor::new(2.0, 28.0).unwrap().sf(f).unwrap();
+        assert!((c.p_value - p_f).abs() < 1e-6 * p_f);
+        // Under a plain exponential the test rejects at its nominal rate.
+        let mut rng = stat_core::rng::Rng::new(31);
+        let (mut rejected, runs) = (0, 2000);
+        for _ in 0..runs {
+            let x: Vec<f64> = (0..30).map(|_| -(1.0 - rng.next_f64()).ln() * 50.0).collect();
+            let d = complete(&x);
+            let a = fit_censored(&d, FitFamily::Exponential).unwrap();
+            let b = fit_censored(&d, FitFamily::Exponential2).unwrap();
+            rejected += usize::from(nested_comparison(&a, &b).unwrap().p_value < 0.05);
+        }
+        let rate = rejected as f64 / f64::from(runs);
+        assert!((rate - 0.05).abs() < 0.015, "rejection rate {rate}");
+    }
+
+    /// Without exact failures, data that one time fits inside (all
+    /// left-censored, all in one interval, survivors inspected earlier than
+    /// every failure) have no maximum-likelihood estimate: an error, not a
+    /// number set by the optimizer's start.
+    #[test]
+    fn data_without_a_maximum_are_refused() {
+        let left = LifeData::new((0..12).map(|_| LifeObservation::left(100.0, 1.0)).collect()).unwrap();
+        let one_interval =
+            LifeData::new((0..8).map(|i| LifeObservation::interval(100.0, 200.0 + f64::from(i), 1.0)).collect())
+                .unwrap();
+        let separated = LifeData::new(
+            (0..6)
+                .map(|i| LifeObservation::right(100.0 + 4.0 * f64::from(i), 1.0))
+                .chain((0..6).map(|i| LifeObservation::left(200.0 + 4.0 * f64::from(i), 1.0)))
+                .collect(),
+        )
+        .unwrap();
+        for d in [&left, &one_interval, &separated] {
+            for family in [FitFamily::Weibull, FitFamily::Lognormal, FitFamily::Normal] {
+                let fit = fit_censored(d, family);
+                assert!(fit.is_err(), "{family:?}: {:?}", fit.map(|f| f.distribution.parameters()));
+            }
+        }
+        // The exponential can pile up only at 0: all left-censored has no
+        // maximum, one shared interval (100, 200+] has one, near ln 2/100.
+        assert!(fit_censored(&left, FitFamily::Exponential).is_err());
+        assert!(fit_censored(&separated, FitFamily::Exponential).is_ok());
+        let single = LifeData::new(vec![LifeObservation::interval(100.0, 200.0, 5.0)]).unwrap();
+        let rate = 1.0 / fit_censored(&single, FitFamily::Exponential).unwrap().distribution.scale;
+        assert!((rate - 2f64.ln() / 100.0).abs() < 1e-6 * rate, "rate {rate}");
+        // Overlapping inspections pin the distribution down: a fit exists.
+        let mixed = LifeData::new(
+            (0..6)
+                .map(|i| LifeObservation::right(100.0 + 40.0 * f64::from(i), 1.0))
+                .chain((0..6).map(|i| LifeObservation::left(80.0 + 40.0 * f64::from(i), 1.0)))
+                .collect(),
+        )
+        .unwrap();
+        assert!(fit_censored(&mixed, FitFamily::Weibull).is_ok());
     }
 }

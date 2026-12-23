@@ -1,5 +1,6 @@
 //! Sample for the 3-D scatter plot and the contour and surface plots of data.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table, text};
 use crate::project::SavedReport;
 use crate::{Camera, DataSurfaceOptions, DataSurfaceRequest, Scatter3dOptions, Scatter3dRequest, SurfaceFit};
@@ -23,10 +24,10 @@ pub fn hillside_survey() -> DataTable {
     for _ in 0..n {
         let e = rng.below(401) as f64;
         let nn = rng.below(301) as f64;
-        let hill = 38.0 * (-((e - 150.0).powi(2) + (nn - 190.0).powi(2)) / (2.0 * 85.0 * 85.0)).exp();
-        let knoll = 17.0 * (-((e - 320.0).powi(2) + (nn - 80.0).powi(2)) / (2.0 * 55.0 * 55.0)).exp();
+        let hill = 38.0 * (-((e - 150.0).powi(2) + (nn - 190.0).powi(2)) / (2.0 * 85.0 * 85.0)).p_exp();
+        let knoll = 17.0 * (-((e - 320.0).powi(2) + (nn - 80.0).powi(2)) / (2.0 * 55.0 * 55.0)).p_exp();
         let slope = 0.035 * e;
-        let bumps = 1.2 * (e / 37.0).sin() * (nn / 29.0).cos();
+        let bumps = 1.2 * (e / 37.0).p_sin() * (nn / 29.0).p_cos();
         let z = 112.0 + hill + knoll + slope + bumps;
         let z = (z * 10.0).round() / 10.0;
         let d = 165.0 - 2.2 * (z - 112.0) + (rng.below(21) as f64 - 10.0);

@@ -136,7 +136,7 @@ impl NeuralDialog {
         kit::more_options(ui, |ui| {
             heading(ui, "Settings");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.fix_penalty, "Fix the penalty α at")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.fix_penalty, "Fix the penalty α at"))
                     .on_hover_text("Otherwise α is tuned over 0.0001, 0.001, 0.01, 0.1, 1 and 10");
                 ui.add_enabled(self.fix_penalty, egui::DragValue::new(&mut self.penalty).speed(0.001).range(0.0..=1e4));
             });

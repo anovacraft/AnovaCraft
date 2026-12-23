@@ -112,6 +112,24 @@ fn notebooks_run_cells_and_are_saved_with_the_project() {
     assert_eq!(file.notebooks.len(), 1, "saved with the project");
 }
 
+/// Closing a project while one of its notebook cells runs stops the cell;
+/// it used to stay "running" with no window, so no script, notebook cell or
+/// agent call could start again.
+#[test]
+fn closing_a_project_stops_its_running_notebook_cell() {
+    let mut gui = Gui::with_sample("Norris");
+    gui.menu(&["Scripts", "New notebook"]);
+    let project = gui.app().documents[gui.app().active].project;
+    gui.app_mut().project_mut(project).unwrap().notebooks[0].cells[1].source = "let x = 0; loop { x += 1; }".to_owned();
+    gui.run();
+    gui.click("▶ Run");
+    assert!(gui.app().any_script_running());
+    gui.app_mut().close_project(project);
+    settle_notebooks(&mut gui);
+    assert!(!gui.app().any_script_running());
+    assert!(gui.app().notebook_windows.is_empty(), "the window goes with its project");
+}
+
 /// Data ▸ Row subsets saves the selected rows under a name; making the
 /// subset active leaves the other rows out of every report.
 #[test]
@@ -174,6 +192,138 @@ fn text_pane_edits_long_text() {
     gui.grid(vec![GridRequest::Undo]);
     let text = gui.app().documents[active].table.column(comment).unwrap().cell_text(row);
     assert!(!text.ends_with("Long note."), "undone");
+}
+
+/// Open the text pane on `row` of the survey's Comment column and add `text`
+/// to it, without storing it. Returns the column.
+fn type_in_text_pane(gui: &mut Gui, row: usize, text: &str) -> usize {
+    let active = gui.app().active;
+    gui.app_mut().documents[active].workspace = Workspace::Data;
+    gui.run();
+    let comment = gui.app().documents[active].table.find("Comment").unwrap();
+    gui.app_mut().documents[active].grid.place_cursor(row, comment);
+    gui.run();
+    if !gui.app().documents[active].grid.text_pane {
+        gui.click("Text pane");
+    }
+    let pane = |n: &Node<'_>| n.role() == Role::MultilineTextInput;
+    gui.harness.get_by(pane).click();
+    gui.run();
+    gui.harness.get_by(pane).type_text(text);
+    gui.run();
+    comment
+}
+
+/// Text typed in the pane goes into the record it was typed for when rows
+/// are inserted, deleted, sorted or put back meanwhile.
+#[test]
+fn text_pane_edit_stays_with_its_row() {
+    let mut gui = Gui::with_sample("Visitor survey");
+    let active = gui.app().active;
+    let comment = type_in_text_pane(&mut gui, 4, " Mine.");
+    let cell = |gui: &Gui, r: usize| gui.app().documents[active].table.column(comment).unwrap().cell_text(r);
+    let next = cell(&gui, 3);
+    gui.grid(vec![GridRequest::InsertRows { at: 0, count: 1 }]);
+    assert!(cell(&gui, 5).ends_with(" Mine."), "{:?}", cell(&gui, 5));
+    assert_eq!(cell(&gui, 4), next, "the row that moved there is untouched");
+    // Undo takes away the inserted row, not without storing what was typed since.
+    gui.grid(vec![GridRequest::Undo]);
+    assert!(cell(&gui, 4).ends_with(" Mine."));
+    assert_eq!(cell(&gui, 3), next);
+}
+
+/// Saving a project stores what the text pane and the cell editor hold, and
+/// closing one asks about it.
+#[test]
+fn typed_text_is_saved_and_asked_about() {
+    let dir = std::env::temp_dir().join(format!("anovacraft-typed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("survey.acraft");
+    let mut gui = Gui::with_sample("Visitor survey");
+    let active = gui.app().active;
+    let id = gui.app().documents[active].project;
+    let project = gui.app_mut().project_mut(id).unwrap();
+    project.path = Some(path.clone());
+    project.sample = false;
+    let comment = type_in_text_pane(&mut gui, 4, " Mine.");
+    gui.perform(Action::Save(active));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let file = app_model::project::load_project_file(&text).unwrap();
+    assert!(file.tables[0].table.column(comment).unwrap().cell_text(4).ends_with(" Mine."));
+    assert!(!gui.app().project_modified(id));
+    type_in_text_pane(&mut gui, 5, " Also mine.");
+    gui.perform(Action::CloseProject(id));
+    assert_eq!(gui.app().confirm_close, Some(id), "the typed text is an unsaved change");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A pane edit its column cannot take keeps the pane open with the reason
+/// once, and one whose cell changed under it is not written over the change.
+#[test]
+fn text_pane_keeps_an_edit_it_cannot_store() {
+    let mut gui = Gui::with_sample("Visitor survey");
+    let active = gui.app().active;
+    let comment = type_in_text_pane(&mut gui, 4, " Mine.");
+    gui.grid(vec![GridRequest::SetCell { row: 4, column: comment, text: "Changed elsewhere".into() }]);
+    gui.click("Save");
+    let doc = &gui.app().documents[active];
+    assert_eq!(doc.table.column(comment).unwrap().cell_text(4), "Changed elsewhere");
+    assert!(doc.grid.error.as_ref().is_some_and(|e| e.contains("changed")), "{:?}", doc.grid.error);
+    gui.click("Text pane");
+    assert!(gui.app().documents[active].grid.text_pane, "closing it would lose the text");
+    gui.click("Revert");
+    gui.click("Text pane");
+    let grid = &gui.app().documents[active].grid;
+    assert!(!grid.text_pane && grid.error.is_none(), "{:?}", grid.error);
+}
+
+/// When one of two entries waiting cannot be stored, the other still is,
+/// and quitting does not drop the one refused.
+#[test]
+fn a_refused_entry_does_not_take_another_with_it() {
+    let mut gui = Gui::with_sample("Longley");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].workspace = Workspace::Data;
+    gui.app_mut().documents[active].grid.place_cursor(2, 1);
+    gui.run();
+    gui.click("Text pane");
+    let pane = |n: &Node<'_>| n.role() == Role::MultilineTextInput;
+    gui.harness.get_by(pane).click();
+    gui.run();
+    gui.harness.get_by(pane).type_text("abc");
+    gui.run();
+    gui.harness.input_mut().events.push(egui::Event::PointerGone);
+    let doc = &mut gui.app_mut().documents[active];
+    doc.grid.begin_edit(&doc.table, 4, 0, Some("5".into()));
+    assert!(gui.app_mut().store_typed(active).is_err());
+    let doc = &gui.app().documents[active];
+    assert_eq!(doc.table.column(0).unwrap().cell_text(4), "5");
+    assert!(gui.app_mut().store_typed(active).is_err(), "the other entry is still there");
+}
+
+/// A number stored from the pane can be edited on at once: the pane goes by
+/// the cell's own text for it.
+#[test]
+fn a_number_stored_from_the_pane_can_be_edited_again() {
+    let mut gui = Gui::with_sample("Longley");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].workspace = Workspace::Data;
+    gui.grid(vec![GridRequest::SetCell { row: 2, column: 1, text: "1".into() }]);
+    gui.app_mut().documents[active].grid.place_cursor(2, 1);
+    gui.run();
+    gui.click("Text pane");
+    let pane = |n: &Node<'_>| n.role() == Role::MultilineTextInput;
+    let store = |gui: &mut Gui, text: &str| {
+        gui.harness.get_by(pane).type_text(text);
+        gui.run();
+        gui.harness.press_key_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        gui.run();
+        gui.app().documents[active].table.column(1).unwrap().cell_text(2)
+    };
+    gui.harness.get_by(pane).click();
+    gui.run();
+    assert_eq!(store(&mut gui, ".50"), "1.5");
+    assert_eq!(store(&mut gui, "7"), "1.57", "{:?}", gui.app().documents[active].grid.error);
 }
 
 /// Describe ▸ Multiple response… counts a column of lists and cross-tabs

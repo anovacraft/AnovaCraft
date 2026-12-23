@@ -286,14 +286,7 @@ pub fn dunnett_test<G: AsRef<[f64]> + Sync>(
     if df < 1.0 {
         return Err(invalid("no error degrees of freedom: every group has a single value"));
     }
-    let ss: f64 = groups
-        .iter()
-        .map(|g| {
-            let (m, _) = mean_var(g);
-            g.iter().map(|v| (v - m).powi(2)).sum::<f64>()
-        })
-        .sum();
-    let mse = ss / df;
+    let mse = crate::common::within_mean_square(&groups, df);
     if mse <= 0.0 {
         return Err(invalid("the groups have no within-group variation"));
     }

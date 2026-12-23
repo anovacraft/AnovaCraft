@@ -1,4 +1,4 @@
-//! Model ▸ Neural network and Model search. Neural network: the dialog says what is missing, runs with
+//! Model ▸ Predictive models ▸ Neural network and Model search. Neural network: the dialog says what is missing, runs with
 //! validation roles from a column and two hidden layers, reopens filled from
 //! its report and updates it in place; the report shows its diagram, weight
 //! maps and profiler, and offers its prediction columns, including the
@@ -68,8 +68,10 @@ fn neural_dialog_runs_and_edits() {
     let options = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("⋯ Options");
     gui.harness.get_all_by(options).next().expect("a report").simulate_click();
     gui.run();
+    gui.open_submenu("Save to the table");
     assert!(gui.shows("Save prediction formula"), "{:?}", gui.painted_text());
-    gui.click("Edit analysis…");
+    // The Save submenu covers the menu beside it: press the item directly.
+    gui.press("Edit analysis…");
     assert!(gui.harness.query_by_role_and_label(Role::Window, TITLE).is_some(), "the dialog reopens");
     assert!(shows_part(&gui, summary), "filled from the report: {:?}", gui.painted_text());
     gui.click("One layer");
@@ -88,7 +90,7 @@ fn neural_dialog_runs_and_edits() {
     assert_eq!(titles.iter().filter(|t| t.starts_with("Weights:")).count(), 2, "{titles:?}");
 }
 
-/// Model ▸ Model search: runs on validation roles from a column, opens the
+/// Model ▸ Predictive models ▸ Model search: runs on validation roles from a column, opens the
 /// best model's full report below the ranking, and opens any other model's
 /// report from the options menu; the dialog reopens filled from the report.
 #[test]

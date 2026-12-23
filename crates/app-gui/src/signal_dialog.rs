@@ -447,7 +447,7 @@ impl SignalDialog {
             ui.radio_value(&mut self.simpson, true, "Simpson's rule")
                 .on_hover_text("Parabolas through neighbouring points: more accurate for smooth curves");
         });
-        ui.checkbox(&mut self.resample, "Resample onto evenly spaced x");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.resample, "Resample onto evenly spaced x"));
         ui.add_enabled_ui(self.resample, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Points:");
@@ -485,7 +485,8 @@ impl SignalDialog {
     fn spectrum(&mut self, ui: &mut egui::Ui, table: &DataTable) -> Result<(SpectrumRequest, String), String> {
         self.columns(ui, table, true, "One spectrum per:");
         ui.separator();
-        ui.label("Baseline:");
+        ui.label("Baseline removed before peak finding:")
+            .on_hover_text("Estimated and subtracted first; the fitted model can add its own baseline below");
         ui.horizontal_wrapped(|ui| {
             for (m, label, hint) in [
                 (
@@ -526,8 +527,8 @@ impl SignalDialog {
                 ui.label("Half-window (points):");
                 ui.add(egui::DragValue::new(&mut self.half_window).range(1..=1000))
                     .on_hover_text("A little more than half the widest peak's width in points");
-                ui.checkbox(&mut self.decreasing, "Decreasing windows");
-                ui.checkbox(&mut self.lls, "Log–log–square-root scale")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.decreasing, "Decreasing windows"));
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.lls, "Log–log–square-root scale"))
                     .on_hover_text("For counts spanning orders of magnitude; needs values ≥ 0");
             }
             BaselineMode::Column => {
@@ -551,15 +552,16 @@ impl SignalDialog {
             ui.label("x units apart");
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.pre_smooth, "Smooth before searching (Savitzky–Golay), window");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.pre_smooth, "Smooth before searching (Savitzky–Golay), window"));
             ui.add_enabled(self.pre_smooth, egui::DragValue::new(&mut self.ps_window).range(3..=1001));
             ui.label("degree");
             ui.add_enabled(self.pre_smooth, egui::DragValue::new(&mut self.ps_order).range(0..=10));
         });
         ui.separator();
-        ui.checkbox(&mut self.fit, "Fit a peak model");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.fit, "Fit a peak model"));
         if self.fit {
-            self.fit_options(ui);
+            // Indented under the box that turns them on.
+            ui.indent("sig_fit_options", |ui| self.fit_options(ui));
         }
         let y = self.check_columns(true)?;
         if self.baseline == BaselineMode::Column && self.baseline_column.is_none() {
@@ -568,7 +570,8 @@ impl SignalDialog {
         if self.pre_smooth && (self.ps_window % 2 == 0 || self.ps_order >= self.ps_window) {
             return Err("The smoothing window must be odd and larger than the degree".into());
         }
-        let centres = parse_centres(&self.centres)?;
+        // The centres box belongs to the peak model: unused text is ignored.
+        let centres = if self.fit { parse_centres(&self.centres)? } else { Vec::new() };
         if centres.len() > MAX_FIT_PEAKS {
             return Err(format!("At most {MAX_FIT_PEAKS} peaks"));
         }
@@ -611,15 +614,23 @@ impl SignalDialog {
             ui.label("Peak shape:");
             shape_choice(ui, &mut f.shape);
             ui.end_row();
-            ui.label("Baseline under the peaks:");
+            ui.label("Baseline under the peaks:").on_hover_text(
+                "A term of the fitted model itself (after any baseline removed above): what is left under the peaks",
+            );
             term_choice(ui, &mut f.baseline);
             ui.end_row();
+            // Centres typed below replace the count: the count is dimmed then.
+            let typed = !self.centres.trim().is_empty();
             ui.label("Number of peaks:");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.count_auto, true, "The peaks found")
-                    .on_hover_text(format!("Every peak found, at most {MAX_FIT_PEAKS}, in order of prominence"));
-                ui.radio_value(&mut self.count_auto, false, "The most prominent");
-                ui.add_enabled(!self.count_auto, egui::DragValue::new(&mut self.count).range(1..=MAX_FIT_PEAKS));
+            ui.add_enabled_ui(!typed, |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.count_auto, true, "The peaks found")
+                        .on_hover_text(format!("Every peak found, at most {MAX_FIT_PEAKS}, in order of prominence"));
+                    ui.radio_value(&mut self.count_auto, false, "The most prominent");
+                    ui.add_enabled(!self.count_auto, egui::DragValue::new(&mut self.count).range(1..=MAX_FIT_PEAKS));
+                })
+                .response
+                .on_disabled_hover_text("The centres typed below set the peaks");
             });
             ui.end_row();
             ui.label("Or start at centres:");
@@ -627,8 +638,8 @@ impl SignalDialog {
                 .on_hover_text("x positions separated by commas; used instead of the peaks found");
             ui.end_row();
         });
-        ui.checkbox(&mut f.compare, "Compare fits with 1, 2, … peaks (AICc and F tests)");
-        ui.checkbox(&mut f.common_width, "One width for every peak");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut f.compare, "Compare fits with 1, 2, … peaks (AICc and F tests)"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut f.common_width, "One width for every peak"));
         ui.horizontal(|ui| {
             ui.label("Centres:");
             ui.radio_value(&mut self.spacing, SpacingMode::Free, "Free");
@@ -645,7 +656,13 @@ impl SignalDialog {
 fn parse_centres(text: &str) -> Result<Vec<f64>, String> {
     text.split([',', ';', ' '])
         .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().parse::<f64>().map_err(|_| format!("{s:?} is not a number (centres)")))
+        .map(|s| {
+            s.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("{s:?} is not a number (centres)"))
+        })
         .collect()
 }
 
@@ -795,8 +812,8 @@ pub fn report_settings(ui: &mut egui::Ui, request: &mut SignalRequest) {
                     ui.label("Baseline under the peaks:");
                     term_choice(ui, &mut f.baseline);
                 });
-                ui.checkbox(&mut f.compare, "Compare fits with 1, 2, … peaks");
-                ui.checkbox(&mut f.common_width, "One width for every peak");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut f.compare, "Compare fits with 1, 2, … peaks"));
+                ui.add(crate::dialog_kit::CheckBox::new(&mut f.common_width, "One width for every peak"));
             }
         }
     }
@@ -807,5 +824,44 @@ fn odd_drag(ui: &mut egui::Ui, window: &mut usize) {
     let r = ui.add(egui::DragValue::new(window).range(3..=1001));
     if r.changed() && *window % 2 == 0 {
         *window += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::Column;
+
+    fn table() -> DataTable {
+        DataTable::new(
+            "t",
+            vec![
+                Column::numeric("x", (0..20).map(f64::from).collect()),
+                Column::numeric("y", (0..20).map(|i| f64::from((i % 7) * 2)).collect()),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// Text left in the centres box does not block Run without a peak
+    /// model; "nan" and "inf" are no centres.
+    #[test]
+    fn peak_centres_count_only_for_a_peak_model() {
+        assert!(parse_centres("nan").is_err() && parse_centres("1, inf").is_err());
+        assert_eq!(parse_centres("2; 5"), Ok(vec![2.0, 5.0]));
+        let mut d = SignalDialog::new(SignalKind::Peaks, &table());
+        (d.x, d.y, d.fit) = (Some(0), Some(1), false);
+        d.centres = "abc".into();
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut SignalDialog| {
+                let fitting = d.fit;
+                let r = d.spectrum(ui, &table());
+                assert_eq!(r.is_ok(), !fitting, "{r:?}");
+            },
+            d,
+        );
+        harness.run();
+        harness.state_mut().fit = true;
+        harness.run();
     }
 }

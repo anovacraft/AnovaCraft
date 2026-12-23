@@ -23,9 +23,9 @@ use stat_core::correlation::{Correlation, PearsonSummary, pearson, spearman};
 use stat_core::{Result, StatError};
 use stat_data::{DataTable, MeasurementLevel, RowStateManager};
 use stat_discrete::{ContingencyTable, IndependenceTest, test_independence};
-use stat_inference::multiple::{ComparisonMethod, compare_all_pairs};
+use stat_inference::multiple::ComparisonMethod;
 use stat_linear::{
-    OneWayAnova, kruskal_wallis, natural_order, one_way_anova, rank_sum_test, two_sample_t_tests, variance_tests,
+    OneWayAnova, kruskal_wallis, natural_order, one_way_anova, two_sample_t_tests, variance_tests,
     welch_anova,
 };
 
@@ -89,7 +89,6 @@ pub struct BivariateAnalysis {
     /// Pairwise comparison method of a grouped analysis.
     pairwise: Option<ComparisonMethod>,
     n_skipped: usize,
-    exclusion_revision: u64,
 }
 
 fn is_continuous(table: &DataTable, i: usize) -> Option<bool> {
@@ -100,9 +99,8 @@ impl BivariateAnalysis {
     /// Analyse the pair, honouring row exclusion.
     ///
     /// # Errors
-    /// [`StatError::InvalidArgument`] for invalid or identical columns, or one
-    /// continuous and one categorical column (not yet supported); errors from the
-    /// underlying computations (too few rows, constant variables, …).
+    /// [`StatError::InvalidArgument`] for invalid or identical columns; errors
+    /// from the underlying computations (too few rows, constant variables, …).
     pub fn run(table: &DataTable, states: &RowStateManager, request: &BivariateRequest) -> Result<Self> {
         let invalid = |m: String| StatError::InvalidArgument { message: m };
         if request.x == request.y {
@@ -147,20 +145,20 @@ impl BivariateAnalysis {
                 // across the categorical column's levels.
                 let (values_col, group_col) = if x_continuous { (cx, cy) } else { (cy, cx) };
                 let values = values_col.as_numeric().unwrap_or(&[]);
-                let mut levels: Vec<String> = Vec::new();
+                let mut index = crate::level_index::LevelIndex::default();
                 let mut members: Vec<Vec<(usize, f64)>> = Vec::new();
                 for r in 0..table.n_rows() {
                     let label = group_col.level_text(r);
                     if !usable(r) || label.is_empty() || !values[r].is_finite() {
                         continue;
                     }
-                    let g = levels.iter().position(|l| *l == label).unwrap_or_else(|| {
-                        levels.push(label);
+                    let (g, new) = index.numbered(&label);
+                    if new {
                         members.push(Vec::new());
-                        levels.len() - 1
-                    });
+                    }
                     members[g].push((r, values[r]));
                 }
+                let levels = index.into_names();
                 // Groups in natural order, as Compare Groups lists them.
                 let mut order: Vec<usize> = (0..levels.len()).collect();
                 order.sort_by(|&a, &b| natural_order(&levels[a], &levels[b]));
@@ -187,14 +185,7 @@ impl BivariateAnalysis {
             body,
             pairwise: request.pairwise,
             n_skipped,
-            exclusion_revision: states.exclusion_revision(),
         })
-    }
-
-    /// `true` if row exclusion changed since the analysis ran.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// `true` when one column is continuous and the other categorical, so the
@@ -677,27 +668,47 @@ fn equal_variance_table(values: &[Vec<f64>]) -> ReportSection {
                 f_df(v.brown_forsythe.df1, v.brown_forsythe.df2),
                 format_p_value(v.brown_forsythe.p_value),
             ]);
-            t.push([
-                "Bartlett (χ²)".to_owned(),
-                format_number(v.bartlett.statistic, DIGITS),
-                format_number(v.bartlett.df, 5),
-                format_p_value(v.bartlett.p_value),
-            ]);
+            match v.bartlett {
+                Some(b) => t.push([
+                    "Bartlett (χ²)".to_owned(),
+                    format_number(b.statistic, DIGITS),
+                    format_number(b.df, 5),
+                    format_p_value(b.p_value),
+                ]),
+                None => t.push([
+                    "Bartlett (χ²)".to_owned(),
+                    "not available: a group has no spread".to_owned(),
+                    String::new(),
+                    String::new(),
+                ]),
+            }
             section(SectionKind::EqualVariances, title, SectionContent::Table(t))
         }
         Err(e) => section(SectionKind::EqualVariances, title, SectionContent::Note(format!("Not available: {e}"))),
     }
 }
 
-/// Wilcoxon rank-sum (two groups) and Kruskal–Wallis tests.
+/// Wilcoxon rank-sum (two groups; the same test as Compare ▸ two groups,
+/// exact for small samples without ties) and Kruskal–Wallis tests.
 fn rank_test_table(values: &[Vec<f64>]) -> ReportSection {
-    let title = "Rank Tests (normal / χ² approximations)";
+    let title = "Rank Tests";
     let mut t = TextTable::new(["Test", "Statistic", "DF", "p-value"]);
     if values.len() == 2 {
-        match rank_sum_test(&values[0], &values[1]) {
+        let test = stat_inference::nonparametric::rank_sum_test(
+            &values[0],
+            &values[1],
+            0.0,
+            0.95,
+            stat_inference::Alternative::TwoSided,
+        );
+        match test {
             Ok(r) => t.push([
-                "Wilcoxon rank-sum (Mann–Whitney)".to_owned(),
-                format!("U = {}, z = {}", format_number(r.u_statistic, DIGITS), format_number(r.z, 4)),
+                if r.method.ends_with("(exact)") {
+                    "Wilcoxon rank-sum (Mann–Whitney), exact".to_owned()
+                } else {
+                    "Wilcoxon rank-sum (Mann–Whitney), normal approximation".to_owned()
+                },
+                format!("U = {}", format_number(r.statistic, DIGITS)),
                 String::new(),
                 format_p_value(r.p_value),
             ]),
@@ -722,7 +733,7 @@ fn rank_test_table(values: &[Vec<f64>]) -> ReportSection {
 /// df per pair. Shown for three or more groups; two groups
 /// have the t tests above.
 fn pairwise_section(levels: &[String], values: &[Vec<f64>], method: ComparisonMethod) -> ReportSection {
-    let content = match compare_all_pairs(values, method, PAIRWISE_LEVEL) {
+    let content = match crate::compare::all_pairs_for_report(values, method, PAIRWISE_LEVEL) {
         Ok(list) => SectionContent::Table(crate::compare::pairwise_table(levels, &list, method, PAIRWISE_LEVEL)),
         Err(e) => SectionContent::Note(format!("Not available: {e}")),
     };
@@ -862,7 +873,10 @@ mod tests {
             assert!((t_stat * t_stat - 0.72).abs() < 1e-3);
             assert_eq!(diff.cell(0, "DF"), Some("6"));
             let SectionContent::Table(ranks) = &sec[4].content else { panic!() };
-            assert!(ranks.cell(0, "Statistic").unwrap().starts_with("U = 5,"), "ranks 1, 2, 5, 7 sum to 15");
+            assert_eq!(ranks.cell(0, "Statistic"), Some("U = 5"), "ranks 1, 2, 5, 7 sum to 15");
+            // Exact for two groups of four without ties, as in Compare: P = 34/70.
+            assert_eq!(ranks.rows[0][0], "Wilcoxon rank-sum (Mann–Whitney), exact");
+            assert!(ranks.cell(0, "p-value").unwrap().starts_with("0.4857"), "{:?}", ranks.cell(0, "p-value"));
             let SectionContent::Table(means) = &sec[0].content else { panic!() };
             assert_eq!(means.columns[0], "g1");
             assert_eq!(means.rows[0][..3], ["a".to_owned(), "4".to_owned(), "3.75".to_owned()]);

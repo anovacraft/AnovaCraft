@@ -73,8 +73,11 @@ struct Picture {
     alt: String,
 }
 
-fn drawing(index: usize, png_rel: &str, svg_rel: &str, p: &Picture, text_width_pt: f64) -> String {
-    let scale = (text_width_pt / p.width_pt).min(1.0);
+/// A picture scaled down to fit the text area (`text_pt`: width and
+/// height in points), keeping its proportions, so a tall figure such as a
+/// deep tree is not cut off at the foot of the page.
+fn drawing(index: usize, png_rel: &str, svg_rel: &str, p: &Picture, text_pt: (f64, f64)) -> String {
+    let scale = (text_pt.0 / p.width_pt).min(text_pt.1 / p.height_pt).min(1.0);
     let cx = (p.width_pt * scale * EMU_PER_PT).round() as u64;
     let cy = (p.height_pt * scale * EMU_PER_PT).round() as u64;
     let id = index + 1;
@@ -171,12 +174,12 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
 <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:after="40"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="360" w:after="120"/><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="2" w:color="D1D5DB"/></w:pBdr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="2" w:color="D1D5DB"/></w:pBdr><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="ReportMeta"><w:name w:val="Report Meta"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:spacing w:after="240"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="374151"/></w:pBdr></w:pPr><w:rPr><w:color w:val="5A6270"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="ReportMeta"><w:name w:val="Report Meta"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="374151"/></w:pBdr><w:spacing w:after="240"/></w:pPr><w:rPr><w:color w:val="5A6270"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ReportNote"><w:name w:val="Report Note"/><w:basedOn w:val="Normal"/><w:rPr><w:color w:val="5A6270"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ReportFormula"><w:name w:val="Report Formula"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F3F4F6"/><w:spacing w:after="160" w:line="240" w:lineRule="auto"/><w:ind w:left="120" w:right="120"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="17"/><w:szCs w:val="17"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="ReportFigure"><w:name w:val="Report Figure"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:after="200"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="ReportFigure"><w:name w:val="Report Figure"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="200"/><w:jc w:val="center"/></w:pPr></w:style>
 <w:style w:type="paragraph" w:styleId="ReportTableText"><w:name w:val="Report Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="20" w:after="20" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="17"/><w:szCs w:val="17"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ReportSpacer"><w:name w:val="Report Spacer"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="120" w:line="120" w:lineRule="exact"/></w:pPr><w:rPr><w:sz w:val="8"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Footer"><w:name w:val="footer"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="right" w:pos="TEXT_WIDTH"/></w:tabs><w:spacing w:after="0"/></w:pPr><w:rPr><w:color w:val="5A6270"/><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr></w:style>
@@ -196,6 +199,8 @@ const NAMESPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordproces
 fn parts(doc: &ReportDocument<'_>, options: ExportOptions) -> Vec<(String, Vec<u8>)> {
     let (pw, ph) = options.paper.points();
     let text_width_pt = pw - 2.0 * f64::from(MARGIN_TWIPS) / 20.0;
+    // Room for the figure below its heading.
+    let text_height_pt = ph - 2.0 * f64::from(MARGIN_TWIPS) / 20.0 - 60.0;
     let mut body = String::new();
     body.push_str(&paragraph("Title", &run(&doc.title, "")));
     body.push_str(&paragraph("ReportMeta", &run(&doc.meta, "")));
@@ -234,7 +239,7 @@ fn parts(doc: &ReportDocument<'_>, options: ExportOptions) -> Vec<(String, Vec<u
                             .unwrap_or((540.0, 380.0));
                         let p = Picture { png, svg, width_pt, height_pt, alt: f.alt_text() };
                         let i = pictures.len();
-                        body.push_str(&drawing(i, &format!("rIdPng{i}"), &format!("rIdSvg{i}"), &p, text_width_pt));
+                        body.push_str(&drawing(i, &format!("rIdPng{i}"), &format!("rIdSvg{i}"), &p, (text_width_pt, text_height_pt)));
                         pictures.push(p);
                     }
                     Err(e) => body.push_str(&paragraph("ReportNote", &runs(&e, ""))),
@@ -361,6 +366,17 @@ mod tests {
             runs("one\ntwo", ""),
             "<w:r><w:t xml:space=\"preserve\">one</w:t></w:r><w:r><w:br/><w:t xml:space=\"preserve\">two</w:t></w:r>"
         );
+    }
+
+    /// A tall figure is scaled to the page's text height as well as its
+    /// width.
+    #[test]
+    fn tall_figures_fit_the_page() {
+        let p = Picture { png: Vec::new(), svg: Vec::new(), width_pt: 400.0, height_pt: 2000.0, alt: String::new() };
+        let xml = drawing(0, "a", "b", &p, (450.0, 600.0));
+        let cy = (600.0 * EMU_PER_PT).round() as u64;
+        let cx = (120.0 * EMU_PER_PT).round() as u64;
+        assert!(xml.contains(&format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>")), "{xml}");
     }
 
     /// Every part is well-formed XML, the relationships point at parts that

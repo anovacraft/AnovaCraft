@@ -535,9 +535,13 @@ pub fn split_plot_design(
     design.notes.push(format!("Model: {}", formula.describe(&names)));
     design.notes.extend(change_notes(changes, &names, split_split));
     let ratios = if split_split {
-        format!("η_w = σ²_w/σ²_ε = {}, η_s = σ²_s/σ²_ε = {}", fmt(eta_w), fmt(eta_s))
+        format!(
+            "σ²(whole plot) / σ²(run) = {}, σ²(subplot) / σ²(run) = {}",
+            fmt(eta_w),
+            fmt(eta_s)
+        )
     } else {
-        format!("η = σ²_w/σ²_ε = {}", fmt(eta_w))
+        format!("σ²(whole plot) / σ²(run) = {}", fmt(eta_w))
     };
     design.notes.push(format!(
         "D-efficiency {d_efficiency:.2}%; ln det(XᵀV⁻¹X) = {log_det:.6} with variance ratio {ratios}; best of {} \
@@ -730,13 +734,18 @@ impl<'a> Search<'a> {
                             if v == now {
                                 continue;
                             }
-                            let mut trial = rows.clone();
+                            // Change only this unit's rows, then put them back
+                            // (copying every row per candidate made a pass cost n²).
+                            let saved: Vec<Vec<f64>> = members.iter().map(|&r| rows[r].clone()).collect();
                             for &r in members {
                                 let mut point = runs[r].clone();
                                 point[j] = v;
-                                trial[r] = self.formula.expand(&point);
+                                rows[r] = self.formula.expand(&point);
                             }
-                            let c = self.contribution(wp, &trial);
+                            let c = self.contribution(wp, &rows);
+                            for (&r, old) in members.iter().zip(saved) {
+                                rows[r] = old;
+                            }
                             let mut cand = m.clone();
                             for ((mr, old), new) in cand.iter_mut().zip(&contrib[wp]).zip(&c) {
                                 mr.iter_mut().zip(old).zip(new).for_each(|((a, o), n)| *a += n - o);

@@ -107,7 +107,8 @@ fn stratum_index(n: usize, members: &[Vec<usize>]) -> Vec<usize> {
 ///
 /// # Errors
 /// As for [`bootstrap_map`].
-pub fn bootstrap_sample(n: usize, strata: Option<&[usize]>, seed: u64, replicate: usize) -> Result<Vec<usize>> {
+#[cfg(test)]
+fn bootstrap_sample(n: usize, strata: Option<&[usize]>, seed: u64, replicate: usize) -> Result<Vec<usize>> {
     let members = stratum_members(n, strata)?;
     let of = stratum_index(n, &members);
     Ok(resample(&members, &of, &mut Rng::new(replicate_seed(seed, replicate))))

@@ -3,6 +3,7 @@
 //! and a Bayesian ANOVA (Stroop reaction times), and hierarchical shrinkage
 //! (the eight schools).
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, round_to, table};
 use crate::RandomEffectSpec;
 use crate::bayes_analysis::{
@@ -19,7 +20,7 @@ use stat_data::{Column, DataTable};
 /// A Poisson draw with mean `mu` (inversion; `mu` is small here).
 fn poisson(rng: &mut Rng, mu: f64) -> f64 {
     let u = rng.next_f64();
-    let (mut k, mut p) = (0.0, (-mu).exp());
+    let (mut k, mut p) = (0.0, (-mu).p_exp());
     let mut cdf = p;
     while u > cdf && k < 1000.0 {
         k += 1.0;
@@ -47,7 +48,7 @@ pub fn response_rates() -> DataTable {
             id += 1;
             let active = k % 2 == 0;
             let eta = -0.4 + if active { 0.8 } else { 0.0 } + effect;
-            let p = 1.0 / (1.0 + (-eta).exp());
+            let p = 1.0 / (1.0 + (-eta).p_exp());
             let follow = round_to(0.5 + 1.5 * rng.next_f64(), 2);
             patient.push(format!("P{id:03}"));
             site.push(s.to_owned());

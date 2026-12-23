@@ -163,6 +163,9 @@ pub struct PlotSpec {
     /// A contour map drawn under everything else (filled bands, level lines
     /// and their values, as its style asks).
     pub contour: Option<ContourMap>,
+    /// The horizontal axis counts whole things (lags): its ticks fall on
+    /// whole numbers only.
+    pub x_whole_numbers: bool,
 }
 
 /// A surface drawn as a contour map under a plot: the sampled surface, the
@@ -315,6 +318,11 @@ pub struct SurvivalPlotSpec {
     /// Number-at-risk table drawn under the plot, aligned with the time
     /// ticks (`None`: not shown).
     pub risk_table: Option<RiskTable>,
+    /// Per curve, its colour (an index into the group colours and markers)
+    /// and line pattern, for curves split two ways (failure mode by colour,
+    /// site by pattern), so colours never repeat and the key stays short.
+    /// Empty: each curve its own colour, solid.
+    pub styles: Vec<(usize, LinePattern)>,
 }
 
 /// Data of a number-at-risk table: every curve's exit times (event or
@@ -797,6 +805,15 @@ pub enum SectionKind {
     TermSelection,
     /// Several responses: the step history of response `i`'s search.
     ResponseStepHistory(usize),
+    /// Partial dependence and ICE curves of predictor `i` of a predictive
+    /// model.
+    PartialDependence(usize),
+    /// Shapley values: mean absolute value per predictor.
+    ShapleySummary,
+    /// Shapley values: their spread over the rows, per predictor.
+    ShapleySpread,
+    /// Shapley values: one row's breakdown.
+    ShapleyRow,
     /// Factor settings of a profiler.
     CurrentSettings,
     /// Desirability of each response and overall.
@@ -954,6 +971,8 @@ pub enum SectionKind {
     FitStatistics,
     /// Regression ANOVA table.
     AnalysisOfVariance,
+    /// Durbin–Watson and Breusch–Pagan tests of the residuals.
+    ResidualTests,
     /// Coefficient table.
     ParameterEstimates,
     /// Scatter of the data with the fitted line (one predictor).
@@ -1622,6 +1641,8 @@ pub enum SectionKind {
     BoxCox,
     /// Box–Cox profile log-likelihood.
     BoxCoxProfile,
+    /// Stem-and-leaf display of one continuous column.
+    StemAndLeaf,
     /// Capability indices with confidence intervals.
     CapabilityIndices,
     /// Limits, mean and standard deviations of a capability study.
@@ -2399,6 +2420,18 @@ pub enum SectionKind {
     ImageShift,
     /// Image autocorrelation surface.
     ImageAutocorrelation,
+    /// Regression models: the estimates of part (or quantile) `i`.
+    ModelPartEstimates(usize),
+    /// Quantile regression: coefficient `j` across the quantiles.
+    QuantileProcess(usize),
+    /// Count models: observed and expected frequency of each count.
+    CountFrequencies,
+    /// Robust regression: least-squares and robust estimates side by side.
+    RobustComparison,
+    /// Robust regression: each row's weight.
+    RobustWeights,
+    /// Tweedie regression: profile likelihood of the variance power.
+    TweedieProfile,
 }
 
 impl SectionKind {
@@ -2449,6 +2482,9 @@ pub struct ReportOptions {
     pub show_residual_plot: bool,
     /// Show influence diagnostics (table, Cook's distance, residual quantile plot).
     pub show_diagnostics: bool,
+    /// Show tests on the residuals: Durbin–Watson (lag-1 autocorrelation in
+    /// row order) and Breusch–Pagan (constant variance).
+    pub show_residual_tests: bool,
     /// Show the Response Explorer.
     pub show_profiler: bool,
     /// Show the 3-D surface profiler (needs two continuous terms).
@@ -2491,6 +2527,7 @@ impl Default for ReportOptions {
             show_confidence_band: true,
             show_residual_plot: false,
             show_diagnostics: false,
+            show_residual_tests: false,
             show_profiler: true,
             show_surface_profiler: false,
             show_surface_observed: false,
@@ -2545,6 +2582,57 @@ pub fn is_p_value_heading(heading: &str) -> bool {
     h == "p" || h.starts_with("p-value")
 }
 
+/// Names of multiplicity adjustments, as headings of adjusted p-value
+/// columns use them (lower case).
+const ADJUSTMENTS: [&str; 12] = [
+    "bonferroni",
+    "šidák",
+    "sidak",
+    "holm",
+    "hochberg",
+    "hommel",
+    "benjamini–hochberg",
+    "benjamini-hochberg",
+    "benjamini–yekutieli",
+    "benjamini-yekutieli",
+    "storey",
+    "tukey",
+];
+
+/// Whether a report table heading names a multiplicity-adjusted p-value
+/// column: "Adjusted p", "Adjusted p (Holm)", "q-value", "Bonferroni p", or
+/// an adjustment's name alone ("Holm", "Benjamini–Hochberg") in a table
+/// comparing adjustments.
+#[must_use]
+pub fn is_adjusted_p_heading(heading: &str) -> bool {
+    let h = heading.trim().to_lowercase();
+    if h.contains(['≤', '<', '>', '≥']) {
+        return false;
+    }
+    h.starts_with("adjusted p")
+        || h.starts_with("q-value")
+        || ADJUSTMENTS.iter().any(|m| h == *m || h.strip_prefix(m).is_some_and(|rest| rest == " p" || rest == " q-values"))
+}
+
+/// Which columns of a report table get significance stars (by heading;
+/// see [`significance_stars`]):
+///
+/// * the adjusted p-value column, when the table has exactly one: the raw
+///   p-values beside it would mark tests that the adjustment does not
+///   reject;
+/// * none, when the table sets several adjustments side by side (each
+///   column answers a different question, so one mark cannot serve all);
+/// * otherwise, its p-value columns ([`is_p_value_heading`]).
+#[must_use]
+pub fn significance_columns<S: AsRef<str>>(headings: &[S]) -> Vec<bool> {
+    let adjusted: Vec<bool> = headings.iter().map(|h| is_adjusted_p_heading(h.as_ref())).collect();
+    match adjusted.iter().filter(|a| **a).count() {
+        0 => headings.iter().map(|h| is_p_value_heading(h.as_ref())).collect(),
+        1 => adjusted,
+        _ => vec![false; headings.len()],
+    }
+}
+
 /// Whether a p-value cell, as reports format it ("0.0123", "3.1e-6", "<0.0001"),
 /// is below `level`. Blank, "—" and unreadable cells are not.
 #[must_use]
@@ -2555,6 +2643,37 @@ pub fn is_significant(cell: &str, level: f64) -> bool {
         None => (false, t.as_str()),
     };
     number.parse::<f64>().is_ok_and(|p| if bound { p <= level } else { p < level })
+}
+
+/// Conventional significance stars for a p-value cell, as report tables
+/// show them after the value: `***` p < 0.001, `**` p < 0.01, `*` p < 0.05
+/// ([`SIGNIFICANCE_LEVEL`]), otherwise empty. The same thresholds as the
+/// Effect Pareto's stars ([`EffectSource::stars`], which adds `.` for
+/// p < 0.1), applied to the value as shown: a p-value that rounds up to
+/// 0.0500 gets none here, though the Pareto (unrounded) stars it. Report
+/// exports leave them out.
+#[must_use]
+pub fn significance_stars(cell: &str) -> &'static str {
+    if is_significant(cell, 0.001) {
+        "***"
+    } else if is_significant(cell, 0.01) {
+        "**"
+    } else if is_significant(cell, SIGNIFICANCE_LEVEL) {
+        "*"
+    } else {
+        ""
+    }
+}
+
+/// The key under a report table whose p-values carry stars; `adjusted`
+/// when the stars mark adjusted p-values ([`significance_columns`]).
+#[must_use]
+pub fn significance_key(adjusted: bool) -> &'static str {
+    if adjusted {
+        "Adjusted p: *** < 0.001, ** < 0.01, * < 0.05"
+    } else {
+        "*** p < 0.001, ** p < 0.01, * p < 0.05"
+    }
 }
 
 #[cfg(test)]
@@ -2575,6 +2694,43 @@ mod significance_tests {
         assert!(!is_significant("0.2", SIGNIFICANCE_LEVEL));
         assert!(!is_significant("—", SIGNIFICANCE_LEVEL));
         assert!(!is_significant("", SIGNIFICANCE_LEVEL));
+    }
+
+    #[test]
+    fn stars_follow_the_conventional_levels() {
+        let stars: Vec<&str> =
+            ["3.1e-6", "<0.0001", "0.0009", "0.001", "0.0099", "0.0123", "0.0500", "0.2", "—", ""].map(significance_stars).into();
+        assert_eq!(stars, ["***", "***", "***", "**", "**", "*", "", "", "", ""]);
+        // The Effect Pareto uses the same stars.
+        for p in [1e-5, 0.005, 0.03, 0.2] {
+            let e = EffectSource { name: String::new(), p_value: p };
+            assert_eq!(e.stars(), significance_stars(&p.to_string()));
+        }
+    }
+
+    #[test]
+    fn adjusted_p_headings() {
+        for h in ["Adjusted p", "Adjusted p (Holm)", "q-value", "Bonferroni p", "Holm", "Benjamini–Hochberg", "Šidák"] {
+            assert!(is_adjusted_p_heading(h), "{h}");
+        }
+        for h in ["p-value", "p", "Adjusted R²", "Adjusted mean (treated)", "Adjusted p ≤ 0.05", "Holmes"] {
+            assert!(!is_adjusted_p_heading(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn the_mark_follows_the_adjusted_p_value() {
+        // A raw and an adjusted p-value: only the adjusted one is marked.
+        let many = ["Test", "Estimate", "p-value", "Adjusted p (Holm)", "Significant"];
+        assert_eq!(significance_columns(&many), [false, false, false, true, false]);
+        let items = ["Item", "χ²", "DF", "p-value", "Bonferroni p", "Note"];
+        assert_eq!(significance_columns(&items), [false, false, false, false, true, false]);
+        // Several adjustments side by side: no column is marked.
+        let methods = ["Test", "p-value", "Bonferroni", "Holm", "Benjamini–Hochberg", "q-value"];
+        assert!(significance_columns(&methods).iter().all(|m| !m));
+        // No adjustment: the p-value columns are marked, as before.
+        let anova = ["Source", "DF", "F", "p-value"];
+        assert_eq!(significance_columns(&anova), [false, false, false, true]);
     }
 }
 

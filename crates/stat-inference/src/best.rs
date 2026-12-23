@@ -139,9 +139,7 @@ pub fn comparisons_with_best<G: AsRef<[f64]>>(groups: &[G], level: f64, directio
     }
     let n: Vec<f64> = groups.iter().map(|g| g.as_ref().len() as f64).collect();
     let raw_means: Vec<f64> = groups.iter().map(|g| mean_var(g.as_ref()).0).collect();
-    let ss: f64 =
-        groups.iter().zip(&raw_means).map(|(g, m)| g.as_ref().iter().map(|v| (v - m).powi(2)).sum::<f64>()).sum();
-    let mse = ss / df;
+    let mse = crate::common::within_mean_square(groups, df);
     if mse <= 0.0 {
         return Err(invalid("the groups have no within-group variation"));
     }

@@ -130,9 +130,6 @@ pub struct PeakFitSpec {
     pub common_width: bool,
     /// Relation between centres.
     pub spacing: Spacing,
-    /// Each centre stays within this distance of its start (`None`: anywhere
-    /// in the data's x range).
-    pub centre_window: Option<f64>,
     /// Iteration limit.
     pub max_iterations: usize,
 }
@@ -147,7 +144,6 @@ impl PeakFitSpec {
             starts,
             common_width: false,
             spacing: Spacing::Free,
-            centre_window: None,
             max_iterations: 500,
         }
     }
@@ -296,10 +292,8 @@ fn layout(spec: &PeakFitSpec, x_lo: f64, x_hi: f64) -> Layout {
         l.m[j * np].push((f, 1.0));
     }
     // Centres.
-    let centre_bounds = |s: &PeakStart| match spec.centre_window {
-        Some(w) => ((s.centre - w).max(x_lo), (s.centre + w).min(x_hi)),
-        None => (x_lo, x_hi),
-    };
+    // Each centre may lie anywhere in the data's x range.
+    let centre_bounds = |_: &PeakStart| (x_lo, x_hi);
     match spec.spacing {
         Spacing::Free => {
             for (j, s) in spec.starts.iter().enumerate() {
@@ -308,24 +302,38 @@ fn layout(spec: &PeakFitSpec, x_lo: f64, x_hi: f64) -> Layout {
                 l.m[j * np + 1].push((f, 1.0));
             }
         }
-        Spacing::Equal | Spacing::Fixed(_) => {
-            let first = spec.starts[0];
+        Spacing::Equal if k > 1 => {
+            // The first and last centres, both inside the data: a centre in
+            // between is their weighted mean, so every centre stays inside
+            // (a first centre and a spacing let the later ones leave it).
+            let (first, last) = (spec.starts[0], spec.starts[k - 1]);
             let (lo, hi) = centre_bounds(&first);
             let c1 = l.add(label(0, names[1]), first.centre, lo, hi);
-            let spacing = match spec.spacing {
-                Spacing::Equal => {
-                    let d0 = if k > 1 { (spec.starts[k - 1].centre - first.centre) / (k - 1) as f64 } else { 0.0 };
-                    Some(l.add("Peak spacing".to_owned(), d0, -range, range))
-                }
-                _ => None,
-            };
+            let (lo, hi) = centre_bounds(&last);
+            let ck = l.add(label(k - 1, names[1]), last.centre, lo, hi);
             for j in 0..k {
+                let t = j as f64 / (k - 1) as f64;
                 let row = &mut l.m[j * np + 1];
-                row.push((c1, 1.0));
-                match (spec.spacing, spacing) {
-                    (_, Some(d)) if j > 0 => row.push((d, j as f64)),
-                    (Spacing::Fixed(d), _) => l.offset[j * np + 1] = d * j as f64,
-                    _ => {}
+                if j < k - 1 {
+                    row.push((c1, 1.0 - t));
+                }
+                if j > 0 {
+                    row.push((ck, t));
+                }
+            }
+        }
+        Spacing::Equal | Spacing::Fixed(_) => {
+            let first = spec.starts[0];
+            let (mut lo, mut hi) = centre_bounds(&first);
+            let shift = if let Spacing::Fixed(d) = spec.spacing { d * (k - 1) as f64 } else { 0.0 };
+            // Keep the last centre, c₁ + (k − 1)d, inside the data too.
+            lo = lo.max(x_lo - shift.min(0.0));
+            hi = hi.min(x_hi - shift.max(0.0));
+            let c1 = l.add(label(0, names[1]), first.centre.clamp(lo, hi.max(lo)), lo, hi);
+            for j in 0..k {
+                l.m[j * np + 1].push((c1, 1.0));
+                if let Spacing::Fixed(d) = spec.spacing {
+                    l.offset[j * np + 1] = d * j as f64;
                 }
             }
         }
@@ -424,6 +432,11 @@ pub fn fit_peaks(x: &[f64], y: &[f64], spec: &PeakFitSpec) -> Result<PeakFit> {
     spec.starts.sort_by(|a, b| a.centre.total_cmp(&b.centre));
     let n = x.len();
     let (x_lo, x_hi) = x.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+    if let Spacing::Fixed(d) = spec.spacing
+        && d.abs() * (spec.starts.len().max(1) - 1) as f64 > x_hi - x_lo
+    {
+        return Err(invalid("the fixed spacing puts some peaks outside the data"));
+    }
     let y_lo = y.iter().copied().fold(f64::INFINITY, f64::min);
     let mut lay = layout(&spec, x_lo, x_hi);
     // Baseline starts: the lower envelope as a line through the ends' minima.
@@ -792,6 +805,21 @@ mod tests {
         let fit = fit_peaks(&x, &y, &fixed).unwrap();
         assert!((fit.peaks[1].centre.0 - fit.peaks[0].centre.0 - 30.0).abs() < 1e-9);
         assert!(fit.peaks[1].centre.1 > 0.0);
+        // Every centre's bounds lie inside the data, for equal and fixed
+        // spacing (the spacing used to bound only the first centre).
+        for spacing in [Spacing::Equal, Spacing::Fixed(30.0)] {
+            let s = PeakFitSpec { spacing, ..PeakFitSpec::new(PeakShape::Gaussian, starts.clone()) };
+            let l = layout(&s, 480.0, 580.0);
+            for j in 0..3 {
+                let row = &l.m[j * 3 + 1];
+                let off = l.offset[j * 3 + 1];
+                let lo: f64 = off + row.iter().map(|&(f, w)| w * l.lower[f]).sum::<f64>();
+                let hi: f64 = off + row.iter().map(|&(f, w)| w * l.upper[f]).sum::<f64>();
+                assert!(lo >= 480.0 - 1e-9 && hi <= 580.0 + 1e-9, "{spacing:?} peak {j}: {lo}..{hi}");
+            }
+        }
+        let wide = PeakFitSpec { spacing: Spacing::Fixed(1e4), ..PeakFitSpec::new(PeakShape::Gaussian, starts.clone()) };
+        assert!(fit_peaks(&x, &y, &wide).is_err());
         // Comparing counts prefers three peaks.
         let cmp = compare_peak_counts(&x, &y, &PeakFitSpec::new(PeakShape::Gaussian, starts), 3).unwrap();
         let best = cmp.iter().min_by(|a, b| a.delta_aicc.total_cmp(&b.delta_aicc)).unwrap();

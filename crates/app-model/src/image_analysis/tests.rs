@@ -201,3 +201,61 @@ fn radial_profiles_need_a_direction() {
     let request = ImageAnalysisRequest { input: input(&t), method: ImageMethod::Spectrum(settings) };
     assert!(ImageAnalysis::run(&t, &rows, &request).is_err());
 }
+
+/// Frequencies are written short from each axis's own unit: the vertical
+/// axis of a spectrum map is per unit of y, not of x.
+#[test]
+fn frequency_units_are_short_and_per_axis() {
+    assert_eq!(short_unit("x (µm)"), "µm");
+    assert_eq!(short_unit("Depth"), "Depth");
+    assert_eq!(short_unit("Size ()"), "Size ()");
+    let t = image(8, 8, |x, y| (x + y).sin());
+    let images = Images::extract(&t, &RowStateManager::new(t.n_rows()), &input(&t), 4).unwrap();
+    assert_eq!(images.frequency_units(), ["cycles/x".to_owned(), "cycles/y".to_owned()]);
+    let grid = &images.images[0].grid;
+    let section = frequency_section(SectionKind::ImageFilterMask, "Mask", grid, &images.frequency_units(), "Gain", Vec::new());
+    let SectionContent::Raster(r) = &section.content else { panic!("a raster") };
+    assert_eq!(r.x_title, "Horizontal frequency (cycles/x)");
+    assert_eq!(r.y_title, "Vertical frequency (cycles/y)");
+}
+
+/// An image whose rows are all excluded is left out; the others still run.
+#[test]
+fn a_wholly_excluded_image_is_left_out() {
+    let (mut x, mut y, mut v) = parts(&image(4, 4, |x, _| x));
+    let mut g = vec!["a".to_owned(); x.len()];
+    // Image b: a 3 × 2 grid, too small, and every row excluded.
+    for (c, r) in [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+        x.push(c);
+        y.push(r);
+        v.push(1.0);
+        g.push("b".into());
+    }
+    let n = x.len();
+    let t = DataTable::new(
+        "img",
+        vec![Column::numeric("x", x), Column::numeric("y", y), Column::numeric("v", v), Column::text("g", g)],
+    )
+    .unwrap();
+    let mut input = input(&t);
+    input.group = Some(3);
+    let mut rows = RowStateManager::new(n);
+    rows.set_excluded(16..n, true);
+    let im = Images::extract(&t, &rows, &input, 2).unwrap();
+    assert_eq!(im.images.len(), 1);
+    assert_eq!((im.images[0].label.as_str(), im.left_out), ("a", 6));
+    rows.set_excluded(0..16, true);
+    assert!(Images::extract(&t, &rows, &input, 2).is_err());
+}
+
+/// Pixels a nanometre apart (positions in metres) are distinct positions.
+#[test]
+fn tiny_pixel_spacings_are_kept_apart() {
+    let (x, y, v) = parts(&image(4, 4, |x, y| x + y));
+    let scale = |v: Vec<f64>| v.into_iter().map(|p| p * 1e-9).collect();
+    let t = from_columns(scale(x), scale(y), v);
+    let im = Images::extract(&t, &RowStateManager::new(16), &input(&t), 2).unwrap();
+    let g = &im.images[0].grid;
+    assert_eq!((g.rows, g.cols), (4, 4));
+    assert!((g.dx - 0.5e-9).abs() < 1e-24);
+}

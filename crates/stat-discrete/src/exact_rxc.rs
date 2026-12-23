@@ -432,6 +432,11 @@ struct Network<'a> {
     /// `Σ ln Cⱼ!` over the columns from each stage on.
     columns_from: Vec<f64>,
     threshold: f64,
+    /// Pasts whose `Σ ln n!` agree to this step are merged (equal up to
+    /// rounding): 1e-9, or four ulps of the threshold for huge tables, which
+    /// is their rounding and keeps the key `w / step` (below
+    /// `threshold / step` ≈ 10¹⁵) inside `i64`.
+    key_step: f64,
     work_limit: usize,
     work: usize,
     /// Bounds of each node, per stage.
@@ -449,6 +454,7 @@ impl<'a> Network<'a> {
             columns,
             columns_from,
             threshold,
+            key_step: 1e-9_f64.max(4.0 * f64::EPSILON * threshold.abs()),
             work_limit,
             work: 0,
             bounds: vec![HashMap::new(); columns.len() + 1],
@@ -499,7 +505,7 @@ impl<'a> Network<'a> {
                             total += (multiplicity.ln() + k - w + mass).exp();
                         } else if w + most >= self.threshold {
                             let slot = next.entry(child.clone()).or_default();
-                            let q = (w * 1e9).round() as i64;
+                            let q = (w / self.key_step).round() as i64;
                             slot.entry(q).or_insert((w, 0.0)).1 += multiplicity;
                         }
                     }
@@ -819,6 +825,27 @@ mod tests {
         assert!(e.is_estimate() && e.p_value < 0.01, "{e:?}");
         let too_big = vec![vec![MAX_TOTAL, 1], vec![1, 1]];
         assert!(fisher_exact_rxc(&too_big, &ExactOptions::default()).is_err());
+    }
+
+    /// A table whose `Σ ln n!` exceeds 9.2·10⁹ (two cells of 5·10⁸) keeps
+    /// distinct pasts apart: the merge key no longer saturates `i64`.
+    /// Reference: complete enumeration of the tables with these margins
+    /// in Python, with ln n! differences summed exactly over the factors
+    /// (ln Γ at 5·10⁸ is good to about 10⁻⁶, hence the tolerance).
+    #[test]
+    fn huge_cells_keep_distinct_pasts_apart() {
+        let n = 500_000_000u64;
+        let cases: [(Vec<Vec<u64>>, f64); 4] = [
+            (vec![vec![n, 4, 0, 1], vec![n, 0, 3, 1]], 0.031_249_999_718_749_626),
+            (vec![vec![n, 3, 0, 2, 0], vec![n, 0, 3, 0, 2]], 0.015_624_999_874_999_773),
+            (vec![vec![n, 1, 2, 3], vec![n, 3, 2, 1]], 0.736_328_123_839_836_9),
+            (vec![vec![n, 5, 1, 0, 2], vec![n + 7, 0, 2, 3, 1]], 0.041_015_624_505_858_224),
+        ];
+        for (t, p) in cases {
+            let e = exact(&t);
+            assert_eq!(e.method, ExactMethod::Network);
+            assert!((e.p_value - p).abs() < 1e-5 * p, "{t:?}: {} vs {p}", e.p_value);
+        }
     }
 
     #[test]

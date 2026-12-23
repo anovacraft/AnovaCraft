@@ -57,7 +57,6 @@ pub struct MixtureAnalysis {
     term_tests: Vec<(String, f64, Option<f64>, Option<f64>)>,
     uneven_totals: usize,
     n_excluded: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -176,7 +175,6 @@ impl MixtureAnalysis {
             term_tests,
             uneven_totals,
             n_excluded: complete.len() - used.len(),
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -196,12 +194,6 @@ impl MixtureAnalysis {
     #[must_use]
     pub fn r_squared(&self) -> f64 {
         if self.sst > 0.0 { 1.0 - self.sse / self.sst } else { f64::NAN }
-    }
-
-    /// `true` if row exclusion has changed since the fit.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.

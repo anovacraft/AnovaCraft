@@ -6,11 +6,60 @@ use stat_core::{Matrix, Result, StatError};
 use stat_data::{DataTable, MeasurementLevel, RowStateManager};
 use stat_linear::{ModelDesign, Predictor, PredictorValues, TermKind, TermValue, natural_order};
 
-/// How a predictor's values are held.
+/// How a predictor's values are held, one per table row.
 #[derive(Debug, Clone)]
 pub(crate) enum PredictorData {
     Continuous(Vec<f64>),
     Categorical(Vec<String>),
+}
+
+impl PredictorData {
+    /// The values of `column`: numbers for a continuous numeric column, the
+    /// labels otherwise (nominal or ordinal numbers and text are categories).
+    pub(crate) fn read(table: &DataTable, column: &stat_data::Column) -> Self {
+        match (column.as_numeric(), column.level) {
+            (Some(v), MeasurementLevel::Continuous) => Self::Continuous(v.to_vec()),
+            _ => Self::Categorical((0..table.n_rows()).map(|r| column.level_text(r)).collect()),
+        }
+    }
+
+    /// Whether row `r` has a value (a finite number, or a non-blank label).
+    pub(crate) fn present(&self, r: usize) -> bool {
+        match self {
+            Self::Continuous(v) => v[r].is_finite(),
+            Self::Categorical(v) => !v[r].trim().is_empty(),
+        }
+    }
+}
+
+/// The names and values of the predictor columns `columns`.
+///
+/// # Errors
+/// A column index that does not exist.
+pub(crate) fn read_predictors(table: &DataTable, columns: &[usize]) -> Result<(Vec<String>, Vec<PredictorData>)> {
+    columns
+        .iter()
+        .map(|&p| {
+            let c = table.column(p).ok_or_else(|| invalid(format!("no column {p}")))?;
+            Ok((c.name.clone(), PredictorData::read(table, c)))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|v| v.into_iter().unzip())
+}
+
+/// `names` and `data` as the predictors [`ModelDesign`] reads.
+pub(crate) fn borrow_predictors<'a>(names: &'a [String], data: &'a [PredictorData]) -> Vec<Predictor<'a>> {
+    names
+        .iter()
+        .zip(data)
+        .map(|(name, d)| Predictor {
+            name,
+            values: match d {
+                PredictorData::Continuous(v) => PredictorValues::Continuous(v),
+                PredictorData::Categorical(v) => PredictorValues::Categorical(v),
+            },
+        })
+        .collect()
 }
 
 /// A two-level response coded 0/1.
@@ -152,20 +201,8 @@ impl ModelData {
         if y_all.len() != table.n_rows() {
             return Err(invalid("the response needs one value per row"));
         }
-        let mut names = Vec::new();
-        let mut data = Vec::new();
-        for &p in predictors {
-            let c = table.column(p).ok_or_else(|| invalid(format!("no column {p}")))?;
-            names.push(c.name.clone());
-            data.push(match (c.as_numeric(), c.level) {
-                (Some(v), MeasurementLevel::Continuous) => PredictorData::Continuous(v.to_vec()),
-                _ => PredictorData::Categorical((0..table.n_rows()).map(|r| c.level_text(r)).collect()),
-            });
-        }
-        let present = |d: &PredictorData, r: usize| match d {
-            PredictorData::Continuous(v) => v[r].is_finite(),
-            PredictorData::Categorical(v) => !v[r].trim().is_empty(),
-        };
+        let (names, data) = read_predictors(table, predictors)?;
+        let present = PredictorData::present;
         let complete: Vec<usize> =
             (0..table.n_rows()).filter(|&r| y_all[r].is_finite() && data.iter().all(|d| present(d, r))).collect();
         let rows_used: Vec<usize> = complete.iter().copied().filter(|&r| !states.is_excluded(r)).collect();
@@ -195,20 +232,8 @@ impl ModelData {
         }
         let col = |i: usize| table.column(i).ok_or_else(|| invalid(format!("no column {i}")));
         let rc = col(response)?;
-        let mut names = Vec::new();
-        let mut data = Vec::new();
-        for &p in predictors {
-            let c = col(p)?;
-            names.push(c.name.clone());
-            data.push(match (c.as_numeric(), c.level) {
-                (Some(v), MeasurementLevel::Continuous) => PredictorData::Continuous(v.to_vec()),
-                _ => PredictorData::Categorical((0..table.n_rows()).map(|r| c.level_text(r)).collect()),
-            });
-        }
-        let present = |d: &PredictorData, r: usize| match d {
-            PredictorData::Continuous(v) => v[r].is_finite(),
-            PredictorData::Categorical(v) => !v[r].trim().is_empty(),
-        };
+        let (names, data) = read_predictors(table, predictors)?;
+        let present = PredictorData::present;
         let mut categories = Vec::new();
         let (y_all, coding) = if let Coding::Categorical(order) = coding {
             let labels: Vec<String> = (0..table.n_rows()).map(|r| rc.level_text(r)).collect();
@@ -294,17 +319,7 @@ impl ModelData {
     }
 
     pub fn borrowed(&self) -> Vec<Predictor<'_>> {
-        self.predictor_names
-            .iter()
-            .zip(&self.predictors)
-            .map(|(name, d)| Predictor {
-                name,
-                values: match d {
-                    PredictorData::Continuous(v) => PredictorValues::Continuous(v),
-                    PredictorData::Categorical(v) => PredictorValues::Categorical(v),
-                },
-            })
-            .collect()
+        borrow_predictors(&self.predictor_names, &self.predictors)
     }
 
     /// The design for the rows used, its matrix, and the response.
@@ -323,8 +338,20 @@ impl ModelData {
         effects: &[Vec<(usize, u8)>],
         splines: &[Option<stat_linear::SplineSpec>],
     ) -> Result<(ModelDesign, Matrix, Vec<f64>)> {
+        self.design_with_rows(effects, splines, None)
+    }
+
+    /// [`design_with`](Self::design_with), the design (centres, knots,
+    /// levels) built from `design_rows` when given; the matrix and response
+    /// are still those of the rows used.
+    pub fn design_with_rows(
+        &self,
+        effects: &[Vec<(usize, u8)>],
+        splines: &[Option<stat_linear::SplineSpec>],
+        design_rows: Option<&[usize]>,
+    ) -> Result<(ModelDesign, Matrix, Vec<f64>)> {
         let preds = self.borrowed();
-        let design = ModelDesign::with_splines(&preds, &self.rows_used, effects, splines)?;
+        let design = ModelDesign::with_splines(&preds, design_rows.unwrap_or(&self.rows_used), effects, splines)?;
         let x = design.matrix(&preds, &self.rows_used)?;
         let y = self.rows_used.iter().map(|&r| self.y_all[r]).collect();
         Ok((design, x, y))
@@ -375,21 +402,39 @@ impl ModelData {
     /// Starting profiler settings: continuous predictors at their mean and
     /// categorical ones at their most frequent level, over the rows used.
     pub fn default_settings(&self, design: &ModelDesign) -> Vec<TermValue> {
+        self.weighted_default_settings(design, None)
+    }
+
+    /// [`Self::default_settings`] with each row used counting `weights[k]`
+    /// times (`k` its position in the rows used), as with a frequency
+    /// column: the weighted mean and the level with the largest total
+    /// weight.
+    pub fn weighted_default_settings(&self, design: &ModelDesign, weights: Option<&[f64]>) -> Vec<TermValue> {
+        let w = |k: usize| weights.and_then(|w| w.get(k)).copied().unwrap_or(1.0);
         design
             .terms()
             .iter()
             .zip(&self.predictors)
             .map(|(term, data)| match (&term.kind, data) {
                 (TermKind::Categorical { levels }, PredictorData::Categorical(labels)) => {
-                    let counts: Vec<usize> =
-                        levels.iter().map(|l| self.rows_used.iter().filter(|&&r| labels[r] == *l).count()).collect();
-                    let best = counts.iter().copied().max().unwrap_or(0);
-                    TermValue::Level(counts.iter().position(|&c| c == best).unwrap_or(0))
+                    let totals: Vec<f64> = levels
+                        .iter()
+                        .map(|l| {
+                            self.rows_used.iter().enumerate().filter(|(_, r)| labels[**r] == *l).map(|(k, _)| w(k)).sum()
+                        })
+                        .collect();
+                    let best = totals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    TermValue::Level(totals.iter().position(|&c| c == best).unwrap_or(0))
                 }
                 (TermKind::Categorical { .. }, _) => TermValue::Level(0),
-                (_, PredictorData::Continuous(v)) => {
+                (_, PredictorData::Continuous(v)) if weights.is_none() => {
                     let used: Vec<f64> = self.rows_used.iter().map(|&r| v[r]).collect();
                     TermValue::Number(stat_core::summation::mean(&used).unwrap_or(0.0))
+                }
+                (_, PredictorData::Continuous(v)) => {
+                    let total: f64 = (0..self.rows_used.len()).map(w).sum();
+                    let sum: f64 = self.rows_used.iter().enumerate().map(|(k, &r)| w(k) * v[r]).sum();
+                    TermValue::Number(if total > 0.0 { sum / total } else { 0.0 })
                 }
                 (_, PredictorData::Categorical(_)) => TermValue::Number(0.0),
             })

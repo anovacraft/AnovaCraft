@@ -1,4 +1,4 @@
-//! Series and Signals ▸ Exponential smoothing: an ETS model
+//! Series and Signals ▸ Forecasting models ▸ Exponential smoothing: an ETS model
 //! ([`stat_timeseries::smoothing`]) fitted to one numeric column by maximum
 //! likelihood, chosen by the user or automatically by AICc, with forecasts,
 //! prediction intervals, residual diagnostics and in-sample accuracy. The
@@ -6,7 +6,7 @@
 
 use crate::forecasting::{
     ForecastPath, ForecastSettings, Series, SeriesInput, accuracy, accuracy_table, forecast_data_table, forecast_plot,
-    forecast_table, level_label, num, period_note, read_series, residual_diagnostics, residual_plot, section,
+    forecast_table, num, period_note, read_series, residual_diagnostics, residual_plot, section,
 };
 use crate::format::format_number;
 use crate::project::{invalid, s};
@@ -562,12 +562,6 @@ impl SmoothingAnalysis {
 fn model_text(spec: &EtsSpec) -> String {
     let name = spec.name();
     if name == spec.label() { name } else { format!("{} {name}", spec.label()) }
-}
-
-/// Levels as "80%, 95%".
-#[must_use]
-pub fn levels_text(levels: &[f64]) -> String {
-    levels.iter().map(|&l| level_label(l)).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

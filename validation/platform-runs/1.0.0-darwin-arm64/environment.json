@@ -1,0 +1,14 @@
+{
+ "version": "1.0.0",
+ "commit": "d2ad2078",
+ "platform": "darwin-arm64",
+ "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "profile": "dist",
+ "app": "dist/AnovaCraft.app/Contents/MacOS/AnovaCraft",
+ "app_sha256": "00681abd159fd1947217da15a97611cb287e760471275ee5ec20aa74377e6f82",
+ "os": "macOS 27.2.1",
+ "cpu": "Apple M6",
+ "python": "3.15.2",
+ "date": "2026-12-22",
+ "scope": "full"
+}

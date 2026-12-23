@@ -29,6 +29,7 @@ fn text<'a>(v: &'a JsonValue, key: &str) -> &'a str {
 }
 
 fn close(got: f64, want: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, got, want, rel * want.abs().max(1e-300));
     let scale = want.abs().max(1e-300);
     assert!((got - want).abs() <= rel * scale, "{what}: got {got}, reference {want}");
 }

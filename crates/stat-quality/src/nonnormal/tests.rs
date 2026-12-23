@@ -174,3 +174,26 @@ fn bootstrap_with_one_limit_best_fit_and_errors() {
     assert!(bootstrap_percentile_intervals(&x, &limits, &best, 10, 1, 0.95).is_err(), "too few resamples");
     assert!(bootstrap_percentile_intervals(&x, &limits, &best, 100, 1, 1.0).is_err(), "bad level");
 }
+
+/// Folded-normal capability against SciPy `stats.foldnorm` at the
+/// maximum-likelihood fit (μ̂ = 1.212334, σ̂ = 1.086333; see
+/// `stat-core/src/distribution_fit/folded_reference.py` for the data).
+#[test]
+#[allow(clippy::approx_constant)] // 1.4426 is a data value
+fn folded_normal_capability_matches_scipy() {
+    let x = [
+        0.005, 0.0552, 0.0584, 0.0664, 0.0799, 0.0964, 0.1506, 0.3762, 0.3902, 0.4639, 0.4837, 0.4874, 0.5024, 0.7045,
+        0.8065, 0.9454, 1.162, 1.222, 1.31, 1.4197, 1.4411, 1.4426, 1.4605, 1.4666, 1.6544, 1.7272, 1.8276, 1.9067,
+        2.0732, 2.0852, 2.1776, 2.1874, 2.1993, 2.2203, 2.3528, 2.4878, 2.5334, 2.6756, 3.1861, 3.401,
+    ];
+    let limits = SpecLimits { lower: None, upper: Some(5.0), target: None };
+    let model = CapabilityModel::from_key("folded-normal").unwrap();
+    assert_eq!(model, CapabilityModel::Distribution(FitFamily::FoldedNormal));
+    let p = percentile_capability(&x, &limits, model).unwrap();
+    for (got, want) in p.percentiles.iter().zip([0.0034260814993538093, 1.2446281706505966, 4.471329372775807]) {
+        assert!(close(*got, want, 1e-5), "{got} {want}");
+    }
+    assert!(close(p.ppu.unwrap(), 1.163842449023787, 1e-5));
+    assert!(close(p.expected_ppm.1, 244.5591165139041, 1e-4));
+    assert_eq!(p.expected_ppm.0, 0.0);
+}

@@ -152,11 +152,15 @@ pub fn create_robust_design(request: &RobustDesignRequest) -> Result<(DataTable,
                 columns.push(Column::numeric(format!("{response} ({})", conditions.join(", ")), vec![f64::NAN; n]));
             }
             format!(
-                "{} inner array ({} control factors) × {} outer array ({} noise conditions)",
+                "{} inner array ({} control factors) × {} outer array ({} noise conditions): {} inner runs × {} = {} \
+                 trials",
                 request.inner.label(),
                 request.control.len(),
                 outer.label(),
-                rows.len()
+                rows.len(),
+                n,
+                rows.len(),
+                n * rows.len()
             )
         }
         None => {

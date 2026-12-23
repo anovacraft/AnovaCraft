@@ -104,6 +104,34 @@ impl DistributionRequest {
     }
 }
 
+/// The stem-and-leaf display of `sorted` as fixed-width text: a key line,
+/// then depth, stem and leaves per line ([`stat_core::stem_leaf`]). Dates
+/// and times are not shown this way (their numbers are seconds).
+fn stem_leaf_section(sorted: &[f64], temporal: bool) -> ReportSection {
+    let content = if temporal {
+        SectionContent::Note("Stem-and-leaf displays are shown for numbers, not dates or times.".to_owned())
+    } else {
+        match stat_core::stem_leaf::stem_and_leaf(sorted, None) {
+            Ok(d) => SectionContent::Formula(stem_leaf_text(&d)),
+            Err(e) => SectionContent::Note(e.to_string()),
+        }
+    };
+    section(SectionKind::StemAndLeaf, "Stem and Leaf", content)
+}
+
+/// A stem-and-leaf display as aligned text lines.
+#[must_use]
+pub fn stem_leaf_text(d: &stat_core::stem_leaf::StemAndLeaf) -> String {
+    let depth_w = d.lines.iter().map(|l| l.depth.chars().count()).max().unwrap_or(0).max(5);
+    let stem_w = d.lines.iter().map(|l| l.stem.chars().count()).max().unwrap_or(0);
+    let mut out = format!("{}\n", d.key());
+    for l in &d.lines {
+        out.push_str(&format!("{:>depth_w$}  {:>stem_w$} | {}\n", l.depth, l.stem, l.leaves));
+    }
+    out.pop();
+    out
+}
+
 /// User-toggleable parts of a distribution report.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DistributionOptions {
@@ -122,6 +150,8 @@ pub struct DistributionOptions {
     pub show_quantile_plot: bool,
     /// Box–Cox transformation estimate and profile plot (positive continuous data).
     pub show_box_cox: bool,
+    /// Stem-and-leaf display (continuous).
+    pub show_stem_leaf: bool,
     /// Tolerance interval, drawn on the histogram too (continuous; `None`: off).
     pub tolerance: Option<ToleranceSettings>,
     /// Outlier test (continuous; `None`: off).
@@ -140,6 +170,7 @@ impl Default for DistributionOptions {
             show_normal_fit: true,
             show_quantile_plot: false,
             show_box_cox: false,
+            show_stem_leaf: false,
             tolerance: None,
             outliers: None,
             runs: None,
@@ -173,7 +204,6 @@ pub struct DistributionAnalysis {
     body: Body,
     n_missing: usize,
     n_excluded: usize,
-    exclusion_revision: u64,
     /// Rows in the table analysed.
     n_rows: usize,
     /// How a date-time column shows its values; `None` for numbers.
@@ -212,7 +242,6 @@ impl DistributionAnalysis {
                 body: Body::Censored(Box::new(censored)),
                 n_missing,
                 n_excluded,
-                exclusion_revision: states.exclusion_revision(),
                 n_rows: table.n_rows(),
                 time: None,
             });
@@ -230,14 +259,18 @@ impl DistributionAnalysis {
             }
             _ => {
                 let mut levels: Vec<(String, Vec<usize>)> = Vec::new();
+                let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 for r in 0..table.n_rows() {
                     let label = col.level_text(r);
                     if !keep(r, label.is_empty()) {
                         continue;
                     }
-                    match levels.iter_mut().find(|(l, _)| *l == label) {
-                        Some((_, rows)) => rows.push(r),
-                        None => levels.push((label, vec![r])),
+                    match index.get(&label) {
+                        Some(&k) => levels[k].1.push(r),
+                        None => {
+                            index.insert(label.clone(), levels.len());
+                            levels.push((label, vec![r]));
+                        }
                     }
                 }
                 if levels.is_empty() {
@@ -253,16 +286,9 @@ impl DistributionAnalysis {
             body,
             n_missing,
             n_excluded,
-            exclusion_revision: states.exclusion_revision(),
             n_rows: table.n_rows(),
             time: col.temporal(),
         })
-    }
-
-    /// `true` if row exclusion changed since the analysis ran.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// `true` if the column was analysed as continuous.
@@ -305,7 +331,7 @@ impl DistributionAnalysis {
                 let text = |x: f64| location_text(self.time, x);
                 let values: Vec<f64> = data.iter().map(|d| d.1).collect();
                 if let Some(s) = &options.tolerance {
-                    out.push(tolerance_section(&values, s, &text));
+                    out.push(tolerance_section(&values, s, &text, &|x| spread_text(self.time, x)));
                 }
                 if let Some(s) = &options.outliers {
                     let rows: Vec<usize> = data.iter().map(|d| d.0).collect();
@@ -316,8 +342,8 @@ impl DistributionAnalysis {
                 }
                 if options.show_chart {
                     let mut histogram = self.histogram(data, options.show_normal_fit.then_some(moments));
-                    if let (Some(s), SectionContent::Bars(spec)) = (&options.tolerance, &mut histogram.content) {
-                        if let Ok((lo, hi)) = tolerance_limits(&values, s) {
+                    if let (Some(s), SectionContent::Bars(spec)) = (&options.tolerance, &mut histogram.content)
+                        && let Ok((lo, hi)) = tolerance_limits(&values, s) {
                             spec.references.extend(
                                 [(lo, "Lower tolerance limit"), (hi, "Upper tolerance limit")]
                                     .into_iter()
@@ -325,7 +351,6 @@ impl DistributionAnalysis {
                                     .map(|(x, l)| (x, l.to_owned())),
                             );
                         }
-                    }
                     out.push(histogram);
                 }
                 if options.show_box_plot {
@@ -336,6 +361,9 @@ impl DistributionAnalysis {
                 }
                 if options.show_box_cox {
                     out.extend(self.box_cox_sections(sorted));
+                }
+                if options.show_stem_leaf {
+                    out.push(stem_leaf_section(sorted, self.time.is_some()));
                 }
                 out
             }
@@ -604,8 +632,8 @@ impl DistributionAnalysis {
             t.push([
                 label.clone(),
                 rows.len().to_string(),
-                format!("{:.4}", rows.len() as f64 / total as f64),
-                format!("{:.4}", cumulative as f64 / total as f64),
+                crate::format::format_fixed(rows.len() as f64 / total as f64, 4),
+                crate::format::format_fixed(cumulative as f64 / total as f64, 4),
             ]);
         }
         t.push(["Total".to_owned(), total.to_string(), "1.0000".to_owned(), String::new()]);
@@ -865,8 +893,17 @@ mod tests {
         let t = DataTable::new("t", vec![Column::date_time("when", vec![day(11), day(12), day(13)], display)]).unwrap();
         let a = DistributionAnalysis::run(&t, &RowStateManager::new(3), &req(0)).unwrap();
         assert!(a.is_continuous());
-        let opts = DistributionOptions { show_robust: true, ..DistributionOptions::default() };
+        let opts = DistributionOptions {
+            show_robust: true,
+            tolerance: Some(crate::distribution_tests::ToleranceSettings::default()),
+            ..DistributionOptions::default()
+        };
         let s = a.sections(&opts);
+        // The tolerance interval's SD is a length of time too (fix-plan D28, 560).
+        let tol = s.iter().find(|x| x.kind == SectionKind::ToleranceInterval).unwrap();
+        let SectionContent::Table(tol) = &tol.content else { panic!() };
+        let sd = tol.rows.iter().find(|r| r[0] == "Standard deviation").unwrap();
+        assert_eq!(sd[1], display.span_text(86_400.0));
         let SectionContent::Table(sum) = &s[0].content else { panic!() };
         let value = |name: &str| (0..).map_while(|r| sum.cell(r, "Statistic").map(|n| (r, n))).find(|x| x.1 == name);
         let cell = |name: &str| sum.cell(value(name).unwrap().0, "Value").unwrap().to_owned();
@@ -950,9 +987,7 @@ mod tests {
     fn exclusion_is_honoured() {
         let t = table();
         let mut states = RowStateManager::new(11);
-        let a = DistributionAnalysis::run(&t, &states, &req(0)).unwrap();
         states.set_excluded([9], true);
-        assert!(a.is_stale(&states));
         let b = DistributionAnalysis::run(&t, &states, &req(0)).unwrap();
         let s = b.sections(&DistributionOptions::default());
         let SectionContent::Table(summary) = &s[0].content else { panic!() };
@@ -991,5 +1026,27 @@ mod tests {
         let s2 = b.sections(&opts);
         assert!(matches!(s2.iter().find(|s| s.kind == SectionKind::BoxCox).unwrap().content, SectionContent::Note(_)));
         assert!(b.box_cox().is_none());
+    }
+
+    /// The stem-and-leaf option adds a fixed-width display whose leaves
+    /// match R's `stem(v, scale = 2)` for the same whole numbers.
+    #[test]
+    fn stem_and_leaf_display() {
+        let v = [12.0, 15.0, 18.0, 21.0, 22.0, 24.0, 26.0, 27.0, 29.0, 31.0, 33.0, 33.0, 35.0, 38.0, 41.0, 44.0, 46.0, 52.0, 55.0, 57.0];
+        let table = DataTable::new("t", vec![stat_data::Column::numeric("y", v.to_vec())]).unwrap();
+        let a = DistributionAnalysis::run(&table, &RowStateManager::new(20), &DistributionRequest::new(0)).unwrap();
+        assert!(a.sections(&DistributionOptions::default()).iter().all(|s| s.kind != SectionKind::StemAndLeaf));
+        let s = a.sections(&DistributionOptions { show_stem_leaf: true, ..DistributionOptions::default() });
+        let SectionContent::Formula(text) = &s.iter().find(|s| s.kind == SectionKind::StemAndLeaf).unwrap().content
+        else {
+            panic!()
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "Leaf unit 1: 12|3 means 123");
+        assert_eq!(lines[1], "    1  1* | 2");
+        assert_eq!(lines[5], "  (3)  3* | 133");
+        assert_eq!(lines[10], "    2  5. | 57");
+        let leaves: Vec<&str> = lines[1..].iter().map(|l| l.split(" | ").nth(1).unwrap()).collect();
+        assert_eq!(leaves, ["2", "58", "124", "679", "133", "58", "14", "6", "2", "57"]);
     }
 }

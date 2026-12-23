@@ -15,7 +15,10 @@ name) if it does not start in the top-left corner, choose the sheets to
 open, and press **Open**. Pictures (PNG, JPEG, TIFF, BMP) open as a table
 with one row per pixel: its position `x` and `y` and its brightness, or
 red, green and blue. A large picture asks whether to shrink it, cut out a
-part, or keep every pixel. New data opens showing just the table; no
+part, or keep every pixel. Data files from other statistics programs open
+straight away as a table: Parquet (`.parquet`), Stata (`.dta`) and SAS
+transport (`.xpt`) files. Stata's value labels come along, so a column coded
+1, 2, 3 shows its levels as "Control", "Low dose" and so on. New data opens showing just the table; no
 analysis runs until you pick one from a menu. Saved projects and sample
 data open with their reports, as they were saved.
 
@@ -99,9 +102,14 @@ More detail: [Dashboards](../../../manual/src/reports/dashboards.md).
 
 **Settings…** changes the colour scheme (light, dark, or follow the system), the text size,
 how long the pointer rests on something before its explanation pops up, how numbers and p-values are shown in reports, whether the
-getting-started tips appear, and whether simple files open without the
-preview.
+getting-started tips appear, whether simple files open without the
+preview, and (on a Mac) whether the menus sit in the window or in the menu
+bar at the top of the screen. Its **AI agents…** button lets an AI assistant
+such as Claude open data, run analyses and read the results in this window
+(off until you turn it on). On the iPad, Settings offers, in place of AI agents, **How to use AI with AnovaCraft…**, which
+explains the Shortcuts and Siri actions.
 
 **Quit AnovaCraft** closes the app, asking first about unsaved work.
 
-More detail: [Settings](../../../manual/src/getting-started/settings.md).
+More detail: [Settings](../../../manual/src/getting-started/settings.md),
+[AI agents and Shortcuts](../../../manual/src/reference/ai-agents.md).

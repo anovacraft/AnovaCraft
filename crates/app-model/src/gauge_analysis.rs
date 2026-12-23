@@ -123,7 +123,6 @@ pub struct GaugeAnalysis {
     factor_summaries: Vec<(String, usize)>,
     n_excluded: usize,
     n_missing: usize,
-    exclusion_revision: u64,
 }
 
 /// Level index of `label` in `levels`, adding it when new.
@@ -297,7 +296,6 @@ impl GaugeAnalysis {
             factor_summaries,
             n_excluded,
             n_missing,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -324,12 +322,6 @@ impl GaugeAnalysis {
             GaugeFit::Anova(_) => None,
             GaugeFit::Expanded(s) => Some(s),
         }
-    }
-
-    /// `true` if row exclusion changed since the study was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.
@@ -825,7 +817,7 @@ fn anova_row(r: &GaugeAnovaRow, part: &str, operator: &str) -> Vec<String> {
 }
 
 fn percent(v: f64) -> String {
-    if v.is_finite() { format!("{v:.2}") } else { "—".to_owned() }
+    if v.is_finite() { crate::format::format_fixed(v, 2) } else { "—".to_owned() }
 }
 
 fn section(kind: SectionKind, title: &str, content: SectionContent) -> ReportSection {
@@ -959,9 +951,8 @@ mod tests {
     fn exclusion_unbalances_with_a_helpful_message() {
         let t = sample::gauge_study();
         let mut states = RowStateManager::new(t.n_rows());
-        let a = GaugeAnalysis::run(&t, &states, &request(&t)).unwrap();
+        assert!(GaugeAnalysis::run(&t, &states, &request(&t)).is_ok());
         states.set_excluded([5], true);
-        assert!(a.is_stale(&states));
         let err = GaugeAnalysis::run(&t, &states, &request(&t)).unwrap_err().to_string();
         assert!(err.contains("balanced") && err.contains("excluded rows"), "{err}");
     }

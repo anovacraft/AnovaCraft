@@ -27,6 +27,8 @@ pub struct RecodeDialog {
     lines: Vec<Line>,
     in_place: bool,
     new_name: String,
+    /// The name the dialog suggested last.
+    suggested_name: String,
     error: Option<String>,
 }
 
@@ -40,6 +42,7 @@ impl RecodeDialog {
             lines: Vec::new(),
             in_place: false,
             new_name: String::new(),
+            suggested_name: String::new(),
             error: None,
         };
         dialog.load(table, column);
@@ -70,6 +73,7 @@ impl RecodeDialog {
             .collect();
         if let Some(col) = table.column(column) {
             self.new_name = table.unused_column_name(&format!("{} recoded", col.name));
+            self.suggested_name.clone_from(&self.new_name);
         }
         self.error = None;
     }
@@ -79,23 +83,34 @@ impl RecodeDialog {
         self.lines.iter().filter(|l| l.new != l.old.text).map(|l| (l.old.text.clone(), l.new.clone())).collect()
     }
 
+    /// Read the values again after the table changed, keeping what was typed.
+    fn refresh(&mut self, table: &DataTable) {
+        if table.revision() == self.revision {
+            return;
+        }
+        // Keep the new values typed so far for values that are still there.
+        let typed: HashMap<String, String> = self.lines.iter().map(|l| (l.old.text.clone(), l.new.clone())).collect();
+        // A name the user typed stays; a suggested one is suggested again,
+        // so it stays free.
+        let typed_name = (self.new_name != self.suggested_name).then(|| self.new_name.clone());
+        self.load(table, self.column);
+        if let Some(name) = typed_name {
+            self.new_name = name;
+        }
+        for line in &mut self.lines {
+            if let Some(new) = typed.get(&line.old.text) {
+                line.new.clone_from(new);
+            }
+        }
+    }
+
     /// Draw the dialog over `table`. Recode returns the edit to make, with a
     /// message for the status bar.
     pub fn show(&mut self, ctx: &egui::Context, table: &DataTable) -> Outcome<(Edit, String)> {
         if self.column >= table.n_cols() {
             return Outcome::Cancel;
         }
-        if table.revision() != self.revision {
-            // Keep the new values typed so far for values that are still there.
-            let typed: HashMap<String, String> =
-                self.lines.iter().map(|l| (l.old.text.clone(), l.new.clone())).collect();
-            self.load(table, self.column);
-            for line in &mut self.lines {
-                if let Some(new) = typed.get(&line.old.text) {
-                    line.new.clone_from(new);
-                }
-            }
-        }
+        self.refresh(table);
         let dialog = Dialog::new("Recode column")
             .id_salt(("recode_dialog", self.document))
             .without_rows()
@@ -168,31 +183,52 @@ impl RecodeDialog {
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().max_height(kit::em(ui) * 21.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new(("recode_values", self.document)).num_columns(3).striped(true).show(ui, |ui| {
-                ui.strong("Current value");
-                ui.strong("Rows");
-                ui.strong("New value");
-                ui.end_row();
-                for line in &mut self.lines {
-                    if line.old.text.is_empty() {
-                        ui.label(RichText::new("(missing)").weak().italics());
-                    } else {
-                        // Show leading and trailing spaces, which are easy to miss.
-                        ui.label(RichText::new(line.old.text.replace(' ', "·")).monospace())
-                            .on_hover_text("· marks a space");
-                    }
-                    ui.monospace(line.old.count.to_string());
-                    ui.horizontal(|ui| {
+        // Only the lines in view are drawn: an ID column has a value per row.
+        let row_height = ui.spacing().interact_size.y + 4.0;
+        let em = kit::em(ui);
+        egui_extras::TableBuilder::new(ui)
+            .id_salt(("recode_values", self.document))
+            .striped(true)
+            .max_scroll_height(em * 21.0)
+            .auto_shrink([false, true])
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(egui_extras::Column::auto().at_least(em * 8.0))
+            .column(egui_extras::Column::auto().at_least(em * 3.0))
+            .column(egui_extras::Column::remainder())
+            .header(row_height, |mut header| {
+                header.col(|ui| {
+                    ui.strong("Current value");
+                });
+                header.col(|ui| {
+                    ui.strong("Rows");
+                });
+                header.col(|ui| {
+                    ui.strong("New value");
+                });
+            })
+            .body(|body| {
+                body.rows(row_height, self.lines.len(), |mut row| {
+                    let line = &mut self.lines[row.index()];
+                    row.col(|ui| {
+                        if line.old.text.is_empty() {
+                            ui.label(RichText::new("(missing)").weak().italics());
+                        } else {
+                            // Show leading and trailing spaces, which are easy to miss.
+                            ui.label(RichText::new(line.old.text.replace(' ', "·")).monospace())
+                                .on_hover_text("· marks a space");
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.monospace(line.old.count.to_string());
+                    });
+                    row.col(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut line.new).desired_width(kit::em(ui) * 12.0));
                         if line.new != line.old.text {
                             ui.label("✎").on_hover_text("Changed");
                         }
                     });
-                    ui.end_row();
-                }
+                });
             });
-        });
         ui.separator();
         ui.radio_value(&mut self.in_place, false, "Into a new column");
         ui.add_enabled_ui(!self.in_place, |ui| {
@@ -241,6 +277,22 @@ impl RecodeDialog {
 mod tests {
     use super::*;
     use stat_data::Column;
+
+    /// A new column name the user typed survives an edit of the table.
+    #[test]
+    fn a_typed_name_survives_table_edits() {
+        let mut table = DataTable::new("t", vec![Column::text("a", vec!["x".into(), "y".into()])]).unwrap();
+        let mut dialog = RecodeDialog::new(0, &table, 0);
+        let suggested = dialog.new_name.clone();
+        assert!(suggested.starts_with("a recoded"));
+        table.set_value(0, 0, stat_data::CellValue::Text("z".into())).unwrap();
+        dialog.refresh(&table);
+        assert_eq!(dialog.new_name, suggested, "a suggestion is suggested again");
+        dialog.new_name = "Mine".into();
+        table.set_value(1, 0, stat_data::CellValue::Text("w".into())).unwrap();
+        dialog.refresh(&table);
+        assert_eq!(dialog.new_name, "Mine");
+    }
 
     #[test]
     fn the_dialog_stays_on_its_column_when_columns_move() {

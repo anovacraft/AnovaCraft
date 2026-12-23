@@ -13,6 +13,7 @@
 //! The grid, contours, projection and painting order come from
 //! [`app_model::surface_profiler`]; this module only draws them.
 
+use crate::menus::ContextMenuExt as _;
 use crate::dialog_kit::ComboExt as _;
 use app_model::brushing::{brush_click, nearest_row, selection_mode};
 use app_model::format::format_number;
@@ -130,21 +131,25 @@ pub fn show(
     // Axis choice.
     ui.horizontal_wrapped(|ui| {
         let name = |j: usize| factors[j].name.as_str();
-        ui.label("Across:");
-        egui::ComboBox::from_id_salt(("surface_x", id)).selected_text(name(x)).show_list(ui, |ui| {
-            for &j in &continuous {
-                if j != y {
-                    ui.selectable_value(&mut x, j, name(j));
+        crate::dialog_kit::unbroken(ui, "surface_x", |ui| {
+            ui.label("Across:");
+            egui::ComboBox::from_id_salt(("surface_x", id)).selected_text(name(x)).show_list(ui, |ui| {
+                for &j in &continuous {
+                    if j != y {
+                        ui.selectable_value(&mut x, j, name(j));
+                    }
                 }
-            }
+            });
         });
-        ui.label("Depth:");
-        egui::ComboBox::from_id_salt(("surface_y", id)).selected_text(name(y)).show_list(ui, |ui| {
-            for &j in &continuous {
-                if j != x {
-                    ui.selectable_value(&mut y, j, name(j));
+        crate::dialog_kit::unbroken(ui, "surface_y", |ui| {
+            ui.label("Depth:");
+            egui::ComboBox::from_id_salt(("surface_y", id)).selected_text(name(y)).show_list(ui, |ui| {
+                for &j in &continuous {
+                    if j != x {
+                        ui.selectable_value(&mut y, j, name(j));
+                    }
                 }
-            }
+            });
         });
         if ui.small_button("Swap axes").on_hover_text("Exchange the two axes").clicked() {
             std::mem::swap(&mut x, &mut y);
@@ -157,7 +162,7 @@ pub fn show(
     ui.horizontal_wrapped(|ui| {
         for (j, f) in factors.iter().enumerate() {
             let role = if j == x || j == y { " (marked point)" } else { " (held)" };
-            ui.horizontal(|ui| {
+            crate::dialog_kit::unbroken(ui, ("surface_factor", j), |ui| {
                 ui.label(format!("{}{role}:", f.name));
                 match (&f.kind, &mut settings[j]) {
                     (ProfileFactorKind::Continuous { range: (lo, hi) }, TermValue::Number(v)) => {
@@ -185,15 +190,19 @@ pub fn show(
 
     // Display options.
     ui.horizontal_wrapped(|ui| {
-        ui.label("Grid divisions:");
-        ui.add(egui::Slider::new(&mut state.resolution, 8..=MAX_RESOLUTION.min(60)))
-            .on_hover_text("Divisions along each axis: finer is smoother but slower");
-        ui.label("Contour levels:");
-        ui.add(egui::Slider::new(&mut state.levels, 0..=20)).on_hover_text("About this many, at round values");
-        ui.checkbox(&mut state.surface_contours, "Contours on surface");
-        ui.checkbox(&mut state.floor_map, "Contour map on floor");
-        ui.checkbox(&mut state.mesh_lines, "Grid lines");
-        ui.checkbox(show_observed, "Show observed data")
+        crate::dialog_kit::unbroken(ui, "surface_resolution", |ui| {
+            ui.label("Grid divisions:");
+            crate::dialog_kit::slider(ui, egui::Slider::new(&mut state.resolution, 8..=MAX_RESOLUTION.min(60)))
+                .on_hover_text("Divisions along each axis: finer is smoother but slower");
+        });
+        crate::dialog_kit::unbroken(ui, "surface_levels", |ui| {
+            ui.label("Contour levels:");
+            crate::dialog_kit::slider(ui, egui::Slider::new(&mut state.levels, 0..=20)).on_hover_text("About this many, at round values");
+        });
+        ui.add(crate::dialog_kit::CheckBox::new(&mut state.surface_contours, "Contours on surface"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut state.floor_map, "Contour map on floor"));
+        ui.add(crate::dialog_kit::CheckBox::new(&mut state.mesh_lines, "Grid lines"));
+        ui.add(crate::dialog_kit::CheckBox::new(show_observed, "Show observed data"))
             .on_hover_text("Plot each row used in the fit at its observed response; click points to select their rows");
     });
     ui.horizontal_wrapped(|ui| {
@@ -206,27 +215,41 @@ pub fn show(
         if ui.small_button("Side view").on_hover_text("Looks along the depth axis").clicked() {
             state.camera = Camera { azimuth: 0.0, elevation: 0.0 };
         }
-        ui.label(
-            RichText::new(format!(
-                "Turned {:.0}°, tilted {:.0}° · drag the plot to rotate · double-click to reset",
-                state.camera.azimuth, state.camera.elevation
-            ))
-            .weak()
-            .small(),
-        );
+        camera_hint(ui, state.camera);
     });
 
-    let mut mesh = match surface_mesh(model, settings, x, y, state.resolution, state.levels) {
-        Ok(m) => m,
+    // The surface is worked out again only when its settings or the model
+    // change (a re-run of any report, or a prediction at the current
+    // settings that moved): each grid point is a prediction.
+    let probe = model.predict_with_limits(std::slice::from_ref(settings)).map(|v| format!("{v:?}")).ok();
+    let key = (
+        settings.clone(),
+        x,
+        y,
+        state.resolution,
+        state.levels,
+        *show_observed,
+        probe,
+        crate::report_view::results_installed(),
+    );
+    let made = crate::dialog_kit::cached(ui.ctx(), egui::Id::new(("surface_mesh", id, model.response_name())), key, || {
+        let mut mesh = surface_mesh(model, settings, x, y, state.resolution, state.levels).map_err(|e| e.to_string())?;
+        let observed = if *show_observed { add_observations(&mut mesh, model, settings, x, y).err() } else { None };
+        Ok::<_, String>((mesh, observed.map(|e| e.to_string())))
+    });
+    let mut mesh = match &*made {
+        Ok((m, observed)) => {
+            if let Some(e) = observed {
+                ui.colored_label(theme::ERROR, e);
+            }
+            m.clone()
+        }
         Err(e) => {
-            ui.colored_label(theme::ERROR, e.to_string());
+            ui.colored_label(theme::ERROR, e);
             return;
         }
     };
     if *show_observed {
-        if let Err(e) = add_observations(&mut mesh, model, settings, x, y) {
-            ui.colored_label(theme::ERROR, e.to_string());
-        }
         // Hidden rows are not drawn, so they cannot be selected here either.
         mesh.points.retain(|p| !rows.is_hidden(p.row));
     }
@@ -250,6 +273,26 @@ pub fn show(
 /// Draw `mesh` (with its observations when `show_points`) and handle its
 /// gestures: drag to turn, modifier-drag or click to select rows, hover for
 /// values, right-click to save the figure.
+/// The camera readout and rotation hint shown beside the view buttons of
+/// every 3-D plot. The angles sit in a box as wide as the widest readout,
+/// so turning the plot never changes where the hint wraps: a readout that
+/// grew by a digit used to push a word onto the next line and the plot
+/// (and everything below it) down by a line, then back again.
+pub(crate) fn camera_hint(ui: &mut egui::Ui, camera: Camera) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    let readout = format!("Turned {:.0}°, tilted {:.0}°", camera.azimuth, camera.elevation);
+    let size = ui.fonts(|f| {
+        let widest = f.layout_no_wrap("Turned -888°, tilted -888°".to_owned(), font.clone(), color).size();
+        let actual = f.layout_no_wrap(readout.clone(), font.clone(), color).size();
+        widest.max(actual)
+    });
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &readout));
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, readout, font, color);
+    ui.label(RichText::new("· drag the plot to rotate · double-click to reset").weak().small());
+}
+
 pub(crate) fn plot(
     ui: &mut egui::Ui,
     mesh: &SurfaceMesh,
@@ -301,7 +344,7 @@ pub(crate) fn plot(
     // Right-click saves the plot as drawn (same size, angle and settings), in
     // the light appearance.
     let rect = response.rect;
-    response.context_menu(|ui| {
+    response.styled_context_menu(|ui| {
         crate::report_view::save_figure_items(
             ui,
             id,
@@ -465,7 +508,10 @@ pub(crate) struct Look {
     pub(crate) floor: Color32,
     pub(crate) above: Color32,
     pub(crate) below: Color32,
+    /// Rings around selected rows' points.
     pub(crate) selected: Color32,
+    /// The marker and floor crosshair of the current setting.
+    pub(crate) setting: Color32,
     /// Text size in points.
     pub(crate) font: f32,
 }
@@ -483,6 +529,7 @@ impl Look {
             above: pal.point,
             below: pal.fit_line,
             selected: pal.selected,
+            setting: pal.setting,
             font: 11.0 * theme::text_scale(ui),
         }
     }
@@ -500,6 +547,7 @@ impl Look {
             above: pal.point,
             below: pal.fit_line,
             selected: pal.selected,
+            setting: pal.setting,
             font: 11.0,
         }
     }
@@ -654,7 +702,9 @@ pub(crate) fn scene(
             out.push(line(vec![to_screen(a).0, to_screen(b).0], 1.0, frame));
         }
     }
-    let marker = look.selected;
+    // The current setting, in the setting's own ink (selected rows are ringed
+    // in the selection colour).
+    let marker = look.setting;
     let [cx, cy, cz] = mesh.current;
     let marked = cx.is_finite() && cy.is_finite() && cz.is_finite();
     let draw_floor = |out: &mut Vec<Prim>, filled: bool| {

@@ -541,7 +541,7 @@ impl Problem {
         let c = self.split(coefs);
         let (phi, theta) = self.expanded(&c);
         let w = self.w(c.beta, c.tf);
-        let scale = self.y.iter().fold(0.0_f64, |m, v| m.max(v.abs())).max(1.0);
+        let scale = self.y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         kalman_filter(&w, &phi, &theta, false).is_some_and(|f| f.ssq <= 1e-24 * scale * scale * f.nu as f64)
     }
 
@@ -745,6 +745,14 @@ pub fn fit_arima_transfer(
         return Err(StatError::ConvergenceFailure { routine: "ARIMA maximum likelihood", iterations: iterations_used });
     }
     let mut coefs = param.unconstrained_to_natural(&m.x);
+    // A finite optimum can still be an exact fit: rounding leaves a sum of
+    // squares of 10⁻³¹ for a straight line with drift.
+    if problem.fits_exactly(&coefs) {
+        return Err(invalid(
+            "the model fits the series exactly (no residual variation is left), so its likelihood has no \
+             maximum; the series may be constant or follow an exact pattern",
+        ));
+    }
     if invert_ma_parts(&problem, &mut coefs) {
         if let Some(x1) = param.natural_to_unconstrained(&coefs) {
             let m2 = bfgs(&mut f, &x1, options.max_iterations, 1e-8);
@@ -1107,6 +1115,12 @@ fn forecast_integrated(st: &ForecastState, horizon: usize) -> (Vec<f64>, Vec<f64
             p[i * s + j] = st.p[i * r + j];
         }
     }
+    // The non-zero entries of each row of T, in column order: a seasonal
+    // model's T has a few per row, so products with it cost O(s²) per step
+    // instead of O(s³) scans for zeros (the sums are the same terms in the
+    // same order).
+    let nonzero: Vec<Vec<(usize, f64)>> =
+        (0..s).map(|i| (0..s).filter(|&k| t[i * s + k] != 0.0).map(|k| (k, t[i * s + k])).collect()).collect();
     let mut mean = Vec::with_capacity(horizon);
     let mut var = Vec::with_capacity(horizon);
     let mut tp = vec![0.0; s * s];
@@ -1122,16 +1136,16 @@ fn forecast_integrated(st: &ForecastState, horizon: usize) -> (Vec<f64>, Vec<f64
             }
         }
         var.push(v);
-        let an: Vec<f64> = (0..s).map(|i| (0..s).map(|j| t[i * s + j] * a[j]).sum()).collect();
+        let an: Vec<f64> = nonzero.iter().map(|row| row.iter().map(|&(j, tv)| tv * a[j]).sum()).collect();
         a = an;
-        for i in 0..s {
+        for (i, row) in nonzero.iter().enumerate() {
             for j in 0..s {
-                tp[i * s + j] = (0..s).filter(|&k| t[i * s + k] != 0.0).map(|k| t[i * s + k] * p[k * s + j]).sum();
+                tp[i * s + j] = row.iter().map(|&(k, tv)| tv * p[k * s + j]).sum();
             }
         }
         for i in 0..s {
-            for j in 0..s {
-                let mut v: f64 = (0..s).filter(|&k| t[j * s + k] != 0.0).map(|k| tp[i * s + k] * t[j * s + k]).sum();
+            for (j, row) in nonzero.iter().enumerate() {
+                let mut v: f64 = row.iter().map(|&(k, tv)| tp[i * s + k] * tv).sum();
                 if i < r && j < r {
                     v += rvec[i] * rvec[j];
                 }

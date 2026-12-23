@@ -148,10 +148,12 @@ fn new_column(like: &Column, name: &str, texts: &[String]) -> Column {
         _ => {
             let as_numbers = Column::numeric(name, Vec::new());
             let parsed: Option<Vec<CellValue>> = texts.iter().map(|t| as_numbers.parse_value(t).ok()).collect();
-            match parsed {
-                Some(values) => Column::numeric(name, numbers(&values)),
-                None => Column::text(name, texts.to_vec()),
-            }
+            // Codes such as `007` stay text: numbers only when each one reads
+            // back as the text it came from.
+            let numeric = parsed.map(|values| Column::numeric(name, numbers(&values))).filter(|c| {
+                like.kind() != ColumnKind::Text || texts.iter().enumerate().all(|(r, t)| c.cell_text(r) == t.trim())
+            });
+            numeric.unwrap_or_else(|| Column::text(name, texts.to_vec()))
         }
     };
     column.level = if column.kind() == ColumnKind::Text && like.level == MeasurementLevel::Continuous {
@@ -287,6 +289,18 @@ mod tests {
         let (edit, _) = recode_edit(&t, 1, &map(&[("2", "2000"), ("10", "10000")]), &target).unwrap();
         edit.apply(&mut t, &mut rows).unwrap();
         assert_eq!(t.columns()[2].kind(), ColumnKind::Numeric);
+        // Codes with leading zeros in a text column stay text; plain numbers
+        // in a text column become numbers.
+        let codes = DataTable::new("c", vec![Column::text("code", vec!["001".into(), "002".into(), "A".into()])]).unwrap();
+        let into = RecodeTarget::NewColumn("code 2".into());
+        let (Edit::InsertColumn { column, .. }, _) = recode_edit(&codes, 0, &map(&[("A", "003")]), &into).unwrap() else {
+            panic!("expected a new column")
+        };
+        assert_eq!((column.kind(), column.cell_text(0)), (ColumnKind::Text, "001".to_owned()));
+        let (Edit::InsertColumn { column, .. }, _) = recode_edit(&codes, 0, &map(&[("001", "1"), ("002", "2"), ("A", "3")]), &into).unwrap() else {
+            panic!("expected a new column")
+        };
+        assert_eq!(column.kind(), ColumnKind::Numeric);
         // A taken or empty name is refused.
         assert!(recode_edit(&t, 1, &map(&[]), &RecodeTarget::NewColumn("dose".into())).is_err());
         assert!(recode_edit(&t, 1, &map(&[]), &RecodeTarget::NewColumn("  ".into())).is_err());

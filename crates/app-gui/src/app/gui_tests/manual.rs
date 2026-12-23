@@ -36,6 +36,11 @@ pub(super) const TEST_SHOTS: &[(&str, &str, &str)] = &[
     ("save-plot-dialog", "save-plot-dialog", "plot_export::save_plot_dialog_writes_the_size_on_paper_and_keeps_it"),
     ("report-filter-panel", "report-filter-panel", "canvas_interaction::report_filter_panel_steps_through_levels"),
     ("graph-drop-zones", "graph-drop-zones", "canvas_interaction::columns_dropped_on_the_panels_go_to_the_zone_under_the_pointer"),
+    ("agents-helper-folders", "agents-helper-folders", "agents::helper_folder_requests_are_confirmed_in_the_picker"),
+    ("graph-blank-plot", "graph-blank-plot", "canvas_interaction::a_new_graph_canvas_opens_on_a_blank_plot_to_drop_columns_on"),
+    ("graph-choose-variables", "graph-choose-variables", "canvas_interaction::a_new_graph_canvas_opens_on_a_blank_plot_to_drop_columns_on"),
+    ("graph-summary-value-labels", "graph-summary-value-labels", "summary_labels::summary_numbers_are_written_beside_the_points"),
+    ("graph-drag-off", "graph-drag-off", "summary_labels::columns_dragged_off_the_graph_are_removed"),
     ("duplicate-on-another-table", "duplicate-on-another-table", "plot_styles::duplicate_maps_columns_and_paste_reaches_the_project"),
     ("project-folders", "project-folders", "folders::folders_take_items_by_menu_and_drag_and_are_saved"),
     ("plot-axis-look", "axis-offset", "axis_look::offset_axis_moves_its_ruler_and_labels"),
@@ -148,13 +153,20 @@ fn menu_tree() -> Vec<MenuItem> {
     ];
     let mut tree = Vec::new();
     for top in tops {
-        let before = buttons(&gui);
-        let is_menu = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some(top);
+        // The analysis menus are submenus of Analyze in the menu row.
+        let analysis = super::ANALYSIS_MENUS.contains(&top);
+        let bar_menu = if analysis { "Analyze" } else { top };
+        let is_menu = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some(bar_menu);
+        let mut before = buttons(&gui);
         let Some(button) = gui.harness.query_all_by(is_menu).next() else {
-            panic!("no {top} menu in the menu bar");
+            panic!("no {bar_menu} menu in the menu bar");
         };
         button.simulate_click();
         gui.run();
+        if analysis {
+            before = buttons(&gui);
+            gui.open_submenu(top);
+        }
         let items = walk(&mut gui, &before);
         tree.push(MenuItem { label: top.to_owned(), items });
         // Close it again.
@@ -258,7 +270,7 @@ fn shot_app(sample: Option<&str>) -> Gui {
     gui
 }
 
-fn show(gui: &mut Gui, workspace: Workspace) {
+pub(super) fn show(gui: &mut Gui, workspace: Workspace) {
     let active = gui.app().active;
     gui.app_mut().documents[active].workspace = workspace;
     gui.run();
@@ -266,7 +278,7 @@ fn show(gui: &mut Gui, workspace: Workspace) {
 
 /// The results view with every report folded except the first whose title
 /// contains `title`, which is opened.
-fn open_report(gui: &mut Gui, title: &str) {
+pub(super) fn open_report(gui: &mut Gui, title: &str) {
     gui.results();
     let active = gui.app().active;
     let full = gui.app().documents[active]
@@ -333,8 +345,9 @@ fn dialog_rect(gui: &Gui) -> egui::Rect {
 
 /// Scroll the view under the window's centre until the first text starting
 /// with `label` is near the top.
-fn scroll_to(gui: &mut Gui, label: &str) {
-    let centre = egui::pos2(SHOT_SIZE[0] * 0.6, SHOT_SIZE[1] * 0.55);
+pub(super) fn scroll_to(gui: &mut Gui, label: &str) {
+    let screen = gui.harness.ctx.screen_rect();
+    let centre = egui::pos2(screen.width() * 0.6, screen.height() * 0.55);
     let mut last = None;
     for _ in 0..60 {
         let top = gui
@@ -362,7 +375,7 @@ fn scroll_to(gui: &mut Gui, label: &str) {
 }
 
 /// Take the pointer away, so no tooltip shows.
-fn park(gui: &mut Gui) {
+pub(super) fn park(gui: &mut Gui) {
     gui.harness.input_mut().events.push(egui::Event::PointerGone);
     gui.harness.run_steps(12);
 }
@@ -370,6 +383,12 @@ fn park(gui: &mut Gui) {
 /// Open the menus along `path` and leave them open; returns the rectangle
 /// the open menus (and the menu bar's button) cover.
 fn open_menus(gui: &mut Gui, path: &[&str]) -> egui::Rect {
+    // The analysis menus are submenus of Analyze in the menu row.
+    let mut full = path.to_vec();
+    if super::ANALYSIS_MENUS.contains(&path[0]) && gui.shows_menu("Analyze") {
+        full.insert(0, "Analyze");
+    }
+    let path = &full[..];
     let before = buttons(gui);
     for (i, menu) in path.iter().enumerate() {
         let is_item = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some(*menu);
@@ -414,6 +433,8 @@ const REPORT_SHOTS: &[ReportShot] = &[
     ("decision-tree-diagram", "Loan applications", "Classification Tree", None),
     ("forest-oob-error", "Loan applications", "Random forest", Some("Out-of-Bag Error by Number of Trees")),
     ("model-comparison", "Loan applications", "Model Comparison", Some("ROC Curves")),
+    ("partial-dependence", "Home heating energy", "Boosted Trees", Some("Partial Dependence: Outdoor temperature")),
+    ("shapley-values", "Home heating energy", "Boosted Trees", Some("Shapley Values by Row")),
     ("pls-report", "Fuel spectra", "Partial Least Squares", None),
     ("svm-tuning", "Pump sensors", "radial", Some("Tuning")),
     ("mars-report", "Fuel consumption", "degree 2", None),
@@ -459,6 +480,9 @@ const REPORT_SHOTS: &[ReportShot] = &[
     ("monitoring-limits", "Clean-room monitoring", "Monitoring Limits: Air colonies", Some("Alert and Action Levels")),
     ("analysis-of-means", "Heat treatment", "by Furnace and Shift", None),
     ("categorical-logistic-report", "Service ratings", "Ordinal Logistic", None),
+    ("count-regression-report", "Fishing trips", "Zero-inflated negative binomial regression", None),
+    ("quantile-regression-report", "Food spending", "Quantile regression", None),
+    ("robust-regression-weights", "Sensor calibration", "Robust regression (bisquare)", Some("Robust Weights by Row")),
     ("dose-response", "Rotenone", "Probit", None),
     ("treatment-effects", "Cardiac rehabilitation", "Treatment Effect: Fitness gain", Some("Balance Plot")),
     ("method-comparison", "Glucose methods", "Method Comparison", None),
@@ -520,6 +544,9 @@ const REPORT_SHOTS: &[ReportShot] = &[
     ("gaussian-process-report", "Reaction yield (simulated)", "Gaussian Process", None),
     ("sequential-optimization", "Reaction yield (simulated)", "Sequential Optimization: Yield", None),
     ("graph-estimation", "Reading trial", "Estimation Plot: Score by Programme", None),
+    ("graph-ecdf", "Regional climate", "Graph: Rainfall (mm)", Some("Reset view")),
+    ("graph-stacked-area", "Energy mix", "Graph: Output (TWh) by Year", None),
+    ("graph-margin-histograms", "Regional climate", "Scatter with Margin Histograms: Sunshine (h) by July (°C)", Some("Reset view")),
 ];
 
 /// A dialog screenshot as it first opens: name, sample (if any) and menu path.
@@ -548,6 +575,11 @@ const DIALOG_SHOTS: &[DialogShot] = &[
     ("design-categorical-screening", None, &["Design", "Screening with categorical factors…"]),
     ("design-simulate", Some("Catalyst"), &["Design", "Simulate responses…"]),
     ("categorical-logistic-dialog", Some("Service ratings"), &["Model", "Ordinal or nominal logistic regression…"]),
+    (
+        "count-regression-dialog",
+        Some("Fishing trips"),
+        &["Model", "Count regression (overdispersed, extra zeros)…"],
+    ),
     ("life-distributions-dialog", Some("Seal inspections"), &["Reliability", "Life distributions…"]),
     ("reliability-test-plan", Some("Seal inspections"), &["Reliability", "Test plans…"]),
     ("analysis-dialog", Some("Longley"), &["Model", "Linear model…"]),
@@ -627,6 +659,19 @@ fn custom_shots() -> Vec<(&'static str, ShotStep)> {
                 open_report(&mut gui, "Imputation");
                 scroll_to(&mut gui, "Convergence: Mean of imputed values of Week 12");
                 (gui, None)
+            }),
+        ),
+        (
+            "ask-the-manual",
+            Box::new(|| {
+                let mut gui = shot_app(Some("Longley"));
+                gui.perform(Action::AskManual);
+                gui.app_mut().ask_manual.as_mut().expect("Ask the manual").query = "line of best fit".to_owned();
+                gui.run();
+                gui.click("Result: Linear model");
+                park(&mut gui);
+                let rect = dialog_rect(&gui);
+                (gui, Some(rect))
             }),
         ),
         (
@@ -1109,7 +1154,7 @@ fn custom_shots() -> Vec<(&'static str, ShotStep)> {
             Box::new(|| {
                 let mut gui = shot_app(Some("Longley"));
                 show(&mut gui, Workspace::Data);
-                gui.click("New window");
+                gui.click("Open in window");
                 let active = gui.app().active;
                 let data_title = format!("{} · Data · AnovaCraft", gui.app().documents[active].name());
                 // The window is drawn inside the main one here: shrink it and
@@ -1304,13 +1349,11 @@ fn reading_trial_brackets() -> Gui {
         ..stat_viz::GraphSpec::default()
     };
     let mut gui = graph_shot("Reading trial", spec);
-    // The first settings button of the layer bar is the points'.
-    gui.harness.get_all_by_label("…").next().expect("points settings").simulate_click();
-    gui.run();
+    gui.layer_settings("Points");
     gui.click("Swarm (no overlap)");
     gui.harness.press_key(egui::Key::Escape);
     gui.run();
-    gui.click("Brackets");
+    gui.more_layer("Brackets");
     park(&mut gui);
     gui
 }
@@ -1538,7 +1581,18 @@ fn manual_screenshots() {
             Box::new(move || {
                 let mut gui = shot_app(Some("Longley"));
                 show(&mut gui, Workspace::Data);
-                let rect = open_menus(&mut gui, &[top]);
+                // A menu of submenus shows its first one open too.
+                let first = match top {
+                    "Model" => Some("Linear models"),
+                    "Multivariate" => Some("Relationships"),
+                    "Design" => Some("Factorial"),
+                    "Quality" => Some("Control charts"),
+                    "Reliability" => Some("Life data"),
+                    "Series and Signals" => Some("Explore"),
+                    _ => None,
+                };
+                let path: Vec<&str> = std::iter::once(top).chain(first).collect();
+                let rect = open_menus(&mut gui, &path);
                 (gui, Some(rect))
             }),
         ));

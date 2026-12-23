@@ -1,9 +1,11 @@
 //! "Publish as web app…" needs the web viewer (the app built for
 //! WebAssembly, `scripts/build-web-viewer.sh`), which an ordinary
 //! `cargo run` does not make. When it is missing, Publish writes nothing
-//! and this window says so, shows the command that builds it and, in a
-//! source checkout, builds it in the background and then carries on with
-//! the publish.
+//! and this window says so. In a source checkout it offers to build the
+//! viewer in the background (or shows the Terminal command) and then carries
+//! on with the publish; in a copy built without the viewer and without its
+//! source (release and App Store builds carry it, so only a custom build), it
+//! says so plainly.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -126,28 +128,36 @@ impl StatsApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+            .show_prompt(ctx, |ui| {
                 ui.set_max_width(520.0);
+                if build.repository.is_none() {
+                    // A copy of the app built without the viewer and without
+                    // the source to build it from (the release downloads and
+                    // the App Store version carry the viewer).
+                    ui.label(
+                        "This copy of AnovaCraft was built without the web viewer (AnovaCraft built for web \
+                         browsers), so it cannot publish dashboards as web apps. The downloads on the \
+                         release page and the App Store version include it.",
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    return;
+                }
                 ui.label(
-                    "Publishing a dashboard needs the web viewer: AnovaCraft built for web browsers \
-                     (anovacraft_viewer.js and anovacraft_viewer_bg.wasm). An ordinary build of the app \
-                     does not make it, so nothing has been published yet.",
+                    "Publishing a dashboard needs the web viewer: AnovaCraft built for web browsers. \
+                     This copy of the app was built from its source code without it, so nothing has \
+                     been published yet.",
                 );
-                ui.add_space(6.0);
-                ui.label("Build it once with this Terminal command (it takes a few minutes):");
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&command).monospace()).wrap());
-                    if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                    }
-                });
+                ui.add_space(4.0);
                 ui.label(
-                    RichText::new(
-                        "The script adds what it needs (the wasm32 target and wasm-bindgen) the first time. \
-                         Then choose Publish as web app… again.",
-                    )
-                    .weak()
-                    .small(),
+                    "Build it now builds the viewer here (a few minutes the first time) and then \
+                     asks where to publish.",
                 );
                 if let Some(run) = &build.running {
                     ui.add_space(6.0);
@@ -162,20 +172,40 @@ impl StatsApp {
                     ui.colored_label(theme::ERROR, "The build failed:");
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(failed).monospace().small()).wrap());
+                        crate::dialog_kit::overflow_cues(ui);
                     });
                 }
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new("Build it in Terminal instead").default_open(false).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&command).monospace()).wrap());
+                        if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
+                            ui.ctx().copy_text(command.clone());
+                        }
+                    });
+                    ui.label(
+                        "The script adds what it needs (the wasm32 target and wasm-bindgen) the first \
+                         time. Then choose Publish as web app… again.",
+                    );
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if build.repository.is_some() && build.running.is_none() {
-                        let label = if build.failed.is_some() { "Try again" } else { "Build it now" };
-                        if ui.button(label).on_hover_text("Run the build here, then publish").clicked() {
-                            start = true;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if build.running.is_none() {
+                            let label = if build.failed.is_some() { "Try again" } else { "Build it now" };
+                            if ui
+                                .add(theme::primary_button(ui, label))
+                                .on_hover_text("Build the viewer here, then publish")
+                                .clicked()
+                            {
+                                start = true;
+                            }
                         }
-                    }
-                    let cancel = if build.running.is_some() { "Stop waiting" } else { "Close" };
-                    if ui.button(cancel).clicked() {
-                        close = true;
-                    }
+                        let cancel = if build.running.is_some() { "Stop waiting" } else { "Close" };
+                        if ui.button(cancel).clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
         if start {

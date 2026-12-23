@@ -1,4 +1,4 @@
-//! Multivariate ▸ Factor analysis and Discriminant analysis: the dialogs say
+//! Multivariate ▸ Reduce dimensions ▸ Factor analysis and Discriminant analysis: the dialogs say
 //! what is missing, run, reopen filled from their report and update it in
 //! place; the reports show their main sections and offer their columns.
 
@@ -74,6 +74,7 @@ fn factor_analysis_dialog_runs_and_edits() {
     let options = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("⋯ Options");
     gui.harness.get_all_by(options).next().expect("a report").simulate_click();
     gui.run();
+    gui.open_submenu("Save to the table");
     assert!(gui.shows("Save factor 1 scores"), "{:?}", gui.painted_text());
 }
 
@@ -131,6 +132,7 @@ fn discriminant_analysis_dialog_runs_with_validation_roles() {
     let options = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("⋯ Options");
     gui.harness.get_all_by(options).next().expect("a report").simulate_click();
     gui.run();
+    gui.open_submenu("Save to the table");
     assert!(gui.shows("Save probability of Coast"), "{:?}", gui.painted_text());
     assert!(gui.shows("Save canonical 1 scores"), "{:?}", gui.painted_text());
 }

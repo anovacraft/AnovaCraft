@@ -58,10 +58,49 @@ pub fn svd(a: &Matrix) -> Result<Svd> {
         return Ok(result);
     }
     if a.nrows() < a.ncols() {
-        let t = svd_tall(&a.transpose())?;
+        let t = svd(&a.transpose())?;
         return Ok(Svd { u: t.v, singular_values: t.singular_values, v: t.u });
     }
+    let (m, n) = (a.nrows(), a.ncols());
+    if m >= QR_FIRST_RATIO * n && m * n * n >= QR_FIRST_WORK {
+        return svd_after_qr(a);
+    }
     svd_tall(a)
+}
+
+/// Rows per column from which a tall matrix is first reduced by QR.
+const QR_FIRST_RATIO: usize = 4;
+/// Smallest `m·n²` worth the QR step (smaller problems keep the plain
+/// rotations, whose results the reference tests were checked against).
+const QR_FIRST_WORK: usize = 1_000_000;
+
+/// SVD of a tall matrix through its pivoted QR factorization `A P = Q R`
+/// (Drmač & Veselić 2008, "New fast and accurate Jacobi SVD algorithm",
+/// *SIAM J. Matrix Anal. Appl.* 29: the column-pivoted QR preconditions the
+/// Jacobi rotations and keeps their relative accuracy): the rotations then
+/// run on the `n × n` factor `R = U_R Σ V_Rᵀ`, so each sweep costs `n³`
+/// instead of `m n²`; `U = Q U_R` and `V = P V_R`.
+fn svd_after_qr(a: &Matrix) -> Result<Svd> {
+    let (m, n) = (a.nrows(), a.ncols());
+    let qr = crate::qr::QrDecomposition::new(a.clone())?;
+    let small = svd_tall(&qr.r())?;
+    let mut u = Matrix::zeros(m, n);
+    let mut column = vec![0.0; m];
+    for k in 0..n {
+        column.iter_mut().for_each(|x| *x = 0.0);
+        for i in 0..n {
+            column[i] = small.u[(i, k)];
+        }
+        qr.apply_q(&mut column)?;
+        u.col_mut(k).copy_from_slice(&column);
+    }
+    let mut v = Matrix::zeros(n, n);
+    for (j, &original) in qr.permutation().iter().enumerate() {
+        for k in 0..n {
+            v[(original, k)] = small.v[(j, k)];
+        }
+    }
+    Ok(Svd { u, singular_values: small.singular_values, v })
 }
 
 /// One-sided Jacobi for `m ≥ n`.
@@ -197,6 +236,55 @@ mod tests {
                 let d: f64 = m.col(a).iter().zip(m.col(b)).map(|(x, y)| x * y).sum();
                 let e = if a == b { 1.0 } else { 0.0 };
                 assert!((d - e).abs() < 1e-12, "columns {a}, {b}: {d}");
+            }
+        }
+    }
+
+    /// The QR route gives the plain rotations' decomposition: equal singular
+    /// values (to 1e-12 relative, the smallest ones included, on columns
+    /// scaled over ten orders of magnitude), orthonormal U and V, the matrix
+    /// reconstructed, the same V with the same signs; also with a
+    /// rank-deficient matrix.
+    #[test]
+    fn qr_first_route_matches_the_plain_rotations() {
+        let mut rng = crate::rng::Rng::new(5);
+        for (m, n, deficient) in [(60, 5, false), (400, 12, false), (300, 8, true), (2600, 20, false)] {
+            let mut a = Matrix::zeros(m, n);
+            for j in 0..n {
+                let scale = 10f64.powi(j as i32 - 5);
+                for i in 0..m {
+                    a[(i, j)] = scale * rng.normal();
+                }
+            }
+            if deficient {
+                for i in 0..m {
+                    a[(i, 3)] = 2.0 * a[(i, 1)] - 0.5 * a[(i, 2)];
+                }
+            }
+            let plain = svd_tall(&a).unwrap();
+            let via = svd_after_qr(&a).unwrap();
+            if m * n * n >= QR_FIRST_WORK {
+                assert_eq!(svd(&a).unwrap(), via, "{m} × {n} takes the QR route");
+            }
+            let top = plain.singular_values[0];
+            for (x, y) in via.singular_values.iter().zip(&plain.singular_values) {
+                let tol = if deficient && *y < 1e-10 * top { 1e-14 * top } else { 1e-12 * y };
+                assert!((x - y).abs() <= tol, "{m} × {n}: {x} vs {y}");
+            }
+            assert_orthonormal(&via.u);
+            assert_orthonormal(&via.v);
+            let r = reconstruct(&via);
+            for i in 0..m {
+                for j in 0..n {
+                    assert!((r[(i, j)] - a[(i, j)]).abs() <= 1e-13 * top, "{m} × {n} ({i}, {j})");
+                }
+            }
+            for k in 0..n {
+                if deficient && plain.singular_values[k] < 1e-10 * top {
+                    continue;
+                }
+                let dot: f64 = via.v.col(k).iter().zip(plain.v.col(k)).map(|(x, y)| x * y).sum();
+                assert!((dot - 1.0).abs() < 1e-8, "{m} × {n} vector {k}: {dot}");
             }
         }
     }

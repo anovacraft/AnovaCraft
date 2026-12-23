@@ -97,6 +97,7 @@ fn adjust_p_values_dialog_runs_and_saves_columns() {
     assert!(paints_start(&gui, "Systolic pressure"), "tests named by the label column");
     let n_cols = gui.app().documents[active].table.n_cols();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save Benjamini–Hochberg p-values");
     let table = &gui.app().documents[active].table;
     assert_eq!(table.n_cols(), n_cols + 1, "a column was added");
@@ -221,6 +222,7 @@ fn area_under_curve_dialog_runs_and_saves_transforms() {
     assert!(shows_start(&gui, "Curve: Formulation = A"));
     let n_cols = gui.app().documents[active].table.n_cols();
     gui.click("⋯ Options");
+    gui.open_submenu("Save to the table");
     gui.click("Save response as % of its range");
     let table = &gui.app().documents[active].table;
     assert_eq!(table.n_cols(), n_cols + 1, "a column was added");

@@ -348,12 +348,6 @@ impl PlotStyle {
             ..self.axes.clone()
         };
     }
-
-    /// `true` when `axes` carry the same user settings as this style's.
-    #[must_use]
-    pub fn same_axes(&self, axes: &PlotAxes) -> bool {
-        self.axes == user_axes(axes)
-    }
 }
 
 #[cfg(test)]
@@ -371,7 +365,7 @@ mod tests {
         let style = PlotStyle::of(&axes);
         assert!(!style.axes.x.whole_numbers && style.axes.breaks == [false; 2] && style.axes.y2_label.is_none());
         assert_eq!(style.axes.y.major, MajorTicks::Every(5.0));
-        assert!(style.same_axes(&axes));
+        assert_eq!(style.axes, user_axes(&axes));
 
         // Applying keeps the view's members and takes the user's.
         let mut shown = PlotAxes::default();

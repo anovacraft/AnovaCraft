@@ -83,7 +83,8 @@
 //! # Covariate balance
 //! Standardized mean differences `(x̄₁ − x̄₀)/s` with `s` from the unadjusted
 //! sample — `√((s₁² + s₀²)/2)` for the ATE, `s₁` for the ATT, with
-//! `s² = p(1−p)` for a 0/1 variable — before and after adjustment (weighted
+//! `s² = p(1−p)` for a 0/1 variable; when that is 0 the pooled SD, and when
+//! both groups are constant the SD of all rows — before and after adjustment (weighted
 //! means), and variance ratios `s₁²/s₀²` of continuous variables, with
 //! weighted variances `Σw/((Σw)² − Σw²) · Σ w(x − x̄_w)²` (Austin 2009,
 //! *Statistics in Medicine* 28; Austin & Stuart 2015, *Statistics in
@@ -420,6 +421,22 @@ impl EffectScale {
         }
     }
 
+    /// A bootstrap replicate's effect, ratios on the log scale, allowing a
+    /// mean on the edge of the scale's range: a risk or odds of 0 gives
+    /// −∞ for its log, so a replicate whose treated (control) mean is 0
+    /// gives −∞ (+∞). NaN when both means are on the same edge.
+    fn replicate_value(self, m1: f64, m0: f64) -> f64 {
+        if let Some((v, _)) = self.transform(m1, m0) {
+            return v;
+        }
+        let log_odds = |m: f64| if m <= 0.0 { f64::NEG_INFINITY } else if m >= 1.0 { f64::INFINITY } else { logit(m) };
+        match self {
+            Self::Difference => m1 - m0,
+            Self::Ratio => m1.max(0.0).ln() - m0.max(0.0).ln(),
+            Self::OddsRatio => log_odds(m1) - log_odds(m0),
+        }
+    }
+
     /// The effect on this scale and its gradient in `(μ₁, μ₀)`; ratios on
     /// the log scale. `None` when the means are outside the scale's range.
     fn transform(self, m1: f64, m0: f64) -> Option<(f64, [f64; 2])> {
@@ -575,13 +592,25 @@ pub fn estimate_treatment_effect(
                 Some(s) => stacked_covariance(x, t, y, options, s)?,
                 None => matched_covariance(t, y, &point.weights, &point.clusters),
             };
+            if cov.iter().flatten().any(|v| v.is_nan()) {
+                warnings.push(
+                    if point.stacked.is_none() {
+                        "Standard errors need at least two matched sets and more than two matched units; too few \
+                         were matched, so no interval or p-value is given."
+                    } else {
+                        "The standard errors could not be computed, so no interval or p-value is given."
+                    }
+                    .into(),
+                );
+            }
             let z = Normal::standard().quantile(0.5 + level / 2.0)?;
             let effects = scales
                 .iter()
                 .filter_map(|&scale| {
                     let (est, g) = scale.transform(point.m1, point.m0)?;
                     let var = g[0] * g[0] * cov[0][0] + g[1] * g[1] * cov[1][1] + 2.0 * g[0] * g[1] * cov[0][1];
-                    let se = var.max(0.0).sqrt();
+                    // NaN stays NaN (`max` would turn it into 0).
+                    let se = if var.is_nan() { f64::NAN } else { var.max(0.0).sqrt() };
                     let stat = est / se;
                     let p = 2.0 * Normal::standard().sf(stat.abs()).unwrap_or(f64::NAN);
                     let (lo, hi) = (est - z * se, est + z * se);
@@ -642,22 +671,42 @@ pub fn estimate_treatment_effect(
                 }
             }
             let alpha = 1.0 - level;
+            let mut unbounded_notes = Vec::new();
             let effects = scales
                 .iter()
                 .filter_map(|&scale| {
                     let (est, _) = scale.transform(point.m1, point.m0)?;
-                    let mut reps: Vec<f64> =
-                        means.iter().filter_map(|&(m1, m0)| scale.transform(m1, m0).map(|v| v.0)).collect();
+                    // Replicates with a group mean of 0 (or 1 for odds) are
+                    // the most extreme ones: they stay in, as ±∞, rather
+                    // than narrowing the interval by their absence.
+                    let all: Vec<f64> = means.iter().map(|&(m1, m0)| scale.replicate_value(m1, m0)).collect();
+                    let mut reps: Vec<f64> = all.iter().copied().filter(|v| !v.is_nan()).collect();
                     if reps.len() < 2 {
                         return None;
                     }
+                    let unbounded = reps.iter().filter(|v| v.is_infinite()).count();
+                    let undefined = all.len() - reps.len();
+                    if unbounded + undefined > 0 {
+                        unbounded_notes.push(format!(
+                            "{}: {} of {} bootstrap replicates had a group mean at the edge of the scale \
+                             ({unbounded} kept as unbounded, {undefined} with both groups there left out).",
+                            scale.label(options.outcome),
+                            unbounded + undefined,
+                            all.len()
+                        ));
+                    }
                     reps.sort_by(f64::total_cmp);
                     let k = reps.len() as f64;
-                    let mean = reps.iter().sum::<f64>() / k;
-                    let se = (reps.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (k - 1.0)).sqrt();
+                    // The standard error is that of the bounded replicates.
+                    let finite: Vec<f64> = reps.iter().copied().filter(|v| v.is_finite()).collect();
+                    let kf = finite.len() as f64;
+                    let mean = finite.iter().sum::<f64>() / kf;
+                    let se = (finite.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (kf - 1.0)).sqrt();
                     let (lo, hi) = (percentile(&reps, alpha / 2.0), percentile(&reps, 1.0 - alpha / 2.0));
-                    let below = reps.iter().filter(|&&r| r <= 0.0).count() as f64 / k;
-                    let p = (2.0 * below.min(1.0 - below)).min(1.0);
+                    // (b + 1)/(B + 1) for each tail, so p is never exactly 0.
+                    let below = (reps.iter().filter(|&&r| r <= 0.0).count() as f64 + 1.0) / (k + 1.0);
+                    let above = (reps.iter().filter(|&&r| r >= 0.0).count() as f64 + 1.0) / (k + 1.0);
+                    let p = (2.0 * below.min(above)).min(1.0);
                     let stat = est / se;
                     Some(if scale.is_ratio() {
                         EffectEstimate {
@@ -673,6 +722,7 @@ pub fn estimate_treatment_effect(
                     })
                 })
                 .collect();
+            warnings.extend(unbounded_notes);
             (cov, effects)
         }
     };
@@ -707,7 +757,8 @@ pub fn estimate_treatment_effect(
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let h = (sorted.len() - 1) as f64 * p;
     let (lo, hi) = (h.floor() as usize, h.ceil() as usize);
-    sorted[lo] + (h - lo as f64) * (sorted[hi] - sorted[lo])
+    // Equal neighbours (infinite ones included) need no interpolation.
+    if sorted[lo] == sorted[hi] { sorted[lo] } else { sorted[lo] + (h - lo as f64) * (sorted[hi] - sorted[lo]) }
 }
 
 fn point_fit(x: &Matrix, names: &[String], t: &[f64], y: &[f64], options: &TreatmentEffectOptions) -> Result<PointFit> {
@@ -953,17 +1004,13 @@ fn stacked_covariance(
         }
         sum
     };
-    // A = Σ ∂ψᵢ/∂θ by central differences.
+    // A = Σ ∂ψᵢ/∂θ by central differences, with steps that shrink when the
+    // covariates are large (`difference_column`).
     let mut a = Matrix::zeros(d, d);
     for j in 0..d {
-        let h = 1e-6 * s.theta[j].abs().max(1.0);
-        let mut up = s.theta.clone();
-        let mut down = s.theta.clone();
-        up[j] += h;
-        down[j] -= h;
-        let (fu, fd) = (total(&up), total(&down));
+        let column = crate::ml_support::difference_column(&total, &s.theta, j, 1e-6 * s.theta[j].abs().max(1.0));
         for r in 0..d {
-            a[(r, j)] = (fu[r] - fd[r]) / (2.0 * h);
+            a[(r, j)] = column[r];
         }
     }
     let mut b = Matrix::zeros(d, d);
@@ -1017,6 +1064,11 @@ fn matched_covariance(t: &[f64], y: &[f64], w: &[f64], clusters: &[Option<usize>
     }
     let g = sums.len() as f64;
     let nn = n_used as f64;
+    // The small-sample factor needs two matched sets and three rows; with
+    // fewer the spread between sets cannot be estimated.
+    if g < 2.0 || nn <= 2.0 {
+        return [[f64::NAN; 2]; 2];
+    }
     let adjust = g / (g - 1.0) * (nn - 1.0) / (nn - 2.0);
     let mut cov = [[0.0; 2]; 2];
     for s in sums.values() {
@@ -1029,9 +1081,162 @@ fn matched_covariance(t: &[f64], y: &[f64], w: &[f64], clusters: &[Option<usize>
     cov
 }
 
+/// Distances between scores on a fixed grid of 2⁻³², so that rows whose
+/// scores differ only by rounding tie (and are then taken in row order).
+fn coarse(v: f64) -> f64 {
+    (v * 4_294_967_296.0).round()
+}
+
+/// Anchors of group `g` in matching order: decreasing score, ties by row.
+fn anchors_of(d: &[f64], t: &[f64], keep: &[bool], g: f64) -> Vec<usize> {
+    let mut a: Vec<usize> = (0..d.len()).filter(|&i| keep[i] && t[i] == g).collect();
+    a.sort_by(|&i, &j| coarse(d[j]).total_cmp(&coarse(d[i])).then(i.cmp(&j)));
+    a
+}
+
+/// The rows matched to each anchor (`matches[i]`, empty for rows that are
+/// not anchors or found no match) on the logit scores `d`.
+///
+/// Distances are `coarse(|d_c − d_a|)`; ties go to the lower row. With
+/// replacement each anchor takes its `ratio` nearest rows of the other group
+/// within the caliper and every row tied with the last of them (Abadie and
+/// Imbens, 2006). Without replacement anchors take turns in decreasing score,
+/// one match per round for `ratio` rounds, from the rows still available.
+///
+/// The pool is sorted by score once, so each anchor's nearest rows are found
+/// by walking outward from its position (with replacement) or from the
+/// nearest available rows on each side, found through skip links over the
+/// rows already taken (without replacement): O(n log n) overall instead of a
+/// scan or sort of the whole pool per anchor.
+fn match_rows(
+    d: &[f64],
+    t: &[f64],
+    keep: &[bool],
+    groups: &[f64],
+    m: MatchingOptions,
+    caliper: Option<f64>,
+) -> Vec<Vec<usize>> {
+    let n = d.len();
+    let within = |a: usize, b: usize| caliper.is_none_or(|c| (d[a] - d[b]).abs() <= c);
+    let dist = |a: usize, c: usize| coarse((d[c] - d[a]).abs());
+    let mut matches: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &g in groups {
+        let anchors = anchors_of(d, t, keep, g);
+        let mut pool: Vec<usize> = (0..n).filter(|&i| keep[i] && t[i] != g).collect();
+        pool.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
+        let len = pool.len();
+        // Position of the first pool row whose score is not below row a's.
+        let start = |a: usize| pool.partition_point(|&c| d[c] < d[a]);
+        if m.replace {
+            let k = m.ratio.max(1);
+            for &a in &anchors {
+                let p = start(a);
+                // Next candidates on each side: left = pool[l - 1], right = pool[r].
+                let (mut l, mut r) = (p, p);
+                let mut near: Vec<usize> = Vec::new();
+                let mut cut = f64::INFINITY;
+                loop {
+                    let left = (l > 0 && within(a, pool[l - 1])).then(|| dist(a, pool[l - 1]));
+                    let right = (r < len && within(a, pool[r])).then(|| dist(a, pool[r]));
+                    let take_left = match (left, right) {
+                        (None, None) => break,
+                        (Some(x), Some(y)) => x <= y,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                    };
+                    let (c, dc) = if take_left {
+                        l -= 1;
+                        (pool[l], left.unwrap_or(f64::INFINITY))
+                    } else {
+                        r += 1;
+                        (pool[r - 1], right.unwrap_or(f64::INFINITY))
+                    };
+                    if dc > cut {
+                        break;
+                    }
+                    near.push(c);
+                    if near.len() == k {
+                        cut = dc;
+                    }
+                }
+                near.sort_by(|&i, &j| dist(a, i).total_cmp(&dist(a, j)).then(i.cmp(&j)));
+                matches[a] = near;
+            }
+        } else {
+            // Skip links over taken rows: `right[i]` leads to the first
+            // available position ≥ i (len when none), `left[i]` to one past the
+            // last available position < i (0 when none).
+            let mut right_link: Vec<usize> = (0..=len).collect();
+            let mut left_link: Vec<usize> = (0..=len).collect();
+            fn find(links: &mut [usize], mut i: usize) -> usize {
+                let mut root = i;
+                while links[root] != root {
+                    root = links[root];
+                }
+                while links[i] != root {
+                    let next = links[i];
+                    links[i] = root;
+                    i = next;
+                }
+                root
+            }
+            for round in 0..m.ratio {
+                for &a in &anchors {
+                    // A row left without a first match gets no later ones.
+                    if round > 0 && matches[a].len() < round {
+                        continue;
+                    }
+                    let p = start(a);
+                    // The available rows at the smallest distance on either
+                    // side (several when distances tie), the lowest row wins.
+                    let mut best: Option<(f64, usize, usize)> = None; // (distance, row, position)
+                    let consider = |pos: usize, best: &mut Option<(f64, usize, usize)>| -> bool {
+                        let c = pool[pos];
+                        if !within(a, c) {
+                            return false;
+                        }
+                        let dc = dist(a, c);
+                        match *best {
+                            Some((bd, _, _)) if dc > bd => false,
+                            Some((bd, br, _)) if dc == bd && c > br => true,
+                            _ => {
+                                *best = Some((dc, c, pos));
+                                true
+                            }
+                        }
+                    };
+                    let mut r = find(&mut right_link, p);
+                    while r < len && consider(r, &mut best) {
+                        r = find(&mut right_link, r + 1);
+                    }
+                    let mut l = find(&mut left_link, p);
+                    while l > 0 && consider(l - 1, &mut best) {
+                        l = find(&mut left_link, l - 1);
+                    }
+                    if let Some((_, c, pos)) = best {
+                        matches[a].push(c);
+                        right_link[pos] = pos + 1;
+                        left_link[pos + 1] = pos;
+                    }
+                }
+            }
+        }
+    }
+    matches
+}
+
 /// Nearest-neighbour matching on the logit of `e`. Returns each row's
 /// weight, its matched set (without replacement) and the clusters for the
 /// robust covariance.
+///
+/// Scores and distances are compared after rounding to multiples of 2⁻³²
+/// (about 2.3·10⁻¹⁰ on the logit scale), so candidates at mathematically
+/// equal distances (for example two rows the same step either side of an
+/// anchor) are tied on every platform rather than split by last-digit
+/// differences of the fitted propensity model. With replacement, an anchor
+/// keeps every candidate tied with its k-th nearest (Abadie and Imbens,
+/// 2006), and those candidates share its weight; without replacement, ties
+/// go to the lower row.
 #[allow(clippy::type_complexity)]
 fn nearest_neighbour_match(
     e: &[f64],
@@ -1047,50 +1252,8 @@ fn nearest_neighbour_match(
         let mean = d.iter().sum::<f64>() / n as f64;
         c * (d.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0)).sqrt()
     });
-    let within = |a: usize, b: usize| caliper.is_none_or(|c| (d[a] - d[b]).abs() <= c);
-    // matches[i]: the rows matched to row i (an anchor).
-    let mut matches: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let anchors_of = |g: f64| {
-        let mut a: Vec<usize> = (0..n).filter(|&i| keep[i] && t[i] == g).collect();
-        // Decreasing score, ties by row.
-        a.sort_by(|&i, &j| d[j].total_cmp(&d[i]).then(i.cmp(&j)));
-        a
-    };
     let groups: &[f64] = if estimand == Estimand::Ate { &[1.0, 0.0] } else { &[1.0] };
-    for &g in groups {
-        let anchors = anchors_of(g);
-        let pool: Vec<usize> = (0..n).filter(|&i| keep[i] && t[i] != g).collect();
-        if m.replace {
-            for &a in &anchors {
-                let mut near: Vec<usize> = pool.iter().copied().filter(|&c| within(a, c)).collect();
-                near.sort_by(|&i, &j| (d[i] - d[a]).abs().total_cmp(&(d[j] - d[a]).abs()).then(i.cmp(&j)));
-                near.truncate(m.ratio);
-                matches[a] = near;
-            }
-        } else {
-            let mut available = vec![false; n];
-            for &c in &pool {
-                available[c] = true;
-            }
-            for _round in 0..m.ratio {
-                for &a in &anchors {
-                    // A row left without a first match gets no later ones.
-                    if _round > 0 && matches[a].len() < _round {
-                        continue;
-                    }
-                    let best = pool
-                        .iter()
-                        .copied()
-                        .filter(|&c| available[c] && within(a, c))
-                        .min_by(|&i, &j| (d[i] - d[a]).abs().total_cmp(&(d[j] - d[a]).abs()).then(i.cmp(&j)));
-                    if let Some(c) = best {
-                        available[c] = false;
-                        matches[a].push(c);
-                    }
-                }
-            }
-        }
-    }
+    let matches = match_rows(&d, t, keep, groups, m, caliper);
     let mut weights = vec![0.0; n];
     let mut matched_set = vec![None; n];
     let mut set = 0;
@@ -1189,9 +1352,18 @@ pub fn covariate_balance(
             let stats = |w: &[f64], g: f64| weighted_stats(v, w, t, g, binary);
             let (u1, u0) = (stats(&ones, 1.0), stats(&ones, 0.0));
             let (a1, a0) = (stats(weights, 1.0), stats(weights, 0.0));
+            let pooled = ((u1.1 + u0.1) / 2.0).sqrt();
+            // For the ATT the treated SD, unless the treated are constant;
+            // then the pooled SD, and when both groups are constant the SD of
+            // all rows, so a covariate the groups do not share is never
+            // called balanced.
             let sd = match estimand {
-                Estimand::Ate => ((u1.1 + u0.1) / 2.0).sqrt(),
-                Estimand::Att => u1.1.sqrt(),
+                Estimand::Att if u1.1 > 0.0 => u1.1.sqrt(),
+                _ if pooled > 0.0 => pooled,
+                _ => {
+                    let m = v.iter().sum::<f64>() / v.len() as f64;
+                    (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len() as f64 - 1.0).max(1.0)).sqrt()
+                }
             };
             let smd = |m1: f64, m0: f64| if sd > 0.0 { (m1 - m0) / sd } else { 0.0 };
             let ratio = |s1: f64, s0: f64| (!binary && s0 > 0.0).then(|| s1 / s0);

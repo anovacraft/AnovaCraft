@@ -28,13 +28,16 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "THIRD-PARTY-NOTICES.txt"
 STANDARD = ROOT / "scripts" / "licences"
-# Packages whose binaries ship (the desktop app and anovacraft-run).
-BINARIES = {"app-gui", "stat-script"}
+# Packages whose binaries ship: the desktop app, anovacraft-run, the
+# anovacraft-mcp helper and the iPhone/iPad library.
+BINARIES = {"app-gui", "stat-script", "app-mcp", "app-intents"}
 TARGETS = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "x86_64-pc-windows-gnu",  # scripts/build-windows-exe.sh
     "x86_64-pc-windows-msvc",
+    "aarch64-apple-ios",  # the iPhone and iPad app (app-intents)
+    "x86_64-unknown-linux-gnu",  # Linux builds and MCP bundles (build-mcpb.sh)
     "wasm32-unknown-unknown",  # the dashboard web viewer
 ]
 LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|notice|unlicense|copyright)")

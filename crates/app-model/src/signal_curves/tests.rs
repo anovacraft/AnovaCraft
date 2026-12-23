@@ -195,3 +195,86 @@ fn missing_settings_take_the_dialog_defaults() {
     assert_eq!(parse("curve-calculus", xy), SignalRequest::Calculus(CalculusRequest::new(0, 1)));
     assert_eq!(parse("signal-smoothing", r#"{"y": "Intensity"}"#), SignalRequest::Smoothing(SignalSmoothingRequest::new(1)));
 }
+
+fn notes(sections: &[ReportSection]) -> String {
+    sections
+        .iter()
+        .filter(|s| s.kind == SectionKind::SignalNotes)
+        .map(|s| match &s.content {
+            SectionContent::Note(n) => n.clone(),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A Savitzky–Golay derivative of unevenly spaced x says that it uses the
+/// mean spacing (fix-plan D32, 273).
+#[test]
+fn uneven_derivative_says_so() {
+    let x: Vec<f64> = (0..30).map(|i| if i < 15 { f64::from(i) } else { 15.0 + 3.0 * f64::from(i - 15) }).collect();
+    let y: Vec<f64> = x.iter().map(|t| 2.0 * t).collect();
+    let t = DataTable::new("q", vec![Column::numeric("x", x), Column::numeric("y", y)]).unwrap();
+    let rows = RowStateManager::new(30);
+    let sg = CalculusRequest {
+        derivative: DerivativeMethod::SavitzkyGolay { window: 5, order: 2 },
+        ..CalculusRequest::new(0, 1)
+    };
+    let a = CalculusAnalysis::run(&t, &rows, &sg).unwrap();
+    assert!(notes(&a.sections()).contains("not evenly spaced"));
+    let central = CalculusAnalysis::run(&t, &rows, &CalculusRequest::new(0, 1)).unwrap();
+    assert!(!notes(&central.sections()).contains("not evenly spaced"));
+}
+
+/// A curve shorter than the smoothing window is said to be unsmoothed and
+/// saves no smoothed values (fix-plan D32, 634); typed centres are compared
+/// tallest first, whatever their typed order.
+#[test]
+fn short_curves_and_typed_centre_order() {
+    let base = spectra();
+    let num = |j: usize| base.column(j).unwrap().as_numeric().unwrap().to_vec();
+    let (mut x, mut y, mut known) = (num(0), num(1), num(3));
+    let mut g: Vec<String> = (0..base.n_rows()).map(|r| base.column(2).unwrap().cell_text(r)).collect();
+    for (k, v) in [1000.0, 1010.0, 1020.0, 1030.0, 1040.0].into_iter().enumerate() {
+        x.push(v);
+        y.push(1.0 + k as f64);
+        g.push("C".to_owned());
+        known.push(0.0);
+    }
+    let t = DataTable::new(
+        "spectra",
+        vec![
+            Column::numeric("Wavenumber", x),
+            Column::numeric("Intensity", y),
+            Column::text("Sample", g),
+            Column::numeric("Background", known),
+        ],
+    )
+    .unwrap();
+    let mut states = RowStateManager::new(t.n_rows());
+    states.set_excluded([base.n_rows() - 1], true);
+    let r = SpectrumRequest { curve: Some(2), baseline: SpectrumBaseline::Column(3), ..SpectrumRequest::new(0, 1) };
+    let a = SpectrumAnalysis::run(&t, &states, &r).unwrap();
+    let n = notes(&a.sections());
+    assert!(n.contains("Sample = C has fewer points than the smoothing window (11)"), "{n}");
+    let smoothed = a.saveable_columns().into_iter().find(|c| c.key == "smoothed").unwrap();
+    assert!(smoothed.values[t.n_rows() - 1].is_nan());
+    assert!(smoothed.values[0].is_finite());
+
+    let t = spectra();
+    let compare = |centres: Vec<f64>| {
+        let r = SpectrumRequest {
+            baseline: SpectrumBaseline::Column(3),
+            curve: Some(2),
+            fit: Some(PeakFitSettings { centres, compare: true, ..PeakFitSettings::default() }),
+            ..SpectrumRequest::new(0, 1)
+        };
+        let a = SpectrumAnalysis::run(&t, &rows(&t), &r).unwrap();
+        let (_, c) = a.curves().into_iter().next().unwrap();
+        c.unwrap().comparison.clone().unwrap()
+    };
+    let (one, two) = (compare(vec![1200.0, 1240.0]), compare(vec![1240.0, 1200.0]));
+    assert_eq!(one.len(), 2);
+    let aicc = |c: &[stat_signal::PeakCountComparison]| c[0].fit.as_ref().unwrap().aicc;
+    assert!((aicc(&one) - aicc(&two)).abs() < 1e-6 * aicc(&one).abs().max(1.0));
+}

@@ -247,7 +247,7 @@ impl FigurePageWindow {
             return;
         }
         let mut open = true;
-        egui::Window::new("Figure page")
+        crate::dialog_window::DialogWindow::new("Figure page")
             .id(egui::Id::new("figure_page_window"))
             .open(&mut open)
             .default_size([980.0, 660.0])
@@ -352,7 +352,7 @@ impl FigurePageWindow {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Letter size"));
             ui.end_row();
         });
-        ui.checkbox(&mut self.titled, "Keep each plot's own title")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.titled, "Keep each plot's own title"))
             .on_hover_text("Off leaves the panel letters to name the plots, as most journals ask");
     }
 
@@ -387,16 +387,18 @@ impl FigurePageWindow {
                         },
                     )
                     .inner;
-                if panel.source.maker.is_none() {
-                    name.on_hover_text("Kept as drawn and shrunk to fit its panel");
+                let how = if panel.source.maker.is_none() {
+                    "Kept as drawn and shrunk to fit its panel"
                 } else {
-                    name.on_hover_text("Redrawn to fit its panel");
-                }
+                    "Redrawn to fit its panel"
+                };
+                name.on_hover_text(format!("{}\n{how}", panel.source.name));
                 panel.span = panel.span.clamp(1, columns);
                 let r = ui.add_enabled(
                     columns > 1,
                     egui::DragValue::new(&mut panel.span).range(1..=columns).speed(0.05).suffix(" col"),
                 );
+                let r = r.on_hover_text("How many of the page's columns this panel spans (drag or type)");
                 let label = format!("Columns spanned by panel {}", i + 1);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
                 ui.horizontal(|ui| {
@@ -434,7 +436,8 @@ impl FigurePageWindow {
             }
             None => {}
         }
-        if ui.button("Clear page").on_hover_text("Remove every panel").clicked() {
+        let clear = egui::Button::new(RichText::new("Clear page").color(crate::theme::Chrome::of(ui).destructive));
+        if ui.add_enabled(!self.panels.is_empty(), clear).on_hover_text("Remove every panel").clicked() {
             self.panels.clear();
         }
     }
@@ -463,7 +466,11 @@ impl FigurePageWindow {
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Pixels per inch"));
                 if png {
                     let (w, h) = pixel_size(self.layout.width, self.layout.height, self.output.dpi);
-                    ui.label(RichText::new(format!("{w} × {h} px")).weak());
+                    let most = stat_viz::figure_page::fitting_dpi(self.layout.width, self.layout.height, self.output.dpi);
+                    let capped = if most < self.output.dpi.clamp(36.0, 1200.0) { format!(" (at most {most} ppi at this size)") } else { String::new() };
+                    ui.label(RichText::new(format!("{w} × {h} px{capped}")).weak());
+                } else {
+                    ui.label(RichText::new("PNG only").weak());
                 }
             });
             ui.end_row();
@@ -478,20 +485,20 @@ impl FigurePageWindow {
             ui.end_row();
         });
         let vector_ink = matches!(self.output.format, VectorFormat::Pdf | VectorFormat::Eps);
-        ui.add_enabled(vector_ink, egui::Checkbox::new(&mut self.output.cmyk, "CMYK colour"))
+        ui.add_enabled(vector_ink, crate::dialog_kit::CheckBox::new(&mut self.output.cmyk, "CMYK colour"))
             .on_hover_text(
                 "Write colours as cyan, magenta, yellow and black for print (PDF and EPS). Converted by the simple \
                  complement rule without a colour profile, so a print shop may adjust them.",
             )
             .on_disabled_hover_text("PNG and SVG hold RGB colour only; choose PDF or EPS for CMYK");
-        ui.checkbox(&mut self.output.transparent, "Transparent background").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.output.transparent, "Transparent background")).on_hover_text(
             "Leave the page clear instead of white, for placing on coloured slides (EPS has no transparency, so \
              translucent marks are still blended with white)",
         );
         ui.add_space(4.0);
         let ready = !self.panels.is_empty();
-        if ui.add_enabled(ready, egui::Button::new(format!("Export page as {}…", self.output.format.label()))).clicked()
-        {
+        let export = crate::theme::primary_button(ui, format!("Export page as {}…", self.output.format.label()));
+        if ui.add_enabled(ready, export).on_disabled_hover_text("Add plots to the page first").clicked() {
             self.export();
         }
         if let Some((ok, text)) = &self.status {
@@ -509,7 +516,7 @@ impl FigurePageWindow {
             return;
         };
         let bytes = self.page_bytes();
-        self.status = Some(match std::fs::write(&path, bytes) {
+        self.status = Some(match app_model::safe_write::write_file(&path, bytes) {
             Ok(()) => (true, format!("Saved {}", path.display())),
             Err(e) => (false, format!("Could not write {}: {e}", path.display())),
         });

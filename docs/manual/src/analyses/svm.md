@@ -1,6 +1,6 @@
 # Model: support vector machines
 
-Model ▸ Support vector machine… fits a maximum-margin classifier for a
+Model ▸ Predictive models ▸ Support vector machine… fits a maximum-margin classifier for a
 categorical response (C-support vector classification; Cortes & Vapnik,
 1995), or ε-support vector regression for a continuous one, which ignores
 errors smaller than ε. The fit is found by sequential minimal optimization

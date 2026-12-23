@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The Mac App Store requires the App Sandbox. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Open, save and export files the user picks. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- Keep access to recent files and projects between launches. -->
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+	<!-- Web page import and database connections. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Settings > AI agents: the server for AI agents, on 127.0.0.1 only and
+	     off until the user turns it on. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<!-- The folder shared with the application started by an AI assistant
+	     as `AnovaCraft mcp`: its requests and the server's address. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>$(TeamIdentifierPrefix)com.anovacraft.agents</string>
+	</array>
+</dict>
+</plist>

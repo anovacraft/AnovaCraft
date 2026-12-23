@@ -28,6 +28,33 @@ use crate::{Result, StatError};
 /// # Errors
 /// A non-square matrix or a non-finite element.
 pub fn symmetric_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
+    let (values, v) = jacobi(a, true)?;
+    let n = values.len();
+    let mut pairs: Vec<(f64, Vec<f64>)> = (0..n)
+        .map(|i| {
+            let mut vec: Vec<f64> = v.iter().map(|row| row[i]).collect();
+            orient(&mut vec);
+            (values[i], vec)
+        })
+        .collect();
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(pairs.into_iter().unzip())
+}
+
+/// Eigenvalues (largest first) of a symmetric matrix: the values of
+/// [`symmetric_eigen`], bit for bit, without accumulating the vectors.
+///
+/// # Errors
+/// As [`symmetric_eigen`].
+pub fn symmetric_eigenvalues(a: &[Vec<f64>]) -> Result<Vec<f64>> {
+    let (mut values, _) = jacobi(a, false)?;
+    values.sort_by(|a, b| b.total_cmp(a));
+    Ok(values)
+}
+
+/// Cyclic Jacobi rotations: the diagonal after convergence (unsorted) and,
+/// when `vectors` is set, the accumulated rotations (else empty).
+fn jacobi(a: &[Vec<f64>], vectors: bool) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
     let n = a.len();
     if a.iter().any(|r| r.len() != n) {
         return Err(invalid("symmetric_eigen: the matrix must be square"));
@@ -46,21 +73,24 @@ pub fn symmetric_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
                 .collect()
         })
         .collect();
-    let mut v: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect()).collect();
+    let mut v: Vec<Vec<f64>> = if vectors {
+        (0..n).map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect()).collect()
+    } else {
+        Vec::new()
+    };
+    // Cyclic sweeps until every off-diagonal element is negligible against
+    // its own two diagonal elements, |m_pq| ≤ ε·√(|m_pp|·|m_qq|) (Demmel &
+    // Veselić, 1992). A test against the whole matrix's size instead would
+    // leave a block of small-variance variables unrotated beside a large one.
     for _sweep in 0..100 {
-        let off: f64 = (0..n)
-            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
-            .map(|(i, j)| m[i][j] * m[i][j])
-            .sum();
-        let total: f64 = m.iter().flatten().map(|x| x * x).sum();
-        if off <= 1e-30 * total.max(f64::MIN_POSITIVE) {
-            break;
-        }
+        let mut rotated = false;
         for p in 0..n {
             for q in p + 1..n {
-                if m[p][q] == 0.0 {
+                let negligible = m[p][q].abs() <= f64::EPSILON * m[p][p].abs().sqrt() * m[q][q].abs().sqrt();
+                if m[p][q] == 0.0 || negligible {
                     continue;
                 }
+                rotated = true;
                 let theta = (m[q][q] - m[p][p]) / (2.0 * m[p][q]);
                 let t = if theta == 0.0 { 1.0 } else { theta.signum() / (theta.abs() + theta.hypot(1.0)) };
                 let cos = 1.0 / t.hypot(1.0);
@@ -75,6 +105,10 @@ pub fn symmetric_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
                     m[p][k] = cos * mpk - sin * mqk;
                     m[q][k] = sin * mpk + cos * mqk;
                 }
+                // The rotation annihilates the pair; keep it exact so that a
+                // tiny diagonal is not held back by rounding left in it.
+                m[p][q] = 0.0;
+                m[q][p] = 0.0;
                 for row in &mut v {
                     let (vp, vq) = (row[p], row[q]);
                     row[p] = cos * vp - sin * vq;
@@ -82,16 +116,11 @@ pub fn symmetric_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
                 }
             }
         }
+        if !rotated {
+            break;
+        }
     }
-    let mut pairs: Vec<(f64, Vec<f64>)> = (0..n)
-        .map(|i| {
-            let mut vec: Vec<f64> = v.iter().map(|row| row[i]).collect();
-            orient(&mut vec);
-            (scale_by_power_of_two(m[i][i], -exponent), vec)
-        })
-        .collect();
-    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(pairs.into_iter().unzip())
+    Ok(((0..n).map(|i| scale_by_power_of_two(m[i][i], -exponent)).collect(), v))
 }
 
 /// Eigenvalues (largest first) and `B`-orthonormal eigenvectors of the
@@ -105,7 +134,7 @@ pub fn symmetric_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
 /// # Errors
 /// Mismatched or non-square matrices, non-finite elements, or a `B` that is
 /// not numerically positive definite (a Cholesky pivot at or below `1e-12`
-/// of its largest diagonal element).
+/// of its own diagonal element).
 pub fn generalized_symmetric_eigen(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)> {
     let n = a.len();
     if b.len() != n || a.iter().chain(b).any(|r| r.len() != n) {
@@ -135,16 +164,24 @@ pub fn generalized_symmetric_eigen(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Ve
 }
 
 /// Lower Cholesky factor `L` of a symmetric positive-definite matrix
-/// (`A = L Lᵀ`), or `None` when a pivot is at or below `1e-12` of the
-/// largest diagonal element.
+/// (`A = L Lᵀ`), or `None` when a pivot is at or below `1e-12` of its own
+/// diagonal element (see [`cholesky_relative`]).
 #[must_use]
 pub fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    cholesky_relative(a, 1e-12)
+}
+
+/// Lower Cholesky factor `L` (`A = L Lᵀ`), or `None` when the matrix is not
+/// numerically positive definite: pivot `i` (the part of `aᵢᵢ` that the
+/// earlier variables do not explain, `aᵢᵢ(1 − R²ᵢ)`) at or below
+/// `tolerance · aᵢᵢ`. Comparing each pivot with its own diagonal makes the
+/// test independent of the variables' units, so a variable measured in
+/// small units beside one in large units is not mistaken for a collinear
+/// one.
+#[must_use]
+pub fn cholesky_relative(a: &[Vec<f64>], tolerance: f64) -> Option<Vec<Vec<f64>>> {
     let p = a.len();
     if a.iter().any(|r| r.len() != p) {
-        return None;
-    }
-    let scale = a.iter().enumerate().map(|(i, r)| r[i].abs()).fold(0.0_f64, f64::max);
-    if !(scale > 0.0 && scale.is_finite()) {
         return None;
     }
     let mut l = vec![vec![0.0; p]; p];
@@ -152,7 +189,8 @@ pub fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         for j in 0..=i {
             let s = a[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
             if i == j {
-                if s <= 1e-12 * scale || !s.is_finite() {
+                let own = a[i][i];
+                if !(own > 0.0 && own.is_finite()) || !s.is_finite() || s <= tolerance * own {
                     return None;
                 }
                 l[i][i] = s.sqrt();
@@ -162,6 +200,41 @@ pub fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         }
     }
     Some(l)
+}
+
+/// Cholesky factor of a covariance (or mean-square) matrix whose variables
+/// have values of sizes `scales` (largest |x| of each), or `None` when a
+/// variable varies only by rounding — a standard deviation at most
+/// 16·ε·scale, as a constant column of 0.1 leaves once its mean is a ulp
+/// off — or when the matrix is not numerically positive definite
+/// ([`cholesky`]). The pivot test alone is relative to each variable's own
+/// diagonal, so it cannot tell such a column from a real one.
+#[must_use]
+pub fn covariance_cholesky(cov: &[Vec<f64>], scales: &[f64]) -> Option<Vec<Vec<f64>>> {
+    if scales.len() != cov.len() {
+        return None;
+    }
+    let rounding_only = |j: usize| {
+        let sd = cov[j].get(j).copied().unwrap_or(f64::NAN).max(0.0).sqrt();
+        sd <= 16.0 * f64::EPSILON * scales[j]
+    };
+    if (0..cov.len()).any(rounding_only) {
+        return None;
+    }
+    cholesky(cov)
+}
+
+/// Largest |x| of each of `p` columns of `rows` (the scales
+/// [`covariance_cholesky`] takes).
+#[must_use]
+pub fn column_scales<R: AsRef<[f64]>>(rows: &[R], p: usize) -> Vec<f64> {
+    let mut scales = vec![0.0_f64; p];
+    for r in rows {
+        for (s, v) in scales.iter_mut().zip(r.as_ref()) {
+            *s = s.max(v.abs());
+        }
+    }
+    scales
 }
 
 /// Solve `L z = d` for lower-triangular `L`.
@@ -198,6 +271,18 @@ fn invalid(message: &str) -> StatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The values-only route gives the same bits as the full one.
+    #[test]
+    fn eigenvalues_alone_equal_the_full_decomposition() {
+        let mut rng = crate::rng::Rng::new(3);
+        for n in [1, 2, 7, 30] {
+            let b: Vec<f64> = (0..n * n).map(|_| rng.normal()).collect();
+            let a: Vec<Vec<f64>> =
+                (0..n).map(|i| (0..n).map(|j| (0..n).map(|k| b[i * n + k] * b[j * n + k]).sum::<f64>() - 1.0).collect()).collect();
+            assert_eq!(symmetric_eigenvalues(&a).unwrap(), symmetric_eigen(&a).unwrap().0);
+        }
+    }
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol * (1.0 + b.abs())
@@ -248,5 +333,69 @@ mod tests {
         }
         let singular = vec![vec![1.0, 1.0, 0.0], vec![1.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]];
         assert!(generalized_symmetric_eigen(&a, &singular).is_err());
+    }
+
+    /// A variable in small units beside one in large units is not singular:
+    /// the pivot test is relative to each variable's own variance.
+    #[test]
+    fn cholesky_is_independent_of_units() {
+        // Modulus in Pa (SD 1e9) and pH (SD 0.1), correlation 0.3.
+        let (s1, s2, r) = (1e9_f64, 0.1_f64, 0.3);
+        let a = vec![vec![s1 * s1, r * s1 * s2], vec![r * s1 * s2, s2 * s2]];
+        let l = cholesky(&a).expect("well-conditioned correlation");
+        assert!(close(l[1][1], s2 * (1.0 - r * r).sqrt(), 1e-12));
+        let b = vec![vec![4.0, 2.0], vec![2.0, 1.0]];
+        assert!(cholesky(&b).is_none(), "exactly collinear");
+        let (values, _) = generalized_symmetric_eigen(&a, &a).unwrap();
+        assert!(values.iter().all(|v| close(*v, 1.0, 1e-9)), "{values:?}");
+    }
+
+    /// A column of 0.1 repeated has a variance near 10⁻³⁴ (its mean is a ulp
+    /// off), which the relative pivot test alone accepts.
+    #[test]
+    fn covariance_cholesky_refuses_rounding_only_columns() {
+        let rows: Vec<[f64; 2]> = (0..10).map(|i| [f64::from(i), 0.1]).collect();
+        let mean1 = rows.iter().map(|r| r[1]).sum::<f64>() / 10.0;
+        let var1 = rows.iter().map(|r| (r[1] - mean1).powi(2)).sum::<f64>() / 9.0;
+        assert!(var1 > 0.0, "the mean is a ulp off");
+        let cov = vec![vec![55.0 / 6.0, 0.0], vec![0.0, var1]];
+        assert!(cholesky(&cov).is_some());
+        let scales = column_scales(&rows, 2);
+        assert_eq!(scales, vec![9.0, 0.1]);
+        assert!(covariance_cholesky(&cov, &scales).is_none());
+        let real = vec![vec![55.0 / 6.0, 0.0], vec![0.0, 1e-20]];
+        assert!(covariance_cholesky(&real, &[9.0, 1e-9]).is_some());
+    }
+
+    /// Singular and indefinite matrices still converge to their eigenvalues.
+    #[test]
+    fn jacobi_converges_on_singular_and_indefinite_matrices() {
+        // Rank 1 (collinear covariance) and an indefinite 3 × 3.
+        let a = vec![vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 6.0], vec![3.0, 6.0, 9.0]];
+        let (l, v) = symmetric_eigen(&a).unwrap();
+        assert!(close(l[0], 14.0, 1e-14), "{l:?}");
+        assert!(l[1].abs() < 1e-14 && l[2].abs() < 1e-14, "{l:?}");
+        for k in 0..3 {
+            for i in 0..3 {
+                let av: f64 = (0..3).map(|j| a[i][j] * v[k][j]).sum();
+                assert!((av - l[k] * v[k][i]).abs() < 1e-13, "{k} {i}");
+            }
+        }
+        let b = vec![vec![0.0, 1.0, 0.0], vec![1.0, 0.0, 1e-8], vec![0.0, 1e-8, -3.0]];
+        let (l, _) = symmetric_eigen(&b).unwrap();
+        let trace: f64 = l.iter().sum();
+        assert!((trace + 3.0).abs() < 1e-14, "{l:?}");
+        assert!(l.iter().any(|x| close(*x, 1.0, 1e-12)) && l.iter().any(|x| close(*x, -1.0, 1e-12)), "{l:?}");
+    }
+
+    /// A correlated pair with variances near 1e-5 beside a variance of 1e11
+    /// still has its eigenvalues found to full relative accuracy.
+    #[test]
+    fn small_blocks_converge_beside_large_variances() {
+        let a = vec![vec![1e11, 0.0, 0.0], vec![0.0, 1e-5, 0.9e-5], vec![0.0, 0.9e-5, 1e-5]];
+        let (l, _) = symmetric_eigen(&a).unwrap();
+        assert!(close(l[0], 1e11, 1e-15));
+        assert!((l[1] - 1.9e-5).abs() <= 1e-12 * 1.9e-5, "{}", l[1]);
+        assert!((l[2] - 1e-6).abs() <= 1e-10 * 1e-6, "{}", l[2]);
     }
 }

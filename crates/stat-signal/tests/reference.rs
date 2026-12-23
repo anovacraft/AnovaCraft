@@ -58,6 +58,7 @@ fn cvec(v: &JsonValue, k: &str) -> Vec<Complex> {
 fn close(got: &[f64], want: &[f64], tol: f64, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: length");
     let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
+    stat_core::accuracy::record_values(file!(), what, got, want, tol * scale);
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         assert!((g - w).abs() <= tol * scale, "{what}[{i}]: got {g}, want {w} (scale {scale})");
     }

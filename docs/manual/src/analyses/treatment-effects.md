@@ -1,6 +1,6 @@
 # Model: treatment effects from observational data
 
-Model ▸ Treatment effects (observational data)… estimates the effect of a
+Model ▸ Generalized, nonlinear and mixed ▸ Treatment effects (observational data)… estimates the effect of a
 two-level treatment (enrolled or not, exposed or not, new process or old) on
 an outcome when the treatment was not assigned at random. Rows that received
 the treatment usually differ from those that did not in ways that also
@@ -40,7 +40,11 @@ the treatment itself could have changed.
     **with replacement** (a control may serve several treated rows) and a
     **caliper** in standard deviations of the logit (0.2 by default, as
     Austin 2011 recommends): treated rows with no control that close stay
-    unmatched and are left out.
+    unmatched and are left out. Distances that agree to about 2·10⁻¹⁰ count
+    as equal. With replacement, a row keeps every candidate tied with its
+    last match, and the tied rows share its weight (Abadie and Imbens 2006),
+    so the estimate does not depend on the order of the rows or on the
+    platform; without replacement, the earlier row wins a tie.
 - **Effect:** the *average effect (ATE)* over everyone, or the *average
   effect among the treated (ATT)*. Matching for the ATE matches every row,
   treated and control, to the other group and needs matching with

@@ -165,6 +165,30 @@ fn the_flag_outliers_example_works_on_the_current_table() {
     assert!(project.table.name().ends_with("summary"));
 }
 
+/// `full_precision(true)` in one notebook cell stays on for later cells, as
+/// variables and functions do.
+#[test]
+fn notebook_cells_keep_full_precision() {
+    use stat_script::NotebookSession;
+
+    let norris = sample("Norris");
+    let mut session = NotebookSession::new(&[]);
+    let mut cell = |source: &str| {
+        let lines = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&lines);
+        let run = session.run_cell(source, &RunOptions::default(), workspace(vec![norris.clone()], 0), move |s| {
+            sink.borrow_mut().push(s.to_owned());
+        });
+        assert!(run.run.result.is_ok(), "{:?}", run.run.result);
+        lines.take()
+    };
+    assert_eq!(cell("print(full_precision());"), ["false"]);
+    cell("full_precision(true);");
+    assert_eq!(cell("print(full_precision());"), ["true"]);
+    cell("full_precision(false);");
+    assert_eq!(cell("print(full_precision());"), ["false"]);
+}
+
 #[test]
 fn notebook_cells_share_variables_functions_and_tables() {
     use app_model::notebook::CellOutput;

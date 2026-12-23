@@ -681,7 +681,7 @@ impl Region {
                 .iter()
                 .zip(&self.two_level)
                 .map(|(&b, &t)| {
-                    let u = radical_inverse(index, b);
+                    let u = crate::space_filling::radical_inverse(index, b);
                     if t { if u < 0.5 { -1.0 } else { 1.0 } } else { 2.0 * u - 1.0 }
                 })
                 .collect();
@@ -724,16 +724,6 @@ fn first_primes(n: usize) -> Vec<u64> {
         c += 1;
     }
     primes
-}
-
-fn radical_inverse(mut i: u64, base: u64) -> f64 {
-    let (mut f, mut r) = (1.0, 0.0);
-    while i > 0 {
-        f /= base as f64;
-        r += f * (i % base) as f64;
-        i /= base;
-    }
-    r
 }
 
 #[derive(Debug, Clone, PartialEq)]

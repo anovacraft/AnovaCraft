@@ -53,6 +53,13 @@ pub fn draw_layer_in(plot: &mut PlotUi, layer: &Layer, dark: bool) {
 /// all its point marks as one picture ([`PointRaster`]), in place of the
 /// first, without halos.
 pub fn draw_layer_with(plot: &mut PlotUi, layer: &Layer, dark: bool, markup: bool) {
+    draw_layer_keyed(plot, layer, dark, markup, 0);
+}
+
+/// [`draw_layer_with`] with `revision` (such as the table's revision) added
+/// to the key of a cached point picture, so a large cloud is drawn again
+/// after any edit, not only one that changes the sampled points.
+pub fn draw_layer_keyed(plot: &mut PlotUi, layer: &Layer, dark: bool, markup: bool, revision: u64) {
     let color32 = |c: Rgba| color32(if dark { crate::palette::for_dark(c) } else { c });
     let point_count: usize = layer
         .marks
@@ -73,7 +80,7 @@ pub fn draw_layer_with(plot: &mut PlotUi, layer: &Layer, dark: bool, markup: boo
                 _ => None,
             })
             .collect();
-        PointRaster::new(layers, u64::from(dark))
+        PointRaster::new(layers, u64::from(dark) ^ revision.rotate_left(1))
     });
     for mark in &layer.marks {
         match mark {
@@ -841,4 +848,22 @@ impl PlotItem for PointRaster {
 #[must_use]
 pub fn raster_splat(radius: f32) -> f32 {
     (radius * 0.75).clamp(1.5, 4.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One edited point among a hundred thousand may be missed by the
+    /// sampled fingerprint; the revision added to the key tells the pictures
+    /// apart.
+    #[test]
+    fn the_revision_keys_a_point_picture() {
+        let points: Vec<[f64; 2]> = (0..100_000).map(|i| [f64::from(i), 1.0]).collect();
+        let mut edited = points.clone();
+        edited[5] = [5.0, 9.0];
+        let layer = |p: Vec<[f64; 2]>| vec![RasterPoints { points: p, color: Color32::BLACK, density: true, splat: 1.0 }];
+        assert_eq!(PointRaster::new(layer(points.clone()), 0).key, PointRaster::new(layer(edited.clone()), 0).key);
+        assert_ne!(PointRaster::new(layer(points), 1u64.rotate_left(1)).key, PointRaster::new(layer(edited), 2u64.rotate_left(1)).key);
+    }
 }

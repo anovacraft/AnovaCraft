@@ -10,7 +10,7 @@
 
 use stat_data::RowStateManager;
 use stat_viz::export::{ChartPanel, Figure, Label, VectorFormat, export_chart, export_chart_grid};
-use stat_viz::palette::{BAR, BOX, DEFAULT_POINT, EXCLUDED, FIT, LINE, SELECTED, level_style};
+use stat_viz::palette::{BAR, BOX, DEFAULT_POINT, EXCLUDED, FIT, LINE, SELECTED, SETTING, level_style};
 use stat_viz::{KeyEntry, KeyGlyph, LinePattern as VizPattern, Mark, MarkShape, Rgba, TextAnchor};
 
 use crate::cause_effect::CauseEffectDiagram;
@@ -26,6 +26,8 @@ use crate::report::{
 const CENTER: Rgba = Rgba::rgb(5, 150, 105);
 /// Points flagged by run rules.
 const FLAGGED: Rgba = Rgba::rgb(185, 28, 28);
+/// The zero line of residual plots (the screen's zero baseline on white).
+const ZERO_BASELINE: Rgba = Rgba::rgb(160, 170, 185);
 /// Marker radius in points.
 const RADIUS: f32 = 3.5;
 /// Level lines over a filled contour map: dark and translucent, so they
@@ -155,23 +157,109 @@ pub fn section_figure_with(
     format: VectorFormat,
     layout: FigureLayout,
 ) -> Option<Vec<u8>> {
-    let excluded = |r: usize| rows.is_some_and(|s| r < s.len() && s.is_excluded(r));
+    titled_figure(section, rows, format, layout, &section.title)
+}
+
+/// The axes a report plot starts with before any Plot settings: plots that
+/// draw the line y = x and score plots at equal scale, counts on whole
+/// numbers, pictures with square pixels (as the plots on screen start).
+#[must_use]
+pub fn default_plot_axes(section: &ReportSection) -> stat_viz::axis_settings::PlotAxes {
+    let mut axes = stat_viz::axis_settings::PlotAxes::default();
+    match &section.content {
+        SectionContent::Plot(p) => {
+            let identity = p.line_name.as_deref().is_some_and(|n| n.contains("y = x") || n == "Observed = predicted");
+            axes.equal_scale = identity || section.title.starts_with("Score Plot");
+            axes.x.whole_numbers |= p.x_whole_numbers;
+        }
+        SectionContent::Raster(r) => axes.equal_scale = r.equal_aspect,
+        _ => {}
+    }
+    axes
+}
+
+/// The layout of `section` drawn with Plot settings `style`: its axis
+/// settings, category labels, and the axis ranges typed in it (the other
+/// axis fitted to the data).
+#[must_use]
+pub fn styled_layout(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    style: &stat_viz::plot_style::PlotStyle,
+) -> FigureLayout {
+    let mut axes = default_plot_axes(section);
+    style.apply_to(&mut axes);
+    let mut layout = FigureLayout::default().with_axes(axes.clone());
+    layout.category_labels = axes.category_labels;
+    let (x, y) = (axes.x.range, axes.y.range);
+    if x.is_some() || y.is_some() {
+        layout.view = section_panels(section, rows, &|_| false)
+            .filter(|panels| panels.len() == 1 && !panels[0].bare)
+            .map(|panels| {
+                let panel = &panels[0];
+                let [x_min, x_max] = x.unwrap_or([panel.x_range.0, panel.x_range.1]);
+                let [y_min, y_max] = y.unwrap_or([panel.y_range.0, panel.y_range.1]);
+                ViewBounds { x_min, x_max, y_min, y_max }
+            });
+    }
+    layout
+}
+
+/// [`untitled_section_figure`] drawn with the plot's saved Plot settings
+/// (`None`: as it starts), as report exports draw it.
+#[must_use]
+pub fn untitled_styled_figure(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    format: VectorFormat,
+    style: Option<&stat_viz::plot_style::PlotStyle>,
+) -> Option<Vec<u8>> {
+    match style {
+        None => untitled_section_figure(section, rows, format),
+        Some(style) => {
+            let layout = styled_layout(section, rows, style);
+            let mut untitled = section.clone();
+            untitled.title.clear();
+            section_figure_styled(&untitled, rows, format, layout, &style.reference)
+        }
+    }
+}
+
+/// [`section_figure`] without the title above the plot, for documents that
+/// already head the figure with the section's title (report exports).
+#[must_use]
+pub fn untitled_section_figure(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    format: VectorFormat,
+) -> Option<Vec<u8>> {
+    titled_figure(section, rows, format, FigureLayout::default(), "")
+}
+
+fn titled_figure(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    format: VectorFormat,
+    layout: FigureLayout,
+    title: &str,
+) -> Option<Vec<u8>> {
+    let excluded = row_look(rows);
     // Broken axes, as on screen (the view is in broken drawn units).
     let mut breaks = [None, None];
     let panels = match &section.content {
         SectionContent::Plot(p) => {
             breaks = layout.axes.as_ref().map_or([None, None], |a| crate::plot_breaks::plot_breaks(p, a));
             let (broken, _) = crate::plot_breaks::broken_plot(p, &breaks);
-            vec![scatter(&broken, &excluded)]
+            vec![scatter(&broken, &excluded, &row_style_look(rows))]
         }
         SectionContent::ControlChart(c) => vec![control_chart(c)],
         SectionContent::Bars(b) => vec![bars(b)],
         SectionContent::BoxPlot(b) => vec![box_plot(b, &excluded)],
         SectionContent::Survival(s) => vec![survival(s, &excluded)],
         SectionContent::EffectPareto(p) => vec![pareto(p)],
-        SectionContent::Tree(d) => return Some(tree_figure(d, &|_| false, &section.title, format)),
+        SectionContent::Tree(d) => return Some(tree_figure(d, &|_| false, title, format)),
         SectionContent::Pareto(p) => vec![pareto_chart(p)],
-        SectionContent::CauseEffect(d) => return Some(fishbone_figure(d, &section.title, format)),
+        SectionContent::CauseEffect(d) => return Some(fishbone_figure(d, title, format)),
         SectionContent::HeatMap(h) => vec![h.chart_panel()],
         SectionContent::WordCloud(w) => vec![w.chart_panel()],
         SectionContent::IntensityMap(m) => vec![m.chart_panel()],
@@ -187,14 +275,58 @@ pub fn section_figure_with(
         panel.axes.clone_from(&layout.axes);
         panel.breaks.clone_from(&breaks);
     }
-    if let (Some(v), [panel]) = (layout.view, panels.as_mut_slice()) {
-        if v.x_max > v.x_min && v.y_max > v.y_min {
+    if let (Some(v), [panel]) = (layout.view, panels.as_mut_slice())
+        && v.x_max > v.x_min && v.y_max > v.y_min {
             panel.x_range = (v.x_min, v.x_max);
             panel.y_range = (v.y_min, v.y_max);
         }
-    }
-    let figure = Figure { title: &section.title, format, width: layout.width, height: layout.height };
+    let height = figure_height(&section.content, &layout);
+    let figure = Figure { title, format, width: layout.width, height };
     Some(export_chart(&panels, figure))
+}
+
+/// The chart panels a plot section draws, in its own data units, for views
+/// that draw them natively (the iPhone app): the same marks, key and ranges
+/// the exported figure has, without a page. `rows` marks excluded rows as
+/// on screen; `collapsed` says which decision-tree nodes hide their
+/// branches. `None` for tables, notes and formulas.
+#[must_use]
+pub fn section_panels(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    collapsed: &dyn Fn(usize) -> bool,
+) -> Option<Vec<ChartPanel>> {
+    let excluded = row_look(rows);
+    Some(match &section.content {
+        SectionContent::Plot(p) => vec![scatter(p, &excluded, &row_style_look(rows))],
+        SectionContent::ControlChart(c) => vec![control_chart(c)],
+        SectionContent::Bars(b) => vec![bars(b)],
+        SectionContent::BoxPlot(b) => vec![box_plot(b, &excluded)],
+        SectionContent::Survival(s) => vec![survival(s, &excluded)],
+        SectionContent::EffectPareto(p) => vec![pareto(p)],
+        SectionContent::Tree(d) => vec![tree_panel(d, collapsed)],
+        SectionContent::Pareto(p) => vec![pareto_chart(p)],
+        SectionContent::CauseEffect(d) => vec![fishbone_panel(d)],
+        SectionContent::HeatMap(h) => vec![h.chart_panel()],
+        SectionContent::WordCloud(w) => vec![w.chart_panel()],
+        SectionContent::IntensityMap(m) => vec![m.chart_panel()],
+        SectionContent::Raster(r) => {
+            let selected = |row: usize| rows.is_some_and(|s| row < s.len() && s.is_selected(row));
+            vec![r.chart_panel(Some((&selected, SELECTED)))]
+        }
+        SectionContent::Table(_) | SectionContent::Note(_) | SectionContent::Formula(_) => return None,
+    })
+}
+
+/// The Response Explorer's panels for `profile` (one per factor, sharing
+/// the vertical range), as [`profile_figure`] draws them.
+#[must_use]
+pub fn profile_chart_panels(profile: &Profile) -> Vec<ChartPanel> {
+    let mut panels = profile_panels(profile);
+    if let Some(first) = panels.first_mut() {
+        first.key = profile_key(std::slice::from_ref(profile));
+    }
+    panels
 }
 
 /// [`section_figure_with`] with the plot's reference lines and bands
@@ -209,23 +341,55 @@ pub fn section_figure_styled(
     layout: FigureLayout,
     reference: &stat_viz::plot_style::ReferenceLook,
 ) -> Option<Vec<u8>> {
-    if reference.is_empty() || !matches!(chart_kind(&section.content), Some(true)) {
+    let Some(panel) = styled_panel(section, rows, &layout, reference) else {
         return section_figure_with(section, rows, format, layout);
+    };
+    let height = figure_height(&section.content, &layout);
+    let figure = Figure { title: &section.title, format, width: layout.width, height };
+    Some(export_chart(&[panel], figure))
+}
+
+/// The one panel [`section_figure_styled`] draws for a plot with reference
+/// lines or bands; `None` when it draws the plot without them.
+fn styled_panel(
+    section: &ReportSection,
+    rows: Option<&RowStateManager>,
+    layout: &FigureLayout,
+    reference: &stat_viz::plot_style::ReferenceLook,
+) -> Option<ChartPanel> {
+    if reference.is_empty() || !matches!(chart_kind(&section.content), Some(true)) {
+        return None;
     }
-    let excluded = |r: usize| rows.is_some_and(|s| r < s.len() && s.is_excluded(r));
+    let excluded = row_look(rows);
+    // Broken axes, as in `titled_figure`: the plot and its reference marks
+    // in broken drawn units.
+    let mut breaks = [None, None];
     let mut panel = match &section.content {
-        SectionContent::Plot(p) => scatter(p, &excluded),
+        SectionContent::Plot(p) => {
+            breaks = layout.axes.as_ref().map_or([None, None], |a| crate::plot_breaks::plot_breaks(p, a));
+            let (broken, _) = crate::plot_breaks::broken_plot(p, &breaks);
+            scatter(&broken, &excluded, &row_style_look(rows))
+        }
         SectionContent::ControlChart(c) => control_chart(c),
         SectionContent::Bars(b) => bars(b),
         SectionContent::BoxPlot(b) => box_plot(b, &excluded),
         SectionContent::Survival(s) => survival(s, &excluded),
         SectionContent::EffectPareto(p) => pareto(p),
         SectionContent::Pareto(p) => pareto_chart(p),
-        _ => return section_figure_with(section, rows, format, layout),
+        _ => return None,
     };
     panel.x_labels = layout.category_labels;
     panel.axes.clone_from(&layout.axes);
-    let refs = reference_layers(&section.content, rows, reference);
+    panel.breaks.clone_from(&breaks);
+    let mut refs = reference_layers(&section.content, rows, reference);
+    if breaks.iter().any(Option::is_some) {
+        let [bx, by] = &breaks;
+        let x = |v: f64| bx.as_ref().map_or(v, |b| b.map(v));
+        let y = |v: f64| by.as_ref().map_or(v, |b| b.map(v));
+        for mark in refs.back.marks.iter_mut().chain(refs.front.marks.iter_mut()) {
+            mark.map_coordinates(&x, &y);
+        }
+    }
     let [ex, ey] = refs.extent();
     panel.x_range = stat_viz::element::reference::widen_range(panel.x_range, ex);
     panel.y_range = stat_viz::element::reference::widen_range(panel.y_range, ey);
@@ -237,8 +401,19 @@ pub fn section_figure_styled(
     panel.marks.splice(0..0, refs.back.marks);
     panel.marks.extend(front);
     panel.key.extend(refs.back.key.into_iter().chain(refs.front.key));
-    let figure = Figure { title: &section.title, format, width: layout.width, height: layout.height };
-    Some(export_chart(&[panel], figure))
+    Some(panel)
+}
+
+/// The page height of a figure of `content`: the layout's, except that an
+/// effect Pareto on the default page is as tall as its bars need
+/// ([`pareto_figure_height`]).
+fn figure_height(content: &SectionContent, layout: &FigureLayout) -> f64 {
+    match content {
+        SectionContent::EffectPareto(p) if layout.height == FigureLayout::default().height && layout.view.is_none() => {
+            pareto_figure_height(p.effects.len())
+        }
+        _ => layout.height,
+    }
 }
 
 /// `Some(true)` for plot sections drawn as one x–y panel, which can carry
@@ -310,7 +485,8 @@ pub fn reference_layers(
         SectionContent::ControlChart(c) => (c.x_ticks.is_some(), false),
         SectionContent::Bars(b) => (b.x_ticks.is_some(), false),
         SectionContent::BoxPlot(_) => (false, true),
-        SectionContent::EffectPareto(_) | SectionContent::Pareto(_) => (true, false),
+        SectionContent::EffectPareto(_) => (false, true),
+        SectionContent::Pareto(_) => (true, false),
         _ => (false, false),
     };
     stat_viz::element::reference::reference_layers(
@@ -322,6 +498,9 @@ pub fn reference_layers(
 
 /// Confidence bands of the Response Explorer (the fit colour, lighter).
 const PROFILE_BAND: Rgba = Rgba([225, 29, 72, 115]);
+/// A categorical factor's intervals: [`PROFILE_BAND`] as it shows on white,
+/// opaque, so the chosen level's bar looks the same over the setting's line.
+const PROFILE_INTERVAL: Rgba = Rgba::rgb(242, 153, 173);
 /// The current-prediction guide.
 const DIVIDER: Rgba = Rgba::rgb(100, 116, 139);
 
@@ -363,7 +542,7 @@ pub fn linked_profile_figure(profiles: &[Profile], title: &str, format: VectorFo
 fn profile_key(profiles: &[Profile]) -> Vec<KeyEntry> {
     let mut key = vec![
         key("Prediction", FIT, KeyGlyph::Line(VizPattern::Solid)),
-        key("Setting", SELECTED, KeyGlyph::Line(VizPattern::Solid)),
+        key("Setting", SETTING, KeyGlyph::Line(VizPattern::Solid)),
         key("Current prediction", DIVIDER, KeyGlyph::Line(VizPattern::Dotted)),
     ];
     if profiles.iter().flat_map(|p| &p.panels).any(|p| matches!(p, ProfilePanel::Continuous { band: Some(_), .. })) {
@@ -385,24 +564,24 @@ fn profile_panels(profile: &Profile) -> Vec<ChartPanel> {
                     c.x_title = name.clone();
                     let pad = ((hi - lo) * 0.02).max(1e-9);
                     c.x_range = (lo - pad, hi + pad);
+                    c.marks.push(line(vec![[*value, y0], [*value, y1]], SETTING, 1.5, VizPattern::Solid, "Setting"));
                     for edge in band.iter().flat_map(|(lower, upper)| [lower, upper]) {
                         c.marks.push(line(edge.clone(), PROFILE_BAND, 1.0, VizPattern::Dashed, "Confidence band"));
                     }
                     c.marks.push(line(curve.clone(), FIT, 2.0, VizPattern::Solid, "Prediction"));
-                    c.marks.push(line(vec![[*value, y0], [*value, y1]], SELECTED, 2.0, VizPattern::Solid, "Setting"));
                 }
                 ProfilePanel::Categorical { name, levels, predictions, selected } => {
                     c.x_title = name.clone();
                     c.x_range = (0.5, levels.len() as f64 + 0.5);
                     c.x_ticks = Some(levels.iter().enumerate().map(|(i, l)| ((i + 1) as f64, l.clone())).collect());
                     let x = (selected + 1) as f64;
-                    c.marks.push(line(vec![[x, y0], [x, y1]], SELECTED, 1.0, VizPattern::Solid, "Setting"));
+                    c.marks.push(line(vec![[x, y0], [x, y1]], SETTING, 1.5, VizPattern::Solid, "Setting"));
                     for (i, &(_, limits)) in predictions.iter().enumerate() {
                         if let Some((lo, hi)) = limits {
                             let x = (i + 1) as f64;
                             c.marks.push(line(
                                 vec![[x, lo], [x, hi]],
-                                PROFILE_BAND,
+                                PROFILE_INTERVAL,
                                 2.0,
                                 VizPattern::Solid,
                                 "Interval",
@@ -419,11 +598,11 @@ fn profile_panels(profile: &Profile) -> Vec<ChartPanel> {
                     if let Some(p) = predictions.get(*selected) {
                         c.marks.push(Mark::Points {
                             points: vec![[x, p.0]],
-                            color: SELECTED,
+                            color: FIT,
                             shape: MarkShape::Diamond,
                             radius: 5.0,
                             filled: true,
-                            name: "Setting".into(),
+                            name: "Prediction at the setting".into(),
                         });
                     }
                 }
@@ -470,19 +649,53 @@ fn key(label: &str, color: Rgba, glyph: KeyGlyph) -> KeyEntry {
     KeyEntry { label: label.to_owned(), color, glyph }
 }
 
-/// Markers for included rows (`style`) and hollow gray ones for excluded rows.
+/// How each row is drawn in a figure, as on screen: `None` for a hidden row
+/// (left out, as are rows a report's own filter removes), `Some(true)` for
+/// an excluded one (hollow) and `Some(false)` otherwise.
+fn row_look(rows: Option<&RowStateManager>) -> impl Fn(usize) -> Option<bool> + '_ {
+    move |r: usize| match rows {
+        Some(s) if r < s.len() => (!s.is_hidden(r)).then(|| s.is_excluded(r)),
+        _ => Some(false),
+    }
+}
+
+/// Points split into those drawn solid and those drawn hollow (excluded);
+/// hidden rows are dropped.
 fn split_excluded(
     rows_points: impl Iterator<Item = (usize, [f64; 2])>,
-    excluded: &dyn Fn(usize) -> bool,
+    look: &dyn Fn(usize) -> Option<bool>,
 ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
     let (mut kept, mut out) = (Vec::new(), Vec::new());
     for (r, p) in rows_points {
-        if excluded(r) { out.push(p) } else { kept.push(p) }
+        match look(r) {
+            Some(true) => out.push(p),
+            Some(false) => kept.push(p),
+            None => {}
+        }
     }
     (kept, out)
 }
 
-fn scatter(p: &PlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
+/// A row's own colour and marker (Rows ▸ Colors and markers), when it has
+/// either: the colour or the default point colour, the marker or a circle.
+fn row_style_look(rows: Option<&RowStateManager>) -> impl Fn(usize) -> Option<(Rgba, MarkShape)> + '_ {
+    move |r: usize| {
+        let s = rows.filter(|s| r < s.len() && s.has_row_styles())?;
+        let (color, marker) = (s.color(r), s.marker(r));
+        (color.is_some() || marker.is_some()).then(|| {
+            (
+                color.map_or(DEFAULT_POINT, stat_viz::row_styles::rgba),
+                marker.map_or(MarkShape::Circle, stat_viz::row_styles::mark_shape),
+            )
+        })
+    }
+}
+
+fn scatter(
+    p: &PlotSpec,
+    excluded: &dyn Fn(usize) -> Option<bool>,
+    styles: &dyn Fn(usize) -> Option<(Rgba, MarkShape)>,
+) -> ChartPanel {
     let mut c = ChartPanel {
         x_title: p.x_label.clone(),
         y_title: p.y_label.clone(),
@@ -510,14 +723,13 @@ fn scatter(p: &PlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
         }
         c.color_bar.clone_from(&d.bar);
     }
+    // Bands as on screen: their two edges as dashed lines in the fit colour,
+    // lighter.
     if let Some((lo, hi)) = &p.band {
-        c.marks.push(Mark::Band {
-            lower: lo.clone(),
-            upper: hi.clone(),
-            color: FIT.with_alpha(0.18),
-            name: String::new(),
-        });
-        c.key.push(key(p.band_label(), FIT, KeyGlyph::Area(FIT.with_alpha(0.18))));
+        for edge in [lo, hi] {
+            c.marks.push(line(edge.clone(), PROFILE_BAND, 1.0, VizPattern::Dashed, p.band_label()));
+        }
+        c.key.push(key(p.band_label(), PROFILE_BAND, KeyGlyph::Line(VizPattern::Dashed)));
     }
     for s in &p.segments {
         c.marks.push(line(s.clone(), LINE.with_alpha(0.7), 0.8, VizPattern::Solid, ""));
@@ -543,12 +755,29 @@ fn scatter(p: &PlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
             }
         }
         None => {
-            let (kept, out) = split_excluded(p.points.iter().map(|pt| (pt.row, [pt.x, pt.y])), excluded);
-            hollow.extend(out);
+            // Ungrouped points take their rows' own colours and markers, as
+            // on screen.
+            let mut kept = Vec::new();
+            type Styled = ((Rgba, MarkShape), Vec<[f64; 2]>);
+            let mut styled: Vec<Styled> = Vec::new();
+            for pt in &p.points {
+                let xy = [pt.x, pt.y];
+                match excluded(pt.row) {
+                    Some(true) => hollow.push(xy),
+                    Some(false) => match styles(pt.row) {
+                        Some(style) => match styled.iter_mut().find(|(s, _)| *s == style) {
+                            Some((_, points)) => points.push(xy),
+                            None => styled.push((style, vec![xy])),
+                        },
+                        None => kept.push(xy),
+                    },
+                    None => {}
+                }
+            }
             if contour.as_ref().is_some_and(|(m, _)| m.style.fill) {
                 // A white rim keeps points visible on any band colour.
                 let rim = Mark::Points {
-                    points: kept.clone(),
+                    points: kept.iter().chain(styled.iter().flat_map(|(_, p)| p)).copied().collect(),
                     color: Rgba::rgb(255, 255, 255),
                     shape: MarkShape::Circle,
                     radius: RADIUS + 1.2,
@@ -558,6 +787,9 @@ fn scatter(p: &PlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
                 c.marks.push(rim);
             }
             c.marks.push(points(kept, DEFAULT_POINT, MarkShape::Circle, true, ""));
+            for ((color, shape), pts) in styled {
+                c.marks.push(points(pts, color, shape, true, ""));
+            }
             // Values whose style the annotations step past name their mark.
             if !p.points.is_empty() && p.annotation_style_offset > 0 {
                 c.key.push(key(p.point_label(), DEFAULT_POINT, KeyGlyph::Marker(MarkShape::Circle, true)));
@@ -569,7 +801,13 @@ fn scatter(p: &PlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
         c.key.push(key("Excluded rows", EXCLUDED, KeyGlyph::Marker(MarkShape::Circle, false)));
     }
     if let Some(l) = &p.line {
-        c.marks.push(line(l.clone(), FIT, 1.6, VizPattern::Solid, p.line_label()));
+        // A flat line at zero (residual plots) is a baseline, drawn quietly
+        // as on screen, not a fit.
+        if !l.is_empty() && l.iter().all(|q| q[1] == 0.0) {
+            c.marks.push(line(l.clone(), ZERO_BASELINE, 1.0, VizPattern::Solid, "Zero"));
+        } else {
+            c.marks.push(line(l.clone(), FIT, 1.6, VizPattern::Solid, p.line_label()));
+        }
     }
     if let Some(a) = &p.annotations {
         for (k, name) in a.groups.iter().enumerate() {
@@ -781,7 +1019,7 @@ fn bars(b: &BarChartSpec) -> ChartPanel {
     c
 }
 
-fn box_plot(b: &BoxPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
+fn box_plot(b: &BoxPlotSpec, excluded: &dyn Fn(usize) -> Option<bool>) -> ChartPanel {
     let mut c =
         ChartPanel { x_title: b.x_label.clone(), x_time: b.x_time, y_ticks: Some(Vec::new()), ..ChartPanel::default() };
     let (lo, hi) = (-0.25, 0.25);
@@ -809,10 +1047,14 @@ fn box_plot(b: &BoxPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
     c
 }
 
-fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPanel {
+fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> Option<bool>) -> ChartPanel {
     let mut c = ChartPanel { x_title: s.x_label.clone(), y_title: s.y_label.clone(), ..ChartPanel::default() };
+    // Curves split two ways keep their colour and line pattern (see
+    // `SurvivalPlotSpec::styles`).
+    let styled = s.styles.len() == s.curves.len();
     for (k, curve) in s.curves.iter().enumerate() {
-        let (color, shape) = level_style(k);
+        let (style_index, step_pattern) = if styled { (s.styles[k].0, pattern(s.styles[k].1)) } else { (k, VizPattern::Solid) };
+        let (color, shape) = level_style(style_index);
         for [t0, t1, lower, upper] in &curve.band {
             c.marks.push(Mark::Band {
                 lower: vec![[*t0, *lower], [*t1, *lower]],
@@ -821,7 +1063,7 @@ fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPane
                 name: String::new(),
             });
         }
-        c.marks.push(line(curve.steps.clone(), color, 1.5, VizPattern::Solid, &curve.label));
+        c.marks.push(line(curve.steps.clone(), color, 1.5, step_pattern, &curve.label));
         for (name, p, poly) in &curve.fitted {
             c.marks.push(line(poly.clone(), color, 1.2, pattern(*p), name));
             let label = if curve.label.is_empty() { name.clone() } else { format!("{name} ({})", curve.label) };
@@ -830,7 +1072,7 @@ fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPane
         let members = s.points.iter().zip(&s.censored).zip(&s.membership).filter(|(_, m)| **m == k);
         let (mut events, mut censored) = (Vec::new(), Vec::new());
         for ((pt, cens), _) in members {
-            if excluded(pt.row) {
+            if excluded(pt.row) != Some(false) {
                 continue;
             }
             if *cens { censored.push([pt.x, pt.y]) } else { events.push([pt.x, pt.y]) }
@@ -839,7 +1081,8 @@ fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPane
         c.marks.push(points(events, color, shape, true, "Event"));
         c.marks.push(points(censored, color, shape, false, hollow));
         if !curve.label.is_empty() {
-            c.key.push(key(&curve.label, color, KeyGlyph::Marker(shape, true)));
+            let glyph = if styled { KeyGlyph::Line(step_pattern) } else { KeyGlyph::Marker(shape, true) };
+            c.key.push(key(&curve.label, color, glyph));
         }
     }
     let hollow = if s.estimate.is_some() { "End of observation (hollow)" } else { "Censored (hollow)" };
@@ -851,39 +1094,73 @@ fn survival(s: &SurvivalPlotSpec, excluded: &dyn Fn(usize) -> bool) -> ChartPane
     c
 }
 
+/// Significance guides of the effect Pareto: `(p, label)`, as on screen.
+const PARETO_GUIDES: [(f64, &str); 2] = [(0.05, "p = .05"), (0.01, "p = .01")];
+/// The effect Pareto's guide lines and their labels.
+const PARETO_GUIDE: Rgba = Rgba::rgb(100, 116, 139);
+
+/// The effect Pareto drawn as on screen: one horizontal bar per effect,
+/// largest at the top, in the point colour when p < 0.05 and a faint tint
+/// otherwise, with significance stars past each bar's end and dashed guides
+/// at p = 0.05 and p = 0.01 labelled inside the frame. The effect names
+/// read across beside their bars, so long interaction names are never
+/// turned or cut.
 fn pareto(p: &EffectPareto) -> ChartPanel {
-    let mut c = ChartPanel { y_title: "−log₁₀ p".into(), ..ChartPanel::default() };
-    let mut ticks = Vec::new();
-    for (i, e) in p.effects.iter().enumerate() {
-        let x = i as f64 + 1.0;
-        ticks.push((x, e.name.clone()));
-        let h = e.neg_log10_p();
+    let n = p.effects.len();
+    let mut c = ChartPanel { x_title: "−log₁₀ p".into(), ..ChartPanel::default() };
+    let values: Vec<f64> = p.effects.iter().map(crate::report::EffectSource::neg_log10_p).collect();
+    let top = values.iter().copied().filter(|v| v.is_finite()).fold(2.5_f64, f64::max);
+    let half = 0.32;
+    let mut ticks = Vec::with_capacity(n);
+    let mut faint_used = false;
+    let mut solid_used = false;
+    for (i, (e, &h)) in p.effects.iter().zip(&values).enumerate() {
+        let y = (n - i) as f64;
+        ticks.push((y, e.name.clone()));
         if h.is_finite() {
+            let significant = e.p_value < 0.05;
+            solid_used |= significant;
+            faint_used |= !significant;
+            let fill = if significant { DEFAULT_POINT } else { DEFAULT_POINT.with_alpha(0.22) };
             c.marks.push(Mark::Polygon {
-                points: vec![[x - 0.35, 0.0], [x + 0.35, 0.0], [x + 0.35, h], [x - 0.35, h]],
-                fill: BAR.with_alpha(0.35),
-                stroke: BAR,
+                points: vec![[0.0, y - half], [h, y - half], [h, y + half], [0.0, y + half]],
+                fill,
+                stroke: fill,
                 name: e.name.clone(),
             });
             if !e.stars().is_empty() {
-                c.marks.push(text([x, h], e.stars(), TextAnchor::Above));
+                c.marks.push(text([h + 0.012 * top, y], e.stars(), TextAnchor::LeftOfText));
             }
         }
     }
-    c.x_ticks = Some(ticks);
-    let threshold = -(0.05f64.log10());
-    c.marks.push(Mark::Points {
-        points: vec![[0.5, threshold]],
-        color: Rgba([0, 0, 0, 0]),
-        shape: MarkShape::Circle,
-        radius: 0.0,
-        filled: false,
-        name: String::new(),
-    });
-    c.fit_ranges();
-    c.marks.push(line(vec![[c.x_range.0, threshold], [c.x_range.1, threshold]], FIT, 1.0, VizPattern::Dashed, ""));
-    c.key.push(key("p = 0.05", FIT, KeyGlyph::Line(VizPattern::Dashed)));
+    // Guides over the bars, labelled just under the top edge of the frame.
+    let label_y = n as f64 + 0.58;
+    for (k, (level, label)) in PARETO_GUIDES.iter().enumerate() {
+        let x = -level.log10();
+        c.marks.push(line(vec![[x, 0.5], [x, n as f64 + 0.95]], PARETO_GUIDE, 0.8, VizPattern::Dashed, ""));
+        // 0.05 to the left of its line, 0.01 to the right, so they never meet.
+        let (at, anchor) = if k == 0 {
+            ([x - 0.01 * top, label_y], TextAnchor::RightOfText)
+        } else {
+            ([x + 0.01 * top, label_y], TextAnchor::LeftOfText)
+        };
+        c.marks.push(Mark::Text { at, text: (*label).to_owned(), color: PARETO_GUIDE, anchor, movable: None });
+    }
+    c.y_ticks = Some(ticks);
+    c.x_range = (0.0, top * 1.14);
+    c.y_range = (0.4, n as f64 + 1.0);
+    if solid_used && faint_used {
+        c.key.push(key("p < 0.05", DEFAULT_POINT, KeyGlyph::Area(DEFAULT_POINT)));
+        c.key.push(key("p ≥ 0.05", DEFAULT_POINT, KeyGlyph::Area(DEFAULT_POINT.with_alpha(0.22))));
+    }
     c
+}
+
+/// Height in points of an effect Pareto figure with `effects` bars: room
+/// for each bar and the frame, title and axis around them.
+#[must_use]
+pub fn pareto_figure_height(effects: usize) -> f64 {
+    (120.0 + 26.0 * effects as f64).clamp(200.0, 560.0)
 }
 
 /// A Pareto chart: bars ranked largest first ("Other" lighter, last),
@@ -935,6 +1212,14 @@ fn pareto_chart(p: &ParetoChartSpec) -> ChartPanel {
 /// ([`CauseEffectDiagram::layout`]).
 #[must_use]
 pub fn fishbone_figure(d: &CauseEffectDiagram, title: &str, format: VectorFormat) -> Vec<u8> {
+    let panel = fishbone_panel(d);
+    let figure = Figure { title, format, width: panel.x_range.1 + 44.0, height: panel.y_range.1 + 66.0 };
+    export_chart(&[panel], figure)
+}
+
+/// The panel of [`fishbone_figure`]: a bare panel in points.
+#[must_use]
+pub fn fishbone_panel(d: &CauseEffectDiagram) -> ChartPanel {
     let l = d.layout();
     let mut panel =
         ChartPanel { bare: true, x_range: (0.0, l.width), y_range: (0.0, l.height), ..ChartPanel::default() };
@@ -960,8 +1245,7 @@ pub fn fishbone_figure(d: &CauseEffectDiagram, title: &str, format: VectorFormat
             bold: label.bold,
         });
     }
-    let figure = Figure { title, format, width: l.width + 44.0, height: l.height + 66.0 };
-    export_chart(&[panel], figure)
+    panel
 }
 
 /// Width of a leaf slot of a tree figure, in points.
@@ -973,7 +1257,7 @@ const TREE_BOX: (f64, f64) = (138.0, 46.0);
 /// Node box outline and connector lines.
 const TREE_INK: Rgba = Rgba::rgb(100, 116, 139);
 /// Node box fill.
-const TREE_FILL: Rgba = Rgba::rgb(248, 250, 252);
+const TREE_FILL: Rgba = stat_viz::palette::NODE_FILL;
 
 /// A decision tree as a figure: one box per node shown (nodes for which
 /// `collapsed` is true hide their branches, as on screen) holding the rule
@@ -982,6 +1266,36 @@ const TREE_FILL: Rgba = Rgba::rgb(248, 250, 252);
 /// children with elbow connectors.
 #[must_use]
 pub fn tree_figure(d: &TreeDiagram, collapsed: &dyn Fn(usize) -> bool, title: &str, format: VectorFormat) -> Vec<u8> {
+    let panel = tree_panel(d, collapsed);
+    let (w, h) = (panel.x_range.1, panel.y_range.1);
+    let figure =
+        Figure { title, format, width: w + 44.0, height: h + 66.0 + if d.classes.is_empty() { 0.0 } else { 16.0 } };
+    export_chart(&[panel], figure)
+}
+
+/// Where each node box of [`tree_panel`] is drawn, `[x0, y0, x1, y1]` in the
+/// panel's units (`None` for a node a collapsed branch hides), so a view can
+/// tell which node a tap falls in.
+#[must_use]
+pub fn tree_node_boxes(d: &TreeDiagram, collapsed: &dyn Fn(usize) -> bool) -> Vec<Option<[f64; 4]>> {
+    let (places, _, deepest) = d.layout(collapsed);
+    let h = (deepest + 1) as f64 * TREE_LEVEL;
+    let (bw, bh) = TREE_BOX;
+    places
+        .iter()
+        .map(|p| {
+            p.map(|p| {
+                let [cx, cy] = [p[0] * TREE_SLOT, h - (p[1] + 0.5) * TREE_LEVEL];
+                [cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0]
+            })
+        })
+        .collect()
+}
+
+/// The panel of [`tree_figure`]: a bare panel in points, `(0, width)` by
+/// `(0, height)`.
+#[must_use]
+pub fn tree_panel(d: &TreeDiagram, collapsed: &dyn Fn(usize) -> bool) -> ChartPanel {
     let (places, slots, deepest) = d.layout(collapsed);
     let (w, h) = (slots.max(1) as f64 * TREE_SLOT, (deepest + 1) as f64 * TREE_LEVEL);
     // Page coordinates, y up: depth 0 at the top.
@@ -1040,6 +1354,11 @@ pub fn tree_figure(d: &TreeDiagram, collapsed: &dyn Fn(usize) -> bool, title: &s
                 }
                 x += dx;
             }
+            // The class shares fill the foot of the box: the note goes
+            // under it (a hidden branch draws no lines there).
+            if !note.is_empty() {
+                panel.labels.push(label([cx, y0 - 3.0], note, 7.0, false));
+            }
         } else if !note.is_empty() {
             panel.labels.push(label([cx, y0 + 6.0], note, 7.0, false));
         }
@@ -1047,9 +1366,7 @@ pub fn tree_figure(d: &TreeDiagram, collapsed: &dyn Fn(usize) -> bool, title: &s
     for (k, class) in d.classes.iter().enumerate() {
         panel.key.push(key(class, level_style(k).0, KeyGlyph::Area(level_style(k).0)));
     }
-    let figure =
-        Figure { title, format, width: w + 44.0, height: h + 66.0 + if d.classes.is_empty() { 0.0 } else { 16.0 } };
-    export_chart(&[panel], figure)
+    panel
 }
 
 #[cfg(test)]
@@ -1124,6 +1441,87 @@ mod tests {
         assert!(c.key.iter().any(|k| k.label == "Phase boundary"));
     }
 
+    /// Ungrouped points keep their rows' colours and markers in a figure,
+    /// as on screen.
+    #[test]
+    fn row_colours_and_markers_are_drawn() {
+        let points = (0..3).map(|row| crate::report::RowPoint { row, x: row as f64, y: 1.0 }).collect();
+        let section = ReportSection {
+            kind: crate::report::SectionKind::PruningPlot,
+            title: "Plot".to_owned(),
+            content: SectionContent::Plot(Box::new(PlotSpec { points, ..PlotSpec::default() })),
+        };
+        let mut rows = RowStateManager::new(3);
+        let red = stat_data::RowColor { r: 200, g: 0, b: 0 };
+        rows.set_color([1], Some(red));
+        rows.set_marker([2], Some(stat_data::RowMarker::Square));
+        let panels = section_panels(&section, Some(&rows), &|_| false).unwrap();
+        let drawn: Vec<(Rgba, MarkShape, usize)> = panels[0]
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Points { points, color, shape, .. } if !points.is_empty() => Some((*color, *shape, points.len())),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn.contains(&(DEFAULT_POINT, MarkShape::Circle, 1)), "{drawn:?}");
+        assert!(drawn.contains(&(Rgba::rgb(200, 0, 0), MarkShape::Circle, 1)), "{drawn:?}");
+        assert!(drawn.contains(&(DEFAULT_POINT, MarkShape::Square, 1)), "{drawn:?}");
+    }
+
+    /// A collapsed node of a classification tree says its branches are
+    /// hidden, as one of a regression tree does.
+    #[test]
+    fn collapsed_classification_nodes_say_so() {
+        let node = |children: Vec<usize>| crate::report::TreeDiagramNode {
+            rule: "All rows".into(),
+            summary: "n = 2".into(),
+            rows: vec![0, 1],
+            children,
+            shares: vec![0.5, 0.5],
+            leaf: None,
+        };
+        let d = crate::report::TreeDiagram {
+            nodes: vec![node(vec![1, 2]), node(Vec::new()), node(Vec::new())],
+            classes: vec!["a".into(), "b".into()],
+        };
+        let hidden = |p: &ChartPanel| p.labels.iter().filter(|l| l.text == "(branches hidden)").count();
+        assert_eq!(hidden(&tree_panel(&d, &|i| i == 0)), 1);
+        assert_eq!(hidden(&tree_panel(&d, &|_| false)), 0);
+    }
+
+    /// A plot with a broken axis and a reference line keeps the break in
+    /// its figure, and the line sits in the broken units.
+    #[test]
+    fn broken_axes_stay_broken_with_a_reference_line() {
+        use stat_viz::element::reference::{ReferenceLine, ReferenceValue};
+        let points = [1.0, 2.0, 3.0, 101.0, 102.0]
+            .iter()
+            .enumerate()
+            .map(|(row, &y)| crate::report::RowPoint { row, x: row as f64, y })
+            .collect();
+        let section = ReportSection {
+            kind: crate::report::SectionKind::PruningPlot,
+            title: "Plot".to_owned(),
+            content: SectionContent::Plot(Box::new(PlotSpec { points, ..PlotSpec::default() })),
+        };
+        let mut axes = stat_viz::axis_settings::PlotAxes::default();
+        axes.y.breaks = stat_viz::AxisBreaks::single(10.0, 100.0);
+        let layout = FigureLayout::default().with_axes(axes);
+        let reference = stat_viz::plot_style::ReferenceLook {
+            lines: vec![ReferenceLine { value: ReferenceValue::Fixed(101.5), ..ReferenceLine::default() }],
+            ..Default::default()
+        };
+        let panel = styled_panel(&section, None, &layout, &reference).expect("drawn with its line");
+        let Some(broken) = &panel.breaks[1] else { panic!("the break is kept") };
+        let rule = panel.marks.iter().find_map(|m| match m {
+            Mark::Rule { at, vertical: false, .. } => Some(*at),
+            _ => None,
+        });
+        assert_eq!(rule, Some(broken.map(101.5)));
+        assert!(broken.map(101.5) < 101.5 - 50.0, "the line moved into the broken units");
+    }
+
     /// A tuning plot marks its chosen setting with an annotation named like
     /// the point group it belongs to; the key listed that name twice.
     #[test]
@@ -1143,7 +1541,7 @@ mod tests {
             }),
             ..PlotSpec::default()
         };
-        let c = scatter(&spec, &|_| false);
+        let c = scatter(&spec, &|_| Some(false), &|_| None);
         let labels: Vec<&str> = c.key.iter().map(|k| k.label.as_str()).collect();
         assert_eq!(labels.iter().filter(|l| **l == "Training").count(), 1, "{labels:?}");
         assert!(labels.contains(&"Chosen"), "{labels:?}");
@@ -1162,7 +1560,7 @@ mod tests {
         let a = crate::MultiVariAnalysis::run(&t, &rows, &request).unwrap();
         let sections = a.sections(&crate::MultiVariOptions::default());
         let SectionContent::Plot(p) = &sections[0].content else { panic!() };
-        let c = scatter(p, &|_| false);
+        let c = scatter(p, &|_| Some(false), &|_| None);
         let top = p.points.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max);
         let headings: Vec<[f64; 2]> = c
             .marks
@@ -1268,6 +1666,35 @@ mod tests {
         assert!(kinds.len() >= 6, "plot kinds drawn: {}", kinds.len());
     }
 
+    /// The effect Pareto is drawn as on screen: names read across beside
+    /// horizontal bars (largest at the top), the significance guides are
+    /// labelled inside the frame, and the page is as tall as the bars need.
+    #[test]
+    fn effect_pareto_figure_matches_the_screen() {
+        let info = catalog().into_iter().find(|i| i.name.starts_with("Catalyst factorial")).unwrap();
+        let s = (info.build)();
+        let rows = RowStateManager::new(s.table.n_rows());
+        let r = run_report(&s.reports[0], &s.table, &rows).unwrap();
+        let section = r.sections.iter().find(|s| matches!(s.content, SectionContent::EffectPareto(_))).unwrap();
+        let SectionContent::EffectPareto(p) = &section.content else { unreachable!() };
+        let panel = pareto(p);
+        let ticks = panel.y_ticks.as_ref().expect("effect names on the vertical axis");
+        assert_eq!(ticks.len(), p.effects.len());
+        assert_eq!(ticks[0].1, p.effects[0].name, "the largest effect is first");
+        assert!(ticks[0].0 > ticks[1].0, "and at the top");
+        assert!(panel.x_ticks.is_none(), "no turned category labels");
+        let labels: Vec<&str> =
+            panel.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(text.as_str()) } else { None }).collect();
+        assert!(labels.contains(&"p = .05") && labels.contains(&"p = .01"), "{labels:?}");
+        assert!(panel.key.is_empty(), "every effect is significant, so no key is needed");
+        let svg = String::from_utf8(section_figure(section, Some(&rows), VectorFormat::Svg).unwrap()).unwrap();
+        let height = pareto_figure_height(p.effects.len());
+        assert!(svg.contains(&format!("viewBox=\"0 0 540 {height}\"")), "{}", &svg[..200]);
+        // In a report document the heading above names the figure already.
+        let untitled = String::from_utf8(untitled_section_figure(section, Some(&rows), VectorFormat::Svg).unwrap()).unwrap();
+        assert!(svg.contains("partial F tests") && !untitled.contains("partial F tests"));
+    }
+
     #[test]
     fn excluded_rows_are_drawn_hollow_and_listed_in_the_key() {
         let s = crate::sample::norris();
@@ -1281,5 +1708,38 @@ mod tests {
         let with = String::from_utf8(section_figure(&plot, Some(&rows), VectorFormat::Svg).unwrap()).unwrap();
         let without = String::from_utf8(section_figure(&plot, None, VectorFormat::Svg).unwrap()).unwrap();
         assert!(with.contains("Excluded rows") && !without.contains("Excluded rows"));
+    }
+
+    /// Hidden rows are not drawn (as on screen); excluded ones are hollow.
+    #[test]
+    fn hidden_rows_are_left_out_of_figures() {
+        let s = crate::sample::norris();
+        let spec =
+            crate::LinearModelSpec { response: 0, predictors: vec![1], effects: Vec::new(), splines: Vec::new() };
+        let all = RowStateManager::new(s.n_rows());
+        let a = crate::LinearModelAnalysis::run(&s, &all, &spec).unwrap();
+        let options = crate::ReportOptions { show_fit_plot: true, ..crate::ReportOptions::default() };
+        let plot = a.sections(&options).into_iter().find(|x| matches!(x.content, SectionContent::Plot(_))).unwrap();
+        let drawn = |rows: &RowStateManager| -> (usize, usize) {
+            let panel = &section_panels(&plot, Some(rows), &|_| false).unwrap()[0];
+            let count = |filled: bool| -> usize {
+                panel
+                    .marks
+                    .iter()
+                    .map(|m| match m {
+                        Mark::Points { points, filled: f, .. } if *f == filled => points.len(),
+                        _ => 0,
+                    })
+                    .sum()
+            };
+            (count(true), count(false))
+        };
+        let (solid, hollow) = drawn(&all);
+        assert_eq!(hollow, 0);
+        let mut rows = all.clone();
+        rows.set_hidden([0, 1], true);
+        assert_eq!(drawn(&rows), (solid - 2, 0), "hidden rows are not drawn");
+        rows.set_excluded([0, 1, 2], true);
+        assert_eq!(drawn(&rows), (solid - 3, 1), "hidden and excluded is still hidden");
     }
 }

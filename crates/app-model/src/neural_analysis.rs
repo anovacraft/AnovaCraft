@@ -137,8 +137,18 @@ struct Fitted {
 
 impl Fitted {
     fn predict(&self, x: &[f64]) -> Vec<f64> {
-        let p = self.network.predict(x);
-        if self.network.output() == Output::Linear { vec![self.centre + self.scale * p[0]] } else { p }
+        self.predict_rows(std::iter::once(x)).pop().unwrap_or_default()
+    }
+
+    /// Predictions for many rows, with the network's weights prepared once.
+    fn predict_rows<'r>(&self, rows: impl IntoIterator<Item = &'r [f64]>) -> Vec<Vec<f64>> {
+        let mut out = self.network.predict_rows(rows);
+        if self.network.output() == Output::Linear {
+            for p in &mut out {
+                *p = vec![self.centre + self.scale * p[0]];
+            }
+        }
+        out
     }
 }
 
@@ -170,8 +180,14 @@ pub struct NeuralAnalysis {
     grid: Vec<(f64, f64)>,
     predictions: Predictions,
     held_out: Option<Predictions>,
+    /// Folds whose network could not be fitted (their rows have no held-out
+    /// prediction).
+    failed_folds: usize,
     profile_class: usize,
 }
+
+/// A row and the network's prediction for it.
+type RowPrediction = (usize, Vec<f64>);
 
 impl NeuralAnalysis {
     /// Tune, fit and evaluate the network.
@@ -251,17 +267,21 @@ impl NeuralAnalysis {
         let error = |model: &Fitted, rows: &[usize]| -> f64 {
             match &response {
                 Response::Continuous(y) => {
-                    let s: f64 = rows.iter().map(|&r| (model.predict(x(r))[0] - y[r]).powi(2)).sum();
+                    let preds = model.predict_rows(rows.iter().map(|&r| x(r)));
+                    let s: f64 = rows.iter().zip(&preds).map(|(&r, p)| (p[0] - y[r]).powi(2)).sum();
                     (s / rows.len().max(1) as f64).sqrt()
                 }
                 Response::Categorical { codes, classes } => {
                     let obs: Vec<usize> = rows.iter().map(|&r| codes[r].unwrap_or(0)).collect();
-                    let probs: Vec<Vec<f64>> = rows.iter().map(|&r| model.predict(x(r))).collect();
+                    let probs: Vec<Vec<f64>> = model.predict_rows(rows.iter().map(|&r| x(r)));
                     ClassFit::new(&obs, &probs, classes.len()).map_or(f64::INFINITY, |m| m.log_loss)
                 }
             }
         };
 
+        // Held-out predictions of the fold models at the chosen penalty, when
+        // tuning already fitted the same folds the report's k-fold roles use.
+        let mut tuned_held_out: Option<(Vec<RowPrediction>, usize)> = None;
         let (tuning, grid, penalty) = match request.penalty {
             Some(a) => (Tuning::Fixed, Vec::new(), a),
             None => {
@@ -280,25 +300,46 @@ impl NeuralAnalysis {
                         .collect();
                     (Tuning::CrossValidation { folds }, splits)
                 };
-                let errors: Vec<f64> = PENALTIES
+                let keep = roles.folds.is_some() && matches!(tuning, Tuning::CrossValidation { .. });
+                let results: Vec<(f64, Vec<RowPrediction>, usize)> = PENALTIES
                     .par_iter()
                     .map(|&a| {
                         // Pooled over folds: RMSE from the summed squares, log loss from the summed losses.
                         let mut total = 0.0;
                         let mut count = 0usize;
+                        let mut held_out = Vec::new();
+                        let mut failed = 0;
                         for (fit_rows, held) in &splits {
-                            let Ok(m) = fit(fit_rows, a) else { return f64::INFINITY };
+                            let Ok(m) = fit(fit_rows, a) else {
+                                failed += 1;
+                                continue;
+                            };
                             let e = error(&m, held);
                             let n = held.len();
                             total += if response.classes().is_some() { e * n as f64 } else { e * e * n as f64 };
                             count += n;
+                            if keep {
+                                held_out.extend(held.iter().map(|&r| (r, m.predict(x(r)))));
+                            }
                         }
                         let mean = total / count.max(1) as f64;
-                        if response.classes().is_some() { mean } else { mean.sqrt() }
+                        let e = if failed > 0 {
+                            f64::INFINITY
+                        } else if response.classes().is_some() {
+                            mean
+                        } else {
+                            mean.sqrt()
+                        };
+                        (e, held_out, failed)
                     })
                     .collect();
+                let errors: Vec<f64> = results.iter().map(|r| r.0).collect();
                 // Smallest error; ties to the larger penalty.
                 let best = (0..PENALTIES.len()).rev().min_by(|&a, &b| errors[a].total_cmp(&errors[b])).unwrap_or(0);
+                if keep {
+                    let (_, held_out, failed) = results.into_iter().nth(best).expect("a penalty");
+                    tuned_held_out = Some((held_out, failed));
+                }
                 (tuning, PENALTIES.iter().copied().zip(errors).collect(), PENALTIES[best])
             }
         };
@@ -308,27 +349,44 @@ impl NeuralAnalysis {
             Response::Continuous(_) => Predictions::Values(values.into_iter().map(|v| v[0]).collect()),
             Response::Categorical { .. } => Predictions::Probabilities(values),
         };
-        let predictions = wrap(
-            (0..table.n_rows())
-                .map(|r| if inputs[r].is_some() { fitted.predict(x(r)) } else { vec![f64::NAN; width] })
-                .collect(),
-        );
-        let held_out = match roles.folds {
-            Some((folds, seed)) => {
+        let present: Vec<usize> = (0..table.n_rows()).filter(|&r| inputs[r].is_some()).collect();
+        let mut all = vec![vec![f64::NAN; width]; table.n_rows()];
+        for (&r, p) in present.iter().zip(fitted.predict_rows(present.iter().map(|&r| x(r)))) {
+            all[r] = p;
+        }
+        let predictions = wrap(all);
+        // A fold whose network could not be fitted leaves its rows without a
+        // held-out prediction; the summary counts such folds.
+        let mut failed_folds = 0;
+        let held_out = match (roles.folds, tuned_held_out) {
+            (Some(_), Some((rows, failed))) => {
+                let mut values = vec![vec![f64::NAN; width]; table.n_rows()];
+                for (r, v) in rows {
+                    values[r] = v;
+                }
+                failed_folds = failed;
+                Some(wrap(values))
+            }
+            (Some((folds, seed)), None) => {
                 let folds = folds.min(train.len()).max(2);
                 let fold_of = fold_assignment(train.len(), folds, seed)?;
                 let mut values = vec![vec![f64::NAN; width]; table.n_rows()];
                 for f in 0..folds {
                     let fit_rows: Vec<usize> =
                         train.iter().zip(&fold_of).filter(|(_, k)| **k != f).map(|(&r, _)| r).collect();
-                    let Ok(m) = fit(&fit_rows, penalty) else { continue };
-                    for (&r, _) in train.iter().zip(&fold_of).filter(|(_, k)| **k == f) {
-                        values[r] = m.predict(x(r));
+                    let Ok(m) = fit(&fit_rows, penalty) else {
+                        failed_folds += 1;
+                        continue;
+                    };
+                    let held: Vec<usize> =
+                        train.iter().zip(&fold_of).filter(|(_, k)| **k == f).map(|(&r, _)| r).collect();
+                    for (&r, p) in held.iter().zip(m.predict_rows(held.iter().map(|&r| x(r)))) {
+                        values[r] = p;
                     }
                 }
                 Some(wrap(values))
             }
-            None => None,
+            (None, _) => None,
         };
         let profile_class = match &response {
             Response::Continuous(_) => 0,
@@ -361,6 +419,7 @@ impl NeuralAnalysis {
             grid,
             predictions,
             held_out,
+            failed_folds,
             profile_class,
         })
     }
@@ -514,6 +573,12 @@ impl NeuralAnalysis {
         );
         row("Training objective", format_number(net.objective, DIGITS));
         row("Seed", self.request.seed.to_string());
+        if self.failed_folds > 0 {
+            row(
+                "Folds not fitted",
+                format!("{} (their rows have no held-out prediction)", self.failed_folds),
+            );
+        }
         ReportSection {
             kind: SectionKind::NeuralSummary,
             title: "Neural Network Summary".to_owned(),
@@ -1041,6 +1106,18 @@ mod tests {
         for (v, q) in eval.values.iter().zip(p) {
             let crate::formula::FormulaValue::Number(v) = v else { panic!("{v:?}") };
             assert!((v - q).abs() < 1e-9 * (1.0 + q.abs()), "{v} vs {q}");
+        }
+        // The held-out predictions kept from tuning equal refitting the folds
+        // at the chosen penalty (fix plan E13, finding 594).
+        let refit = NeuralAnalysis::run(&t, &rows, &NeuralRequest { penalty: Some(a.penalty()), ..req.clone() }).unwrap();
+        let (Some(Predictions::Values(kept)), Some(Predictions::Values(again))) =
+            (a.cross_validated(), refit.cross_validated())
+        else {
+            panic!("k-fold held-out predictions")
+        };
+        assert!(kept.iter().all(|v| v.is_finite()));
+        for (k, r) in kept.iter().zip(again) {
+            assert!((k - r).abs() < 1e-12 * (1.0 + r.abs()), "{k} vs {r}");
         }
         // A fixed penalty: no tuning sections.
         let fixed = NeuralRequest { penalty: Some(0.01), ..NeuralRequest::new(3, vec![0, 1, 2]) };

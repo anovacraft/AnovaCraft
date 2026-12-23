@@ -30,6 +30,9 @@ pub struct ImputationDialog {
     imputations: usize,
     /// Iterations of each chain.
     mi_iterations: usize,
+    /// The method the iteration count was last shown for: a count left at
+    /// that method's default follows a change of method to the new default.
+    mi_engine: Option<MiEngine>,
     /// Donors for predictive mean matching.
     donors: usize,
     /// Each table column's chained-equations model (`None`: the default).
@@ -67,6 +70,7 @@ impl ImputationDialog {
             seed: d.seed,
             imputations: d.multiple.imputations,
             mi_iterations: d.multiple.iterations,
+            mi_engine: None,
             donors: d.multiple.donors,
             methods: vec![None; table.n_cols()],
             dropped: Vec::new(),
@@ -97,6 +101,7 @@ impl ImputationDialog {
         Some(Self {
             imputations: mi.imputations,
             mi_iterations: mi.iterations,
+            mi_engine: None,
             donors: mi.donors,
             methods,
             dropped,
@@ -197,7 +202,7 @@ impl ImputationDialog {
                 if self.method == ImputationMethod::LowRank {
                     ui.add_enabled(
                         self.shrinkage == 0.0,
-                        egui::Checkbox::new(&mut self.regularize, "Regularize the fit (recommended)"),
+                        crate::dialog_kit::CheckBox::new(&mut self.regularize, "Regularize the fit (recommended)"),
                     )
                     .on_hover_text(
                         "Shrink the singular values by the estimated noise variance (regularized iterative PCA), \
@@ -209,7 +214,7 @@ impl ImputationDialog {
                     })
                     .response
                     .on_hover_text("0 keeps the leading singular values as they are (soft-impute when above 0)");
-                    ui.checkbox(&mut self.standardize, "Standardize the columns first");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize the columns first"));
                     if self.auto_rank {
                         ui.horizontal(|ui| {
                             ui.label("Seed for the held-out values:");
@@ -234,11 +239,15 @@ impl ImputationDialog {
         if self.method == ImputationMethod::LowRank && !self.auto_rank && self.rank >= columns.len() {
             return Err("Make the rank smaller than the number of columns".into());
         }
-        let missing: usize = columns
-            .iter()
-            .filter_map(|&c| table.column(c))
-            .map(|c| (0..table.n_rows()).filter(|&r| c.cell_text(r).trim().is_empty()).count())
-            .sum();
+        // Counted once per table state and choice of columns, not every frame.
+        let key = (table.revision(), columns.clone());
+        let missing: usize = *kit::cached(ui.ctx(), egui::Id::new("imputation_missing"), key, || {
+            columns
+                .iter()
+                .filter_map(|&c| table.column(c))
+                .map(|c| (0..table.n_rows()).filter(|&r| c.cell_text(r).trim().is_empty()).count())
+                .sum::<usize>()
+        });
         if self.method.is_multiple() && missing == 0 {
             return Err("The chosen columns have no missing values".into());
         }
@@ -314,16 +323,16 @@ impl ImputationDialog {
             ui.add(egui::DragValue::new(&mut self.imputations).range(2..=MiSettings::MAX_IMPUTATIONS))
                 .on_hover_text("Number of completed copies (m); 20 or more keeps pooled p-values stable");
             ui.label("Iterations:");
-            if ui
-                .add(egui::DragValue::new(&mut self.mi_iterations).range(1..=1000))
-                .on_hover_text("Cycles of each chain before its copy is taken; check the trace plots")
-                .changed()
-                && self.mi_iterations == 0
+            if let Some(before) = self.mi_engine.replace(engine)
+                && before != engine
+                && self.mi_iterations == before.default_iterations()
             {
                 self.mi_iterations = engine.default_iterations();
             }
+            ui.add(egui::DragValue::new(&mut self.mi_iterations).range(1..=1000))
+                .on_hover_text("Cycles of each chain before its copy is taken; check the trace plots");
         });
-        ui.checkbox(&mut self.make_table, "Make the stacked table").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.make_table, "Make the stacked table")).on_hover_text(
             "Also add a table to the project with the original rows (Imputation 0) and every completed copy under \
              them. Reports on it pool their results across the imputations.",
         );
@@ -349,7 +358,9 @@ impl ImputationDialog {
                 for &c in columns {
                     let Some(col) = table.column(c) else { continue };
                     ui.label(&col.name);
-                    let kind = column_kind(table, c);
+                    let kind = *kit::cached(ui.ctx(), egui::Id::new(("mi_column_kind", c)), table.revision(), || {
+                        column_kind(table, c)
+                    });
                     let current = self.methods[c];
                     let shown = current.map_or("Default", method_label);
                     egui::ComboBox::from_id_salt(("mi_method", c)).selected_text(shown).show_list(ui, |ui| {
@@ -384,7 +395,7 @@ impl ImputationDialog {
                             }
                             let mut on = !self.dropped.contains(&(j, k));
                             let predictor = table.column(k).map_or(String::new(), |c| c.name.clone());
-                            let r = ui.checkbox(&mut on, "").on_hover_text(format!("{predictor} predicts {name}"));
+                            let r = ui.add(crate::dialog_kit::CheckBox::new(&mut on, "")).on_hover_text(format!("{predictor} predicts {name}"));
                             let label = format!("{predictor} predicts {name}");
                             r.widget_info(|| {
                                 egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label.clone())
@@ -479,5 +490,35 @@ impl Remember for ImputationDialog {
     fn prefill(&mut self, columns: &[usize], table: &DataTable) {
         self.chosen = kit::mask(table.n_cols(), columns);
         self.methods.resize(table.n_cols(), None);
+    }
+}
+
+#[cfg(test)]
+mod iteration_tests {
+    use super::*;
+
+    /// Switching from chained equations to the normal model moves an
+    /// iteration count left at 10 to the normal model's default of 50, and
+    /// back; a count the user typed stays.
+    #[test]
+    fn iterations_follow_the_method_default() {
+        let table = DataTable::new("t", vec![stat_data::Column::numeric("x", vec![1.0, f64::NAN, 3.0])]).unwrap();
+        let mut d = ImputationDialog::new(&table);
+        let ctx = egui::Context::default();
+        let show = |d: &mut ImputationDialog| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| d.multiple_settings(ui, &table, &[0]));
+            });
+        };
+        d.method = ImputationMethod::ChainedEquations;
+        show(&mut d);
+        assert_eq!(d.mi_iterations, MiEngine::ChainedEquations.default_iterations());
+        d.method = ImputationMethod::NormalModel;
+        show(&mut d);
+        assert_eq!(d.mi_iterations, MiEngine::NormalModel.default_iterations());
+        d.mi_iterations = 70;
+        d.method = ImputationMethod::ChainedEquations;
+        show(&mut d);
+        assert_eq!(d.mi_iterations, 70, "a typed count stays");
     }
 }

@@ -2,6 +2,7 @@
 //! a fluorescence background, a machine vibration record and an ECG-like
 //! trace. All invented or simulated.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table};
 use crate::project::SavedReport;
 use crate::signal_curves::{
@@ -16,7 +17,7 @@ use stat_signal::{BaselineMethod, Integration, PeakShape, Smoother};
 /// Pseudo-Voigt profile of height 1: Lorentzian share `eta`.
 fn pseudo_voigt(x: f64, centre: f64, fwhm: f64, eta: f64) -> f64 {
     let u = (x - centre) / (fwhm / 2.0);
-    eta / (1.0 + u * u) + (1.0 - eta) * (-std::f64::consts::LN_2 * u * u).exp()
+    eta / (1.0 + u * u) + (1.0 - eta) * (-std::f64::consts::LN_2 * u * u).p_exp()
 }
 
 /// Four invented Raman spectra (1450–1800 cm⁻¹ every 0.5 cm⁻¹) of mixtures:
@@ -34,7 +35,7 @@ pub fn raman_bands() -> DataTable {
         for i in 0..=700 {
             let x = 1450.0 + 0.5 * f64::from(i);
             let t = (x - 1450.0) / 350.0;
-            let background = level - tilt * (x - 1450.0) + 40.0 * (t - 0.5).powi(2) + 30.0 * (-t * 2.5).exp();
+            let background = level - tilt * (x - 1450.0) + 40.0 * (t - 0.5).powi(2) + 30.0 * (-t * 2.5).p_exp();
             let bands = 60.0 * share * pseudo_voigt(x, 1585.0, 12.0, 0.5)
                 + 45.0 * (1.0 - share) * pseudo_voigt(x, 1604.0, 11.0, 0.5)
                 + 35.0 * pseudo_voigt(x, 1655.0, 26.0, 0.3);
@@ -84,11 +85,11 @@ pub fn machine_vibration() -> DataTable {
     let mut accel = Vec::with_capacity(n);
     for i in 0..n {
         let t = i as f64 / 500.0;
-        let mut a = 2.0 * (tau * 12.0 * t).sin() + 0.6 * (tau * 36.0 * t + 0.8).sin() + 0.35 * rng.normal();
+        let mut a = 2.0 * (tau * 12.0 * t).p_sin() + 0.6 * (tau * 36.0 * t + 0.8).p_sin() + 0.35 * rng.normal();
         // Impacts every 0.45 s, decaying over a few samples.
         let since = t.rem_euclid(0.45);
         if t > 0.2 && since < 0.012 {
-            a += 4.0 * (-since / 0.004).exp();
+            a += 4.0 * (-since / 0.004).p_exp();
         }
         time.push(t);
         accel.push((a * 1000.0).round() / 1000.0);
@@ -140,11 +141,11 @@ pub fn ecg_like() -> DataTable {
     let mut voltage = Vec::with_capacity(n);
     for i in 0..n {
         let t = i as f64 / 250.0;
-        let mut v = 0.15 * (tau * 0.3 * t).sin() + 0.04 * (tau * 50.0 * t).sin() + 0.02 * rng.normal();
+        let mut v = 0.15 * (tau * 0.3 * t).p_sin() + 0.04 * (tau * 50.0 * t).p_sin() + 0.02 * rng.normal();
         for &beat in &beats {
             if (t - beat).abs() < 0.6 {
                 for &(off, amp, w) in &waves {
-                    v += amp * (-0.5 * ((t - beat - off) / w).powi(2)).exp();
+                    v += amp * (-0.5 * ((t - beat - off) / w).powi(2)).p_exp();
                 }
             }
         }

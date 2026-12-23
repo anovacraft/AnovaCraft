@@ -165,7 +165,7 @@ impl MixedDialog {
             }
             random.push(RandomEffectSpec {
                 group,
-                within: t.within.into_iter().chain(t.deeper.iter().copied()).collect(),
+                within: t.within.into_iter().chain(t.deeper.iter().copied().filter(|_| t.within.is_some())).collect(),
                 intercept: t.intercept,
                 slopes: t.slopes.clone(),
                 correlated: t.correlated,
@@ -316,18 +316,14 @@ impl MixedDialog {
                     .collect::<Vec<_>>()
                     .join(" × ")
             };
-            egui::ScrollArea::vertical().id_salt("mixed_effects").max_height(kit::em(ui) * 7.0).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for e in &candidates {
-                        let mut on = self.effects.contains(e);
-                        if ui.checkbox(&mut on, label(e)).changed() {
-                            set_effect(&mut self.effects, e, on, self.hierarchical);
-                        }
-                    }
-                });
-            });
+            let height = kit::em(ui) * 7.0;
+            for (e, on) in
+                crate::model_dialog::effect_checkboxes(ui, "mixed_effects", &candidates, &self.effects, &label, height, true)
+            {
+                set_effect(&mut self.effects, &e, on, self.hierarchical);
+            }
             if ui
-                .checkbox(&mut self.hierarchical, "Keep the model hierarchical")
+                .add(crate::dialog_kit::CheckBox::new(&mut self.hierarchical, "Keep the model hierarchical"))
                 .on_hover_text(
                     "Adding an interaction or power adds the effects it is built from; removing an effect \
                      removes the interactions and powers built on it",
@@ -351,15 +347,24 @@ impl MixedDialog {
                     .on_hover_text("Nest the grouping within another column: its levels become the combinations");
                 let group = t.group;
                 let allow = |i: usize| Some(i) != response && Some(i) != group;
+                let before = t.within;
                 kit::column_choice(ui, ("mixed_within", k), table, &mut t.within, allow, Some("(not nested)"));
                 t.within = t.within.filter(|w| Some(*w) != t.group);
-                ui.checkbox(&mut t.intercept, "Intercept");
+                // Deeper nesting (from a script or saved report) has no
+                // control: show it, and drop it once "within" changes.
+                if t.within != before {
+                    t.deeper.clear();
+                }
+                for &d in &t.deeper {
+                    ui.label(format!("within {}", name(d)));
+                }
+                ui.add(crate::dialog_kit::CheckBox::new(&mut t.intercept, "Intercept"));
                 let shown = if t.slopes.is_empty() {
                     "Slopes: none".to_owned()
                 } else {
                     format!("Slopes: {}", t.slopes.iter().map(|&c| name(c)).collect::<Vec<_>>().join(", "))
                 };
-                ui.menu_button(shown, |ui| {
+                crate::menus::submenu(ui, shown, |ui| {
                     let mut mask = kit::mask(n, &t.slopes);
                     let allow = |i: usize| continuous(i) && Some(i) != response;
                     if kit::column_list(ui, ("mixed_slopes", k), table, &mut mask, allow) {
@@ -369,7 +374,7 @@ impl MixedDialog {
                 .response
                 .on_hover_text("Continuous columns whose slope varies by level");
                 let several = usize::from(t.intercept) + t.slopes.len() > 1;
-                ui.add_enabled(several, egui::Checkbox::new(&mut t.correlated, "Correlated"))
+                ui.add_enabled(several, crate::dialog_kit::CheckBox::new(&mut t.correlated, "Correlated"))
                     .on_hover_text("Estimate correlations between this term's intercept and slopes");
                 if !single && ui.small_button("×").on_hover_text("Remove this random effect").clicked() {
                     remove = Some(k);
@@ -421,7 +426,7 @@ impl MixedDialog {
                         "Containment degrees of freedom for nested groupings, as in classical split-plot analysis",
                     );
                 });
-                ui.checkbox(&mut self.robust, "Robust standard errors, clustered on the outermost grouping")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.robust, "Robust standard errors, clustered on the outermost grouping"))
                     .on_hover_text(
                         "Sandwich standard errors with the CR2 small-sample correction and Bell–McCaffrey degrees \
                          of freedom; they stay valid when the variance structure is wrong",
@@ -498,6 +503,18 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    /// Nesting levels below "within" go when "within" is cleared.
+    #[test]
+    fn deeper_nesting_needs_a_within_column() {
+        let mut d = MixedDialog::new(&table());
+        d.response = Some(0);
+        d.terms[0].group = Some(2);
+        d.terms[0].deeper = vec![1];
+        assert!(d.request(&[]).unwrap().random[0].within.is_empty());
+        d.terms[0].within = Some(1);
+        assert_eq!(d.request(&[]).unwrap().random[0].within, [1, 1]);
     }
 
     #[test]

@@ -115,12 +115,14 @@ pub fn demonstration_units(
     let c = failures as u64;
     let passes = |n: u64| binomial_cdf(c, n, p).map(|v| v <= 1.0 - confidence);
     let (mut lo, mut hi) = (c, c + 1);
+    const MOST: u64 = 1_000_000;
     while !passes(hi)? {
-        lo = hi;
-        hi *= 2;
-        if hi > 1_000_000 {
+        if hi >= MOST {
             return Err(invalid("more than a million units would be needed; allow a longer test or more failures"));
         }
+        lo = hi;
+        // Doubling from 524,288 would pass a million: try a million itself.
+        hi = (hi * 2).min(MOST);
     }
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
@@ -237,7 +239,7 @@ pub fn location_scale_information(distribution: LifeDistribution, zeta: f64) -> 
 }
 
 /// `V` with `Var(ln t̂_p) ≈ σ²V/n` for a sample of `n` units censored when a
-/// fraction `censored_fraction_failing` of them is expected to have failed
+/// fraction `fraction_failing` of them is expected to have failed
 /// (1 for no censoring).
 ///
 /// # Errors
@@ -548,6 +550,13 @@ mod tests {
         assert!((ratio - (0.1f64.ln() / (10.0 * 0.9f64.ln())).sqrt()).abs() < 1e-9);
         // Classic success-run plan (β = 1, T = t): R = 0.95, C = 0.9 → 45 units.
         assert_eq!(demonstration_units(0.95, 0.9, 1.0, 1.0, 0).unwrap(), 45);
+        // About 606,000 units (between the doubling steps 524,288 and
+        // 1,048,576) is a feasible plan, not "more than a million".
+        let r: f64 = 1.0 - 3.8e-6;
+        let exact = (0.1f64.ln() / r.ln()).ceil() as usize;
+        assert!(exact > 524_288 && exact < 1_000_000);
+        assert_eq!(demonstration_units(r, 0.9, 1.0, 1.0, 0).unwrap(), exact);
+        assert!(demonstration_units(1.0 - 1e-7, 0.9, 1.0, 1.0, 0).is_err());
     }
 
     #[test]

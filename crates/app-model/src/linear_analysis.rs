@@ -2,9 +2,8 @@
 //!
 //! [`LinearModelAnalysis::run`] fits ordinary least squares to the rows that are
 //! complete (no missing value in the model's columns) and not excluded, and keeps
-//! everything a report needs. It records the row state's exclusion revision, so a
-//! view can call [`is_stale`](LinearModelAnalysis::is_stale) each frame and refit
-//! when the user excludes or re-includes rows.
+//! everything a report needs. The report view refits it when the data or the
+//! excluded rows change.
 //!
 //! Predictors may be continuous or categorical. Text columns, and numeric
 //! columns whose measurement level is nominal or ordinal, enter as categorical
@@ -22,10 +21,10 @@ use crate::report::{
 use crate::report_columns::ReportColumn;
 use stat_core::distributions::{ContinuousDistribution, Normal};
 use stat_core::{Matrix, Result, StatError};
-use stat_data::{DataTable, MeasurementLevel, RowStateManager};
-use stat_inference::multiple::{ComparisonMethod, compare_all_pairs};
+use stat_data::{DataTable, RowStateManager};
+use stat_inference::multiple::ComparisonMethod;
 use stat_linear::{
-    EffectTest, LinearModelFit, ModelDesign, OlsOptions, Prediction, Predictor, PredictorValues, ResidualDiagnostics,
+    EffectTest, LinearModelFit, ModelDesign, OlsOptions, Prediction, ResidualDiagnostics,
     TermKind, TermValue, effect_tests, fit_linear_model,
 };
 
@@ -112,12 +111,7 @@ pub struct Profile {
     pub note: Option<String>,
 }
 
-/// How one predictor enters, with its values for every row.
-#[derive(Debug, Clone)]
-pub(crate) enum PredictorData {
-    Continuous(Vec<f64>),
-    Categorical(Vec<String>),
-}
+pub(crate) use crate::model_data::{PredictorData, borrow_predictors};
 
 /// A fitted linear model plus the data needed to report and plot it.
 #[derive(Debug, Clone)]
@@ -138,7 +132,6 @@ pub struct LinearModelAnalysis {
     complete_rows: Vec<usize>,
     n_missing: usize,
     n_excluded: usize,
-    exclusion_revision: u64,
     /// Predicted value for every complete row (NaN where a level is unknown to the fit).
     predicted: Vec<f64>,
     /// Predicted value for every table row with its predictors present,
@@ -273,7 +266,6 @@ impl LinearModelAnalysis {
             complete_rows,
             n_missing,
             n_excluded,
-            exclusion_revision: states.exclusion_revision(),
             predicted,
             predicted_all,
             observed,
@@ -329,23 +321,9 @@ impl Coded {
         let y_all = response_col
             .as_numeric()
             .ok_or_else(|| invalid(format!("the response {:?} must be numeric", response_col.name)))?;
-        let mut predictor_names = Vec::with_capacity(spec.predictors.len());
-        let mut predictor_data = Vec::with_capacity(spec.predictors.len());
-        for &i in &spec.predictors {
-            let col = column(i)?;
-            predictor_names.push(col.name.clone());
-            predictor_data.push(match (col.as_numeric(), col.level) {
-                (Some(v), MeasurementLevel::Continuous) => PredictorData::Continuous(v.to_vec()),
-                // Nominal / ordinal numbers and text are categories.
-                _ => PredictorData::Categorical((0..table.n_rows()).map(|r| col.level_text(r)).collect()),
-            });
-        }
-        let present = |d: &PredictorData, r: usize| match d {
-            PredictorData::Continuous(v) => v[r].is_finite(),
-            PredictorData::Categorical(v) => !v[r].trim().is_empty(),
-        };
+        let (predictor_names, predictor_data) = crate::model_data::read_predictors(table, &spec.predictors)?;
         let complete_rows: Vec<usize> = (0..table.n_rows())
-            .filter(|&r| y_all[r].is_finite() && also(r) && predictor_data.iter().all(|d| present(d, r)))
+            .filter(|&r| y_all[r].is_finite() && also(r) && predictor_data.iter().all(|d| d.present(r)))
             .collect();
         let rows_used: Vec<usize> = complete_rows.iter().copied().filter(|&r| !states.is_excluded(r)).collect();
         let n_missing = table.n_rows() - complete_rows.len();
@@ -476,12 +454,6 @@ impl LinearModelAnalysis {
         &self.rows_used
     }
 
-    /// `true` if row exclusion has changed since the fit, so it should be rerun.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
-    }
-
     /// Report title, e.g. `"Linear Model: y ~ x1 + x2"`.
     #[must_use]
     pub fn title(&self) -> String {
@@ -520,13 +492,12 @@ impl LinearModelAnalysis {
         if let Some(method) = options.pairwise.filter(|&m| m != ComparisonMethod::Dunn) {
             out.extend(self.pairwise_section(method));
         }
-        if let (true, Some((levels, groups))) = (options.linear_trend, &self.one_way) {
-            if levels.len() >= 3 {
+        if let (true, Some((levels, groups))) = (options.linear_trend, &self.one_way)
+            && levels.len() >= 3 {
                 out.push(crate::effect_size_sections::linear_trend_section(levels, groups, PAIRWISE_LEVEL));
             }
-        }
-        if let (Some(c), Some((levels, groups))) = (options.control_level, &self.one_way) {
-            if c < levels.len() {
+        if let (Some(c), Some((levels, groups))) = (options.control_level, &self.one_way)
+            && c < levels.len() {
                 let heading = self.predictor_names.first().map_or("", String::as_str);
                 out.extend(crate::compare::control_sections(
                     heading,
@@ -538,7 +509,6 @@ impl LinearModelAnalysis {
                     stat_inference::Alternative::TwoSided,
                 ));
             }
-        }
         if let (Some(direction), Some((levels, groups))) = (options.best, &self.one_way) {
             let heading = self.predictor_names.first().map_or("", String::as_str);
             out.extend(crate::compare::best_sections(
@@ -570,6 +540,9 @@ impl LinearModelAnalysis {
         if options.show_residual_plot {
             out.push(self.residual_plot());
         }
+        if options.show_residual_tests {
+            out.push(self.residual_tests_section());
+        }
         if options.show_diagnostics {
             out.push(self.influence_table());
             out.push(self.cooks_distance_plot());
@@ -600,34 +573,12 @@ impl LinearModelAnalysis {
     }
 
     fn anova_table(&self) -> ReportSection {
-        let a = self.fit.anova();
-        let mut t = TextTable::new(["Source", "DF", "Sum of Squares", "Mean Square", "F", "p-value"]);
-        t.push([
-            "Model".to_owned(),
-            a.model.df.to_string(),
-            format_number(a.model.sum_of_squares, DIGITS),
-            format_optional(a.model.mean_square, DIGITS),
-            format_optional(a.f_statistic, DIGITS),
-            a.p_value.map_or_else(|| "—".to_owned(), format_p_value),
-        ]);
-        t.push([
-            "Error".to_owned(),
-            a.error.df.to_string(),
-            format_number(a.error.sum_of_squares, DIGITS),
-            format_optional(a.error.mean_square, DIGITS),
-            String::new(),
-            String::new(),
-        ]);
-        let total = if a.centered { "Total (corrected)" } else { "Total (uncorrected)" };
-        t.push([
-            total.to_owned(),
-            a.total.df.to_string(),
-            format_number(a.total.sum_of_squares, DIGITS),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]);
-        section(SectionKind::AnalysisOfVariance, "Analysis of Variance", SectionContent::Table(t))
+        anova_section(&self.fit, &self.x, &self.y)
+    }
+
+    /// Durbin–Watson and Breusch–Pagan tests of the residuals.
+    fn residual_tests_section(&self) -> ReportSection {
+        residual_tests_section(&self.x, self.fit.residuals(), true)
     }
 
     fn parameter_table(&self, show_limits: bool) -> ReportSection {
@@ -640,7 +591,7 @@ impl LinearModelAnalysis {
         let mut t = TextTable::new(cols);
         for p in self.fit.parameters() {
             let mut row = vec![
-                p.name.clone(),
+                self.design.column_label(&p.name).to_owned(),
                 format_number(p.estimate, DIGITS),
                 format_number(p.std_error, DIGITS),
                 format_optional(p.t_statistic, 4),
@@ -665,12 +616,17 @@ impl LinearModelAnalysis {
                 .collect();
             s.title = match self.design.coding() {
                 stat_linear::CategoricalCoding::Reference => {
-                    format!("Parameter Estimates (reference levels: {})", refs.join(", "))
+                    match self.design.centering_note() {
+                        Some(note) => {
+                            format!("Parameter Estimates (reference levels: {}; {note})", refs.join(", "))
+                        }
+                        None => format!("Parameter Estimates (reference levels: {})", refs.join(", ")),
+                    }
                 }
                 stat_linear::CategoricalCoding::SumToZero => format!(
-                    "Parameter Estimates (sum-to-zero coding; first levels {}; continuous predictors centered in \
-                     higher-order terms)",
-                    refs.join(", ")
+                    "Parameter Estimates (sum-to-zero coding; first levels {}{})",
+                    refs.join(", "),
+                    self.design.centering_note().map(|n| format!("; {n}")).unwrap_or_default()
                 ),
             };
         } else if !self.design.is_main_effects() {
@@ -710,7 +666,7 @@ impl LinearModelAnalysis {
     /// Welch standard errors and df for each pair.
     fn pairwise_section(&self, method: ComparisonMethod) -> Option<ReportSection> {
         let (levels, groups) = self.one_way.as_ref()?;
-        let content = match compare_all_pairs(groups, method, PAIRWISE_LEVEL) {
+        let content = match crate::compare::all_pairs_for_report(groups, method, PAIRWISE_LEVEL) {
             Ok(list) => SectionContent::Table(crate::compare::pairwise_table(levels, &list, method, PAIRWISE_LEVEL)),
             Err(e) => SectionContent::Note(format!("Not available: {e}")),
         };
@@ -813,7 +769,14 @@ impl LinearModelAnalysis {
     fn residual_plot(&self) -> ReportSection {
         let residuals: Vec<f64> = self.observed.iter().zip(&self.predicted).map(|(o, p)| o - p).collect();
         let points = self.points(&self.predicted, &residuals);
-        let line = x_range(&points).map(|(lo, hi)| vec![[lo, 0.0], [hi, 0.0]]);
+        let range = x_range(&points);
+        let line = range.map(|(lo, hi)| vec![[lo, 0.0], [hi, 0.0]]);
+        // About 95 % of residuals of a well-specified model fall within
+        // ±2 RMSE of zero; points outside stand out against the dashed lines.
+        let s = self.fit.summary().root_mean_square_error;
+        let band = range
+            .filter(|_| s.is_finite() && s > 0.0)
+            .map(|(lo, hi)| (vec![[lo, -2.0 * s], [hi, -2.0 * s]], vec![[lo, 2.0 * s], [hi, 2.0 * s]]));
         let spec = PlotSpec {
             x_time: None,
             y_time: None,
@@ -822,7 +785,8 @@ impl LinearModelAnalysis {
             points,
             line,
             line_name: Some("Zero".to_owned()),
-            band: None,
+            band_name: band.as_ref().map(|_| "±2 RMSE".to_owned()),
+            band,
             groups: None,
             x_ticks: None,
             panes: Vec::new(),
@@ -1022,20 +986,6 @@ impl LinearModelAnalysis {
     }
 }
 
-pub(crate) fn borrow_predictors<'a>(names: &'a [String], data: &'a [PredictorData]) -> Vec<Predictor<'a>> {
-    names
-        .iter()
-        .zip(data)
-        .map(|(name, d)| Predictor {
-            name,
-            values: match d {
-                PredictorData::Continuous(v) => PredictorValues::Continuous(v),
-                PredictorData::Categorical(v) => PredictorValues::Categorical(v),
-            },
-        })
-        .collect()
-}
-
 /// `CURVE_POINTS` evenly spaced values from `lo` to `hi` (one value if equal).
 fn grid(lo: f64, hi: f64) -> Vec<f64> {
     if !(lo.is_finite() && hi.is_finite()) {
@@ -1136,10 +1086,137 @@ impl crate::surface_profiler::SurfaceModel for LinearModelAnalysis {
     }
 }
 
+/// The analysis-of-variance table of a least-squares fit of the columns `x`
+/// to `y` (an intercept fitted), with the error split into lack of fit and
+/// pure error when some rows repeat a setting ([`stat_linear::lack_of_fit`]).
+pub(crate) fn anova_section(fit: &LinearModelFit, x: &Matrix, y: &[f64]) -> ReportSection {
+    let a = fit.anova();
+    let mut t = TextTable::new(["Source", "DF", "Sum of Squares", "Mean Square", "F", "p-value"]);
+    t.push([
+        "Model".to_owned(),
+        a.model.df.to_string(),
+        format_number(a.model.sum_of_squares, DIGITS),
+        format_optional(a.model.mean_square, DIGITS),
+        format_optional(a.f_statistic, DIGITS),
+        a.p_value.map_or_else(|| "—".to_owned(), format_p_value),
+    ]);
+    t.push([
+        "Error".to_owned(),
+        a.error.df.to_string(),
+        format_number(a.error.sum_of_squares, DIGITS),
+        format_optional(a.error.mean_square, DIGITS),
+        String::new(),
+        String::new(),
+    ]);
+    let lof = stat_linear::lack_of_fit(x, y, a.error.sum_of_squares, a.error.df).ok().flatten();
+    if let Some(l) = &lof {
+        t.push([
+            "    Lack of fit".to_owned(),
+            l.lack_of_fit_df.to_string(),
+            format_number(l.lack_of_fit_ss, DIGITS),
+            format_number(l.lack_of_fit_ms(), DIGITS),
+            format_optional(l.f_statistic, DIGITS),
+            l.p_value.map_or_else(|| "—".to_owned(), format_p_value),
+        ]);
+        t.push([
+            "    Pure error".to_owned(),
+            l.pure_error_df.to_string(),
+            format_number(l.pure_error_ss, DIGITS),
+            format_number(l.pure_error_ms(), DIGITS),
+            String::new(),
+            String::new(),
+        ]);
+    }
+    let total = if a.centered { "Total (corrected)" } else { "Total (uncorrected)" };
+    t.push([
+        total.to_owned(),
+        a.total.df.to_string(),
+        format_number(a.total.sum_of_squares, DIGITS),
+        String::new(),
+        String::new(),
+        String::new(),
+    ]);
+    section(SectionKind::AnalysisOfVariance, "Analysis of Variance", SectionContent::Table(t))
+}
+
+/// A "Residual Tests" section: the Durbin–Watson test of lag-1
+/// autocorrelation (rows in table order) and Koenker's Breusch–Pagan test of
+/// constant variance against the predictor columns `x`.
+pub(crate) fn residual_tests_section(x: &Matrix, residuals: &[f64], intercept: bool) -> ReportSection {
+    let mut t = TextTable::new(["Test", "Statistic", "DF", "p-value", "Alternative"]);
+    let dash = || "—".to_owned();
+    match stat_linear::durbin_watson(x, residuals, intercept) {
+        Ok(d) => {
+            let how = match d.method {
+                stat_linear::DurbinWatsonMethod::Exact => "exact",
+                stat_linear::DurbinWatsonMethod::NormalApproximation => "normal approximation",
+            };
+            for (p, alt) in [(d.p_positive, "Positive autocorrelation"), (d.p_negative, "Negative autocorrelation")] {
+                t.push([
+                    "Durbin–Watson d (rows in table order)".to_owned(),
+                    format_number(d.statistic, DIGITS),
+                    dash(),
+                    format_p_value(p),
+                    format!("{alt} ({how})"),
+                ]);
+            }
+            t.push([
+                "Lag-1 autocorrelation of residuals".to_owned(),
+                format_number(d.autocorrelation, DIGITS),
+                dash(),
+                dash(),
+                dash(),
+            ]);
+        }
+        Err(e) => t.push(["Durbin–Watson d".to_owned(), dash(), dash(), dash(), format!("Not computed: {e}")]),
+    }
+    match stat_linear::breusch_pagan(x, residuals) {
+        Ok(b) => t.push([
+            "Breusch–Pagan LM (Koenker)".to_owned(),
+            format_number(b.statistic, DIGITS),
+            b.df.to_string(),
+            format_p_value(b.p_value),
+            "Variance changes with the predictors".to_owned(),
+        ]),
+        Err(e) => t.push(["Breusch–Pagan LM".to_owned(), dash(), dash(), dash(), format!("Not computed: {e}")]),
+    }
+    section(SectionKind::ResidualTests, "Residual Tests", SectionContent::Table(t))
+}
+
+
+/// The title note on how a model's categorical predictors are coded: their
+/// reference levels under reference coding, or that interactions made the
+/// design use sum-to-zero coding (where exp(β) compares a level with the
+/// average of the levels, not with a reference level), followed by the
+/// centring note. Empty when there is nothing to say; otherwise starts "; ".
+pub(crate) fn coding_note(design: &stat_linear::ModelDesign) -> String {
+    let refs: Vec<String> = design
+        .terms()
+        .iter()
+        .filter_map(|term| match &term.kind {
+            TermKind::Categorical { levels } => Some(format!("{} = {}", term.name, levels[0])),
+            TermKind::Continuous => None,
+        })
+        .collect();
+    let mut note = String::new();
+    if !refs.is_empty() {
+        note = match design.coding() {
+            stat_linear::CategoricalCoding::Reference => format!("; reference levels: {}", refs.join(", ")),
+            stat_linear::CategoricalCoding::SumToZero => {
+                "; categorical predictors in interactions use sum-to-zero coding".to_owned()
+            }
+        };
+    }
+    if let Some(c) = design.centering_note() {
+        note += &format!("; {c}");
+    }
+    note
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stat_data::{Column, SelectionMode};
+    use stat_data::{Column, MeasurementLevel, SelectionMode};
 
     fn table() -> DataTable {
         DataTable::new(
@@ -1165,6 +1242,66 @@ mod tests {
         let g: Vec<String> =
             ["p", "p", "p", "p", "q", "q", "q", "q", "r", "r", "r", "r", "s"].iter().map(|s| (*s).to_owned()).collect();
         DataTable::new("a", vec![Column::numeric("x", x), Column::numeric("y", y), Column::text("g", g)]).unwrap()
+    }
+
+    /// The residual plot has dashed lines at ±2 RMSE, and parameter rows
+    /// name products and powers as effects do (`x × z`, `x²`).
+    #[test]
+    fn residual_plot_marks_two_rmse() {
+        let x = vec![1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0];
+        let y = vec![2.1, 2.5, 3.9, 6.1, 5.7, 6.4, 7.2, 8.5, 9.9, 10.4, 13.0, 12.1, 13.9];
+        let t = DataTable::new("r", vec![Column::numeric("x", x), Column::numeric("y", y)]).unwrap();
+        let spec =
+            LinearModelSpec { response: 1, predictors: vec![0], effects: vec![vec![(0, 1)], vec![(0, 2)]], splines: Vec::new() };
+        let a = LinearModelAnalysis::run(&t, &RowStateManager::new(13), &spec).unwrap();
+        let rmse = a.fit.summary().root_mean_square_error;
+        let s = a.sections(&ReportOptions { show_residual_plot: true, ..ReportOptions::default() });
+        let plot = s.iter().find(|s| s.kind == SectionKind::ResidualsVsPredicted).unwrap();
+        let SectionContent::Plot(p) = &plot.content else { panic!() };
+        let (lower, upper) = p.band.as_ref().expect("±2 RMSE lines");
+        assert!(lower.iter().all(|q| q[1] == -2.0 * rmse) && upper.iter().all(|q| q[1] == 2.0 * rmse));
+        assert_eq!(p.band_label(), "±2 RMSE");
+        let params = s.iter().find(|s| s.kind == SectionKind::ParameterEstimates).unwrap();
+        let SectionContent::Table(tab) = &params.content else { panic!() };
+        let names: Vec<&str> = tab.rows.iter().map(|r| r[0].as_str()).collect();
+        assert_eq!(names, ["Intercept", "x", "x²"]);
+    }
+
+    /// Lack of fit and residual tests in the report, against R (`anova` of
+    /// the line against cell means; `lmtest::dwtest`, `bptest`): the values
+    /// of `stat_linear::residual_tests`'s reference case.
+    #[test]
+    fn anova_splits_lack_of_fit_and_residual_tests_report() {
+        let x = vec![1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0];
+        let y = vec![2.1, 2.5, 3.9, 6.1, 5.7, 6.4, 7.2, 8.5, 9.9, 10.4, 13.0, 12.1, 13.9];
+        let t = DataTable::new("r", vec![Column::numeric("x", x), Column::numeric("y", y)]).unwrap();
+        let spec = LinearModelSpec { response: 1, predictors: vec![0], effects: Vec::new(), splines: Vec::new() };
+        let a = LinearModelAnalysis::run(&t, &RowStateManager::new(13), &spec).unwrap();
+        let s = a.sections(&ReportOptions { show_residual_tests: true, ..ReportOptions::default() });
+        let anova = s.iter().find(|s| s.kind == SectionKind::AnalysisOfVariance).unwrap();
+        let SectionContent::Table(tab) = &anova.content else { panic!() };
+        let names: Vec<&str> = tab.rows.iter().map(|r| r[0].trim()).collect();
+        assert_eq!(names, ["Model", "Error", "Lack of fit", "Pure error", "Total (corrected)"]);
+        assert_eq!(tab.rows[2][1], "6");
+        assert_eq!(tab.rows[2][4], "0.301574");
+        assert_eq!(tab.rows[2][5], "0.9116");
+        assert_eq!(tab.rows[3][2], "1.71167");
+        let tests = s.iter().find(|s| s.kind == SectionKind::ResidualTests).unwrap();
+        let SectionContent::Table(tab) = &tests.content else { panic!() };
+        assert_eq!(tab.rows[0][1], "3.0285");
+        assert!(tab.rows[0][4].contains("exact"));
+        assert_eq!(tab.rows[1][3], "0.0406");
+        assert_eq!(tab.rows[3][1], "0.654391");
+        assert_eq!(tab.rows[3][3], "0.4185");
+        // Off by default; no lack-of-fit rows without repeated settings.
+        assert!(a.sections(&ReportOptions::default()).iter().all(|s| s.kind != SectionKind::ResidualTests));
+        let plain = LinearModelAnalysis::run(&table(), &RowStateManager::new(6), &simple_spec()).unwrap();
+        let s = plain.sections(&ReportOptions::default());
+        let SectionContent::Table(tab) = &s.iter().find(|s| s.kind == SectionKind::AnalysisOfVariance).unwrap().content
+        else {
+            panic!()
+        };
+        assert_eq!(tab.rows.len(), 3);
     }
 
     #[test]
@@ -1246,6 +1383,7 @@ mod tests {
             show_confidence_band: false,
             show_residual_plot: true,
             show_diagnostics: false,
+            show_residual_tests: false,
             show_profiler: false,
             show_surface_profiler: false,
             show_surface_observed: false,
@@ -1278,17 +1416,13 @@ mod tests {
     }
 
     #[test]
-    fn exclusion_makes_analysis_stale_and_refit_drops_rows() {
+    fn refit_after_exclusion_drops_rows() {
         let t = table();
         let mut states = RowStateManager::new(6);
-        let a = LinearModelAnalysis::run(&t, &states, &simple_spec()).unwrap();
         states.select([1], SelectionMode::Replace);
-        assert!(!a.is_stale(&states), "selection alone does not invalidate the fit");
         states.exclude_selected();
-        assert!(a.is_stale(&states));
         let b = LinearModelAnalysis::run(&t, &states, &simple_spec()).unwrap();
         assert_eq!(b.rows_used(), &[0, 2, 3, 4]);
-        assert!(!b.is_stale(&states));
         // The excluded row is still plotted, so it can be seen and re-included.
         let s = b.sections(&ReportOptions::default());
         let SectionContent::Plot(plot) = &s[4].content else { panic!() };

@@ -35,8 +35,10 @@ pub(super) struct TemplateExtras {
 #[derive(Debug, Clone)]
 struct Schild {
     /// `(antagonist concentration, dose ratio)` of each concentration above
-    /// the lowest (control) one.
+    /// the control (concentration 0).
     ratios: Vec<(f64, f64)>,
+    /// The main fit has several data sets, which the separate EC50s combine.
+    combined: bool,
 }
 
 /// Template comparisons added to the model-comparison table: parallelism of
@@ -132,7 +134,10 @@ pub(super) fn extras(
 }
 
 /// Separate EC50s of the agonist curve at each antagonist concentration
-/// (Bottom, Top and Hill shared), and the dose ratios against the lowest.
+/// (Bottom, Top and Hill shared), and the dose ratios against the control
+/// curve (concentration 0). Without a control curve the ratios would be
+/// taken against a curve already shifted, all too small by the factor
+/// `1 + ([B₀]·K)^s`, so that is an error.
 fn schild(
     t: &TemplateSettings,
     table: &DataTable,
@@ -147,16 +152,21 @@ fn schild(
     r.profile_intervals = false;
     r.weighting = request.weighting;
     r.max_iterations = request.max_iterations;
+    r.method = request.method;
     let a = NonlinearAnalysis::run(table, states, &r)?;
     let theta = a.fit().estimates();
     let levels: Vec<f64> = a.groups.iter().map(|g| g.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
-    let base = (0..levels.len()).min_by(|&i, &j| levels[i].total_cmp(&levels[j])).unwrap_or(0);
+    let base = levels.iter().position(|&l| l == 0.0).ok_or_else(|| {
+        crate::project::invalid(
+            "no control curve (antagonist concentration 0), so dose ratios against the unshifted curve cannot be formed",
+        )
+    })?;
     let log_ec50 = |g: usize| theta[a.outcome.map[g][2]];
     let ratios = (0..levels.len())
         .filter(|&g| g != base && levels[g] > 0.0)
         .map(|g| (levels[g], 10f64.powf(log_ec50(g) - log_ec50(base))))
         .collect();
-    Ok(Schild { ratios })
+    Ok(Schild { ratios, combined: request.group.is_some() })
 }
 
 impl NonlinearAnalysis {
@@ -174,11 +184,10 @@ impl NonlinearAnalysis {
             Extra::Potency => out.push(self.potency_section(t)),
             Extra::None => {}
         }
-        if t.template.second().is_some() {
-            if let Some(s) = self.curves_by_second(t) {
+        if t.template.second().is_some()
+            && let Some(s) = self.curves_by_second(t) {
                 out.push(s);
             }
-        }
         out
     }
 
@@ -703,35 +712,53 @@ impl NonlinearAnalysis {
         };
         let mut title =
             "Inhibition Mechanism (AICc; the largest Akaike weight is the best-supported mechanism)".to_owned();
-        if let (Some(a), Some(b)) = (score(CurveTemplate::Noncompetitive), score(CurveTemplate::Mixed)) {
-            if let Ok(f) = extra_sum_of_squares(a, b) {
+        if let (Some(a), Some(b)) = (score(CurveTemplate::Noncompetitive), score(CurveTemplate::Mixed))
+            && let Ok(f) = extra_sum_of_squares(a, b) {
                 title.push_str(&format!(
                     "; noncompetitive (alpha = 1) against mixed: F = {}, p = {}",
                     format_number(f.f, 4),
                     format_p_value(f.p_value)
                 ));
             }
-        }
         section(SectionKind::InhibitionMechanisms, title, SectionContent::Table(table))
     }
 
     fn schild_section(&self, t: &TemplateSettings) -> ReportSection {
         let fit = self.fit();
         let est = fit.estimates();
-        let (pa2, slope) = (est.get(4).copied().unwrap_or(f64::NAN), est.get(5).copied().unwrap_or(f64::NAN));
-        let se_slope = fit.parameters.get(5).map_or(f64::NAN, |p| p.std_error);
+        // pA2 and the Schild slope are template parameters 4 and 5; where a
+        // parameter is not shared, each data set has its own slot, so look
+        // them up through the data sets' parameter map.
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for g in 0..self.outcome.map.len() {
+            let pair = (self.outcome.map[g].get(4).copied(), self.outcome.map[g].get(5).copied());
+            if let (Some(a), Some(b)) = pair
+                && !pairs.contains(&(a, b))
+            {
+                pairs.push((a, b));
+            }
+        }
+        let value = |k: usize| est.get(k).copied().unwrap_or(f64::NAN);
+        let (pa2, slope) = pairs.first().map_or((f64::NAN, f64::NAN), |&(a, b)| (value(a), value(b)));
         let name = t.second.and_then(|j| self.source_name(j)).unwrap_or_else(|| "antagonist".to_owned());
         let mut note = String::new();
-        if se_slope.is_finite() && se_slope > 0.0 && fit.df > 0 {
-            let tv = (slope - 1.0) / se_slope;
-            let p = StudentsT::new(fit.df as f64).map_or(f64::NAN, |d| 2.0 * d.sf(tv.abs()).unwrap_or(f64::NAN));
-            note = format!(
-                "Schild slope {} (SE {}); t for slope = 1: {}, p = {}. ",
-                format_number(slope, 4),
-                format_number(se_slope, 3),
-                format_number(tv, 4),
-                format_p_value(p)
-            );
+        let mut slope_slots: Vec<usize> = pairs.iter().map(|p| p.1).collect();
+        slope_slots.sort_unstable();
+        slope_slots.dedup();
+        if let [slope_slot] = slope_slots.as_slice() {
+            let slope = value(*slope_slot);
+            let se_slope = fit.parameters.get(*slope_slot).map_or(f64::NAN, |p| p.std_error);
+            if se_slope.is_finite() && se_slope > 0.0 && fit.df > 0 {
+                let tv = (slope - 1.0) / se_slope;
+                let p = StudentsT::new(fit.df as f64).map_or(f64::NAN, |d| 2.0 * d.sf(tv.abs()).unwrap_or(f64::NAN));
+                note = format!(
+                    "Schild slope {} (SE {}); t for slope = 1: {}, p = {}. ",
+                    format_number(slope, 4),
+                    format_number(se_slope, 3),
+                    format_number(tv, 4),
+                    format_p_value(p)
+                );
+            }
         }
         let schild = match &self.template_extras.schild {
             Some(Ok(s)) => s,
@@ -739,7 +766,7 @@ impl NonlinearAnalysis {
                 return section(
                     SectionKind::SchildPlot,
                     "Schild Analysis",
-                    SectionContent::Note(format!("{note}Separate EC50s could not be fitted: {e}")),
+                    SectionContent::Note(format!("{note}Dose ratios could not be found: {e}")),
                 );
             }
             None => return section(SectionKind::SchildPlot, "Schild Analysis", SectionContent::Note(note)),
@@ -752,16 +779,36 @@ impl NonlinearAnalysis {
         }
         let xs: Vec<f64> = items.iter().map(|i| i.0).collect();
         let (lo, hi) = span(&xs);
-        // Global fit: log(DR − 1) = slope·(log[B] + pA2).
-        let line = if lo.is_finite() && hi >= lo {
-            let pad = 0.25 * (hi - lo).max(0.5);
-            vec![[lo - pad, slope * (lo - pad + pa2)], [hi + pad, slope * (hi + pad + pa2)]]
-        } else {
-            Vec::new()
+        // Global fit: log(DR − 1) = slope·(log[B] + pA2), one line per data
+        // set when pA2 or the slope is not shared.
+        let line_of = |pa2: f64, slope: f64| -> Polyline {
+            if lo.is_finite() && hi >= lo {
+                let pad = 0.25 * (hi - lo).max(0.5);
+                vec![[lo - pad, slope * (lo - pad + pa2)], [hi + pad, slope * (hi + pad + pa2)]]
+            } else {
+                Vec::new()
+            }
         };
+        let line = line_of(pa2, slope);
+        let segments: Vec<Polyline> = pairs.iter().skip(1).map(|&(a, b)| line_of(value(a), value(b))).collect();
+        let pa2_text = if pairs.len() > 1 {
+            let each: Vec<String> = pairs
+                .iter()
+                .map(|&(a, b)| {
+                    let set = (0..self.outcome.map.len())
+                        .find(|&g| self.outcome.map[g].get(4) == Some(&a) && self.outcome.map[g].get(5) == Some(&b))
+                        .and_then(|g| self.groups.get(g).cloned())
+                        .unwrap_or_default();
+                    format!("{set}: pA2 {}, slope {}", format_number(value(a), 5), format_number(value(b), 4))
+                })
+                .collect();
+            each.join("; ")
+        } else {
+            format!("pA2 = {}", format_number(pa2, 5))
+        };
+        let combined = if schild.combined { " (the points combine the data sets)" } else { "" };
         note.push_str(&format!(
-            "Points: dose ratios from separate EC50s (Bottom, Top and Hill shared); line: the global Gaddum–Schild fit, pA2 = {}.",
-            format_number(pa2, 5)
+            "Points: dose ratios from separate EC50s (Bottom, Top and Hill shared){combined}; line: the global Gaddum–Schild fit, {pa2_text}."
         ));
         section(
             SectionKind::SchildPlot,
@@ -771,6 +818,7 @@ impl NonlinearAnalysis {
                 y_label: "log₁₀(dose ratio − 1)".to_owned(),
                 line: Some(line),
                 line_name: Some("Global fit".to_owned()),
+                segments,
                 annotations: Some(Annotations { groups: vec!["Dose ratio".to_owned()], items, labels: Vec::new() }),
                 ..PlotSpec::default()
             })),

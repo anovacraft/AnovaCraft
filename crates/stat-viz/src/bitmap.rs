@@ -30,6 +30,46 @@ impl Bitmap {
         self.rgba.chunks_exact(4).any(|p| p[3] != 255)
     }
 
+    /// The bitmap shrunk, if need be, so that neither side exceeds
+    /// `max_side` cells (a graphics card's largest texture side, say): each
+    /// new cell is the average of the block of cells it covers, the colours
+    /// weighted by their opacity so that transparent cells do not darken
+    /// their neighbours. A bitmap that already fits is returned unchanged,
+    /// as is any bitmap when `max_side` is 0.
+    #[must_use]
+    pub fn fit_within(self, max_side: u32) -> Self {
+        if max_side == 0 || !self.is_valid() || (self.width <= max_side && self.height <= max_side) {
+            return self;
+        }
+        let (w, h) = (self.width.min(max_side), self.height.min(max_side));
+        let (sw, sh) = (self.width as usize, self.height as usize);
+        // Source cells [edge(i), edge(i + 1)) fall into new cell i.
+        let edge = |i: u32, new: u32, old: usize| (i as usize * old) / new as usize;
+        let mut rgba = Vec::with_capacity(4 * w as usize * h as usize);
+        for y in 0..h {
+            let (y0, y1) = (edge(y, h, sh), edge(y + 1, h, sh).max(edge(y, h, sh) + 1));
+            for x in 0..w {
+                let (x0, x1) = (edge(x, w, sw), edge(x + 1, w, sw).max(edge(x, w, sw) + 1));
+                let (mut sum, mut alpha) = ([0_u64; 3], 0_u64);
+                for yy in y0..y1 {
+                    for cell in self.rgba[4 * (yy * sw + x0)..4 * (yy * sw + x1)].chunks_exact(4) {
+                        let a = u64::from(cell[3]);
+                        for (s, c) in sum.iter_mut().zip(cell) {
+                            *s += a * u64::from(*c);
+                        }
+                        alpha += a;
+                    }
+                }
+                let cells = ((y1 - y0) * (x1 - x0)) as u64;
+                for s in sum {
+                    rgba.push((s + alpha / 2).checked_div(alpha).unwrap_or(0) as u8);
+                }
+                rgba.push(((alpha + cells / 2) / cells) as u8);
+            }
+        }
+        Self { width: w, height: h, rgba }
+    }
+
     /// The bitmap as a PNG file (8-bit RGBA).
     #[must_use]
     pub fn to_png(&self) -> Vec<u8> {
@@ -130,6 +170,31 @@ pub fn zlib_compress(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grid taller than a texture may be is averaged down to fit: sizes,
+    /// block averages, and transparent cells that do not darken the colour.
+    #[test]
+    fn fit_within_averages_blocks() {
+        // 2 × 6: the rows are grey levels 0, 20, …, 100, opaque.
+        let rgba: Vec<u8> = (0..6_u8).flat_map(|r| [[20 * r, 20 * r, 20 * r, 255]; 2]).flatten().collect();
+        let b = Bitmap { width: 2, height: 6, rgba };
+        assert_eq!(b.clone().fit_within(6), b);
+        assert_eq!(b.clone().fit_within(0), b);
+        let small = b.fit_within(3);
+        assert_eq!((small.width, small.height), (2, 3));
+        assert!(small.is_valid());
+        assert_eq!(small.rgba.chunks_exact(4).map(|c| c[0]).collect::<Vec<_>>(), [10, 10, 50, 50, 90, 90]);
+        assert!(!small.has_alpha());
+        // A selected cell beside three clear ones keeps its colour at a quarter of the opacity.
+        let mut rgba = vec![0_u8; 16];
+        rgba[..4].copy_from_slice(&[200, 100, 50, 140]);
+        let sel = Bitmap { width: 1, height: 4, rgba }.fit_within(1);
+        assert_eq!(sel.rgba, [200, 100, 50, 35]);
+        // A tall table: 72 × 9,987 cells within a 2,048 limit.
+        let tall = Bitmap { width: 72, height: 9987, rgba: vec![255; 4 * 72 * 9987] }.fit_within(2048);
+        assert_eq!((tall.width, tall.height), (72, 2048));
+        assert!(tall.rgba.iter().all(|&v| v == 255));
+    }
 
     #[test]
     fn base64_round_trips_and_matches_the_rfc_examples() {

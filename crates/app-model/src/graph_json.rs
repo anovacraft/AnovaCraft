@@ -13,7 +13,8 @@
 //!   "points": { "jitter": "uniform", "jitter_width": 0.25, "fade_unselected": false },
 //!   "smoother": null, "fit": { "degree": 1, "band": true, "level": 0.95 }, "box_plot": null,
 //!   "summary": { "stat": "mean", "error_bars": "ci", "level": 0.95,
-//!                "error_look": { "color": "#334155", "width": 2, "cap": 1.5, "direction": "upper" } },
+//!                "error_look": { "color": "#334155", "width": 2, "cap": 1.5, "direction": "upper" },
+//!                "value_labels": { "show": ["mean", "sd", "se", "ci", "n"], "decimals": 2 } },
 //!   "marker": { "size": 5, "color": "#1f77b4", "shape": "square",
 //!               "levels": [ { "column": "Group", "level": "A", "color": "#d62728", "shape": "diamond" } ] },
 //!   "label_positions": [ { "panel": 0, "id": "fit/0", "at": [0.05, 0.95] } ],
@@ -21,7 +22,8 @@
 //!             "x_break": null, "y_break": [40, 950], "markup_labels": false,
 //!             "y_breaks": { "at": [[40, 950], [1200, 5000]], "mark": "zigzag",
 //!                           "segments": [{ "scale": "log10", "share": 60 }] } },
-//!   "hull": { "fill": true },
+//!   "hull": { "fill": true }, "ecdf": { "band": true, "level": 0.95 },
+//!   "line": { "connect": "x", "stat": "mean", "fill": "stacked" },
 //!   "brackets": { "test": "tukey-kramer", "label": "both", "only_significant": false, "alpha": 0.05,
 //!                 "pairs": [["A", "C"]], "thresholds": [0.05, 0.01, 0.001, 0.0001], "ns_label": true, "gap": 0.07 },
 //!   "estimation": { "interval": "bca", "resamples": 5000, "seed": 1, "level": 0.95, "reference": null },
@@ -48,16 +50,16 @@
 
 use stat_core::Result;
 use stat_data::JsonValue;
-use stat_viz::summary::{ErrorBarDirection, ErrorBarLook, ErrorBars, SummaryStat};
+use stat_viz::summary::{ErrorBarDirection, ErrorBarLook, ErrorBars, SummaryStat, ValueLabel, ValueLabels};
 use stat_viz::{
     AngleUnit, PieSettings, PolarSettings, RadarSettings, RidgelineSettings, VectorSettings, WaterfallSettings,
     WindRoseSettings,
 };
 use stat_viz::{
     AxisBreaks, AxisScale, BarElement, BarLayout, BinElement, BoxPlotElement, ColumnSwitcher, ContourElement,
-    DotPlotElement, EllipseElement, EncodingPlan, FilterCondition, FitLabels, FitLineElement, FrameOptions,
+    DotPlotElement, EcdfElement, EllipseElement, EncodingPlan, FilterCondition, FitLabels, FitLineElement, FrameOptions,
     FunctionElement, GraphAxes, GraphForm, GraphSpec, HeatmapElement, HistogramBins, HistogramElement, JitterKind,
-    LabelPosition, LegendPlacement, LineConnect, LineElement, LocalFilter, MarkShape, MarkerStyle, PointsElement,
+    LabelPosition, LegendPlacement, LineConnect, LineElement, LineFill, LocalFilter, MarkShape, MarkerStyle, PointsElement,
     ProbabilityPlotElement, Rgba, Role, SmoothMethod, SmootherElement, SummaryElement, TreemapSettings, ViolinElement,
 };
 use stat_viz::{
@@ -81,6 +83,35 @@ fn with_error_look(mut v: JsonValue, look: &ErrorBarLook) -> JsonValue {
         ));
     }
     v
+}
+
+/// `v` with a `"value_labels"` member when any summary number is written.
+fn with_value_labels(mut v: JsonValue, labels: &ValueLabels) -> JsonValue {
+    if let (JsonValue::Object(m), false) = (&mut v, labels.is_empty()) {
+        m.push((
+            "value_labels".to_owned(),
+            obj([
+                ("show", JsonValue::Array(labels.items().into_iter().map(|l| s(l.key())).collect())),
+                ("decimals", labels.decimals.map_or(JsonValue::Null, |d| JsonValue::number(f64::from(d)))),
+            ]),
+        ));
+    }
+    v
+}
+
+/// Read [`with_value_labels`]'s member (absent: none; unknown names are
+/// skipped).
+fn value_labels_from_json(l: &JsonValue) -> ValueLabels {
+    let Some(v) = l.get("value_labels").filter(|v| !matches!(v, JsonValue::Null)) else {
+        return ValueLabels::default();
+    };
+    let items: Vec<ValueLabel> = match v.get("show") {
+        Some(JsonValue::Array(a)) => a.iter().filter_map(JsonValue::as_str).filter_map(ValueLabel::from_key).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = ValueLabels::of(&items);
+    out.decimals = v.get("decimals").and_then(JsonValue::as_f64).filter(|d| d.is_finite()).map(|d| d.clamp(0.0, 10.0) as u8);
+    out
 }
 
 /// Read [`with_error_look`]'s member (absent or bad parts: the defaults).
@@ -200,9 +231,16 @@ fn layers_to_json(spec: &GraphSpec) -> Vec<(&'static str, JsonValue)> {
         (
             "summary",
             or_null(spec.summary.map(|p| {
-                with_error_look(
-                    obj([("stat", s(&p.stat.key())), ("error_bars", s(p.error_bars.key())), ("level", number(p.level))]),
-                    &p.error_look,
+                with_value_labels(
+                    with_error_look(
+                        obj([
+                            ("stat", s(&p.stat.key())),
+                            ("error_bars", s(p.error_bars.key())),
+                            ("level", number(p.level)),
+                        ]),
+                        &p.error_look,
+                    ),
+                    &p.value_labels,
                 )
             })),
         ),
@@ -227,19 +265,27 @@ fn layers_to_json(spec: &GraphSpec) -> Vec<(&'static str, JsonValue)> {
         (
             "bars",
             or_null(spec.bars.map(|p| {
-                with_error_look(
-                    obj([
-                        ("stat", s(&p.stat.key())),
-                        ("layout", s(p.layout.key())),
-                        ("error_bars", s(p.error_bars.key())),
-                        ("level", number(p.level)),
-                        ("labels", b(p.labels)),
-                    ]),
-                    &p.error_look,
+                with_value_labels(
+                    with_error_look(
+                        obj([
+                            ("stat", s(&p.stat.key())),
+                            ("layout", s(p.layout.key())),
+                            ("error_bars", s(p.error_bars.key())),
+                            ("level", number(p.level)),
+                            ("labels", b(p.labels)),
+                        ]),
+                        &p.error_look,
+                    ),
+                    &p.value_labels,
                 )
             })),
         ),
-        ("line", or_null(spec.line.map(|p| obj([("connect", s(p.connect.key())), ("stat", s(&p.stat.key()))])))),
+        (
+            "line",
+            or_null(spec.line.map(|p| {
+                obj([("connect", s(p.connect.key())), ("stat", s(&p.stat.key())), ("fill", s(p.fill.key()))])
+            })),
+        ),
         ("heatmap", or_null(spec.heatmap.map(|p| obj([("stat", s(&p.stat.key())), ("labels", b(p.labels))])))),
         (
             "histogram",
@@ -261,6 +307,7 @@ fn layers_to_json(spec: &GraphSpec) -> Vec<(&'static str, JsonValue)> {
                 }),
             ),
         ),
+        ("ecdf", or_null(spec.ecdf.map(|e| obj([("band", b(e.band)), ("level", number(e.level))])))),
         (
             "form",
             match spec.form {
@@ -738,6 +785,7 @@ pub fn graph_from_json(v: &JsonValue) -> Result<GraphSpec> {
                 .unwrap_or_default(),
             level: f(l, "level", 0.95).clamp(0.5, 0.999),
             error_look: error_look_from_json(l),
+            value_labels: value_labels_from_json(l),
         }),
         ellipse: layer("ellipse").map(|l| EllipseElement {
             levels: probabilities(l, "levels", &EllipseElement::default().levels),
@@ -762,10 +810,12 @@ pub fn graph_from_json(v: &JsonValue) -> Result<GraphSpec> {
             level: f(l, "level", 0.95).clamp(0.5, 0.999),
             labels: b(l, "labels", false),
             error_look: error_look_from_json(l),
+            value_labels: value_labels_from_json(l),
         }),
         line: layer("line").map(|l| LineElement {
             connect: l.get("connect").and_then(JsonValue::as_str).and_then(LineConnect::from_key).unwrap_or_default(),
             stat: stat(l, SummaryStat::Mean),
+            fill: l.get("fill").and_then(JsonValue::as_str).and_then(LineFill::from_key).unwrap_or_default(),
         }),
         heatmap: layer("heatmap")
             .map(|l| HeatmapElement { stat: stat(l, SummaryStat::Mean), labels: b(l, "labels", true) }),
@@ -790,6 +840,8 @@ pub fn graph_from_json(v: &JsonValue) -> Result<GraphSpec> {
             band: b(l, "band", true),
             level: f(l, "level", 0.95).clamp(0.5, 0.999),
         }),
+        ecdf: layer("ecdf")
+            .map(|l| EcdfElement { band: b(l, "band", false), level: f(l, "level", 0.95).clamp(0.5, 0.999) }),
         legend: v.get("legend").and_then(JsonValue::as_str).and_then(LegendPlacement::from_key).unwrap_or_default(),
         form: match layer("form").and_then(|l| l.get("kind")).and_then(JsonValue::as_str) {
             Some("treemap") => {
@@ -801,6 +853,7 @@ pub fn graph_from_json(v: &JsonValue) -> Result<GraphSpec> {
             }
             Some("parallel") => GraphForm::Parallel,
             Some("multi-vari") => GraphForm::MultiVari,
+            Some("margins") => GraphForm::Margins,
             Some("scatter-matrix") => GraphForm::ScatterMatrix,
             Some("cluster-map") => {
                 let l = layer("form").expect("present");
@@ -1010,6 +1063,45 @@ mod tests {
     }
 
     #[test]
+    fn ecdf_and_line_fill_round_trip() {
+        let spec = GraphSpec {
+            encoding: EncodingPlan { x: vec!["Dose".into()], ..Default::default() },
+            ecdf: Some(EcdfElement { band: true, level: 0.9 }),
+            line: Some(LineElement { connect: LineConnect::XOrder, fill: LineFill::Stacked, ..LineElement::default() }),
+            ..GraphSpec::default()
+        };
+        assert_eq!(graph_from_json(&graph_to_json(&spec)).unwrap(), spec);
+        // Files without the new members read as before.
+        let old = graph_from_json(&stat_data::parse_json(r#"{"encoding": {"x": ["Dose"]}, "line": {"connect": "x"}}"#).unwrap()).unwrap();
+        assert_eq!((old.line.unwrap().fill, old.ecdf), (LineFill::None, None));
+    }
+
+    #[test]
+    fn summary_value_labels_round_trip() {
+        let mut labels = ValueLabels::of(&[ValueLabel::Mean, ValueLabel::StdDev, ValueLabel::Confidence]);
+        labels.decimals = Some(3);
+        let spec = GraphSpec {
+            encoding: EncodingPlan { x: vec!["Dose".into()], y: vec!["Response".into()], ..Default::default() },
+            summary: Some(SummaryElement { value_labels: labels, ..SummaryElement::default() }),
+            bars: Some(BarElement {
+                value_labels: ValueLabels::of(&[ValueLabel::Plotted, ValueLabel::Count]),
+                ..BarElement::default()
+            }),
+            ..GraphSpec::default()
+        };
+        let json = graph_to_json(&spec);
+        let back = graph_from_json(&json).unwrap();
+        assert_eq!(back, spec);
+        let text = pipeline_text(&spec);
+        let compact: String = text.split_whitespace().collect();
+        assert!(compact.contains(r#""show":["mean","sd","ci"]"#), "{text}");
+        // Without labels nothing is written, and older graphs read as none.
+        let plain = GraphSpec { summary: Some(SummaryElement::default()), ..spec.clone() };
+        assert!(!pipeline_text(&GraphSpec { bars: None, ..plain.clone() }).contains("value_labels"));
+        assert!(graph_from_json(&graph_to_json(&plain)).unwrap().summary.unwrap().value_labels.is_empty());
+    }
+
+    #[test]
     fn marker_style_and_moved_labels_round_trip() {
         let mut spec = GraphSpec {
             encoding: EncodingPlan { x: vec!["a".into()], y: vec!["b".into()], ..Default::default() },
@@ -1137,6 +1229,7 @@ mod tests {
             GraphForm::Waterfall(WaterfallSettings { total: false, labels: false }),
             GraphForm::Ridgeline(RidgelineSettings { height: 220, rug: false }),
             GraphForm::VectorField(VectorSettings { scale: 250 }),
+            GraphForm::Margins,
         ] {
             let spec = GraphSpec {
                 encoding: EncodingPlan { x: vec!["a".into(), "b".into()], ..Default::default() },

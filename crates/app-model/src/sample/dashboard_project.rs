@@ -176,7 +176,7 @@ pub fn greenhouse_project() -> ProjectFile {
         name: None,
         folders: Vec::new(),
         notes: "Fertilizer trial: plant heights with the greenhouse climate log from the same weeks.\n\
-                The dashboard links both tables; select plants or hours in any tile to see them everywhere."
+                The dashboard links both tables; select plants or weeks in any tile to see them everywhere."
             .to_owned(),
     }
 }

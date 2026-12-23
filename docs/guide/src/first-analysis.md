@@ -23,7 +23,7 @@ any data of your own.
    beside the table (the **Results** tab above shows the reports alone). The
    *Summary by Group* table gives each fertilizer's average height. The
    *Tests of Equal Centers* table asks whether those averages differ by
-   more than chance: a small *p-value* (below 0.05, marked ★) says they
+   more than chance: a small *p-value* (below 0.05, marked with \*) says they
    do. Further down, *All Pairs* says which fertilizers differ from which,
    and a plot shows every plant's height by group. See the
    [Glossary](glossary.md) for the words in the report.

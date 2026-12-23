@@ -293,3 +293,29 @@ fn open_tables_are_found_and_changed() {
     assert_eq!(excluded, &[1]);
     assert!(reports.is_empty(), "the report was closed");
 }
+
+/// A report put back in another place than the replay has it is noted
+/// once, not on every later sync; a table name with a line break stays in
+/// its comment.
+#[test]
+fn a_reordered_report_is_noted_once() {
+    let (_, mut table, reports) = norris();
+    table.set_name("two\nlines");
+    let n = table.n_rows();
+    let report = reports[0].clone();
+    let mut doc = Doc::new(3, table, RowStateManager::new(n), vec![(1, report.clone()), (2, report.clone())]);
+    let mut recorder = Recorder::new();
+    recorder.existing(3, 0, true, true, &doc.table, &doc.rows, &doc.reports);
+    // Remove the second report, then put it back where it was (as Undo
+    // does): the replay adds it at the top, so the orders differ.
+    let second = doc.reports.remove(1);
+    doc.sync(&mut recorder);
+    doc.reports.push(second);
+    for _ in 0..5 {
+        doc.sync(&mut recorder);
+    }
+    let script = recorder.script();
+    assert_eq!(script.matches("different order").count(), 1, "{script}");
+    assert!(script.lines().all(|l| l != "lines"), "{script}");
+    assert!(script.contains("// two lines"), "{script}");
+}

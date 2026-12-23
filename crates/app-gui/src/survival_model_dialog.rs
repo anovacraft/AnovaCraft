@@ -1,4 +1,4 @@
-//! Dialogs for Reliability ▸ Proportional hazards… and Reliability ▸
+//! Dialogs for Reliability ▸ Life data with predictors ▸ Proportional hazards… and Reliability ▸
 //! Parametric survival regression…: failure times with censoring,
 //! predictors and their effects (interactions and powers, kept
 //! hierarchical), and the model's options.
@@ -105,18 +105,14 @@ impl EffectsDraft {
                 .collect::<Vec<_>>()
                 .join(" × ")
         };
-        egui::ScrollArea::vertical().id_salt((salt, "effects")).max_height(kit::em(ui) * 6.0).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for e in &candidates {
-                    let mut on = self.effects.contains(e);
-                    if ui.checkbox(&mut on, label(e)).changed() {
-                        set_effect(&mut self.effects, e, on, self.hierarchical);
-                    }
-                }
-            });
-        });
+        let height = kit::em(ui) * 6.0;
+        for (e, on) in
+            crate::model_dialog::effect_checkboxes(ui, (salt, "effects"), &candidates, &self.effects, &label, height, true)
+        {
+            set_effect(&mut self.effects, &e, on, self.hierarchical);
+        }
         if ui
-            .checkbox(&mut self.hierarchical, "Keep the model hierarchical")
+            .add(crate::dialog_kit::CheckBox::new(&mut self.hierarchical, "Keep the model hierarchical"))
             .on_hover_text(
                 "Adding an interaction or power adds the effects it is built from; removing an effect removes the \
                  interactions and powers built on it",

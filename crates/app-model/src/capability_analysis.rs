@@ -175,7 +175,7 @@ struct GroupStudy {
     /// Normal-theory indices, or why they could not be computed.
     result: std::result::Result<Capability, String>,
     /// Percentile-based `Ppk` of a non-normal model.
-    percentile_ppk: Option<std::result::Result<f64, String>>,
+    percentile_ppk: Option<std::result::Result<(f64, String), String>>,
     /// Share of values outside the limits (%).
     out_of_spec: f64,
 }
@@ -184,7 +184,7 @@ impl GroupStudy {
     /// The Ppk the chart shows (the model's for a non-normal model).
     fn ppk(&self) -> Option<f64> {
         match &self.percentile_ppk {
-            Some(p) => p.as_ref().ok().copied(),
+            Some(p) => p.as_ref().ok().map(|p| p.0),
             None => self.result.as_ref().ok().map(|c| c.overall.cpk),
         }
     }
@@ -205,7 +205,6 @@ pub struct CapabilityAnalysis {
     bootstrap: Option<std::result::Result<BootstrapIntervals, String>>,
     n_missing: usize,
     n_excluded: usize,
-    exclusion_revision: u64,
     /// Name of the by column and its groups' studies.
     groups: Option<(String, Vec<GroupStudy>)>,
     n_rows: usize,
@@ -279,7 +278,7 @@ impl CapabilityAnalysis {
                             CapabilityModel::Normal => None,
                             model => Some(
                                 percentile_capability(&x, &request.limits, model)
-                                    .map(|p| p.ppk)
+                                    .map(|p| (p.ppk, Self::family_name(&p)))
                                     .map_err(|e| e.to_string()),
                             ),
                         };
@@ -306,7 +305,6 @@ impl CapabilityAnalysis {
             data,
             result,
             n_missing: table.n_rows() - present.len(),
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -326,12 +324,6 @@ impl CapabilityAnalysis {
     #[must_use]
     pub fn percentile(&self) -> Option<&PercentileCapability> {
         self.percentile.as_ref()
-    }
-
-    /// `true` if row exclusion has changed since the study was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Bootstrap intervals of the percentile-based indices, or why they could
@@ -423,11 +415,19 @@ impl CapabilityAnalysis {
 
     /// Indices of each group of the by column.
     fn group_table(&self, by: &str, groups: &[GroupStudy]) -> ReportSection {
-        let model = self.percentile.as_ref().map(Self::model_name);
-        let mut header: Vec<String> =
-            [by, "N", "Mean", "SD (overall)", "Cp", "Cpk", "Pp", "Ppk", "Out of spec (%)"].map(str::to_owned).into();
+        let model = self.group_model_name();
+        // With a Box–Cox power every group's mean and SD are of the
+        // transformed values, as in the summary.
+        let scale = if self.request.box_cox.is_some() { " (transformed scale)" } else { "" };
+        let mut header: Vec<String> = vec![by.to_owned(), "N".to_owned(), format!("Mean{scale}"), format!("SD (overall){scale}")];
+        header.extend(["Cp", "Cpk", "Pp", "Ppk", "Out of spec (%)"].map(str::to_owned));
+        // Best fit and Johnson choose the family again in every group.
+        let per_group_family = matches!(self.request.model, CapabilityModel::BestFit | CapabilityModel::Johnson);
         if let Some(m) = &model {
             header.push(format!("Ppk ({m})"));
+            if per_group_family {
+                header.push("Family".to_owned());
+            }
         }
         let failed = groups.iter().any(|g| g.result.is_err() || matches!(g.percentile_ppk, Some(Err(_))));
         if failed {
@@ -454,9 +454,17 @@ impl CapabilityAnalysis {
             }
             cells.push(f(g.out_of_spec.is_finite().then_some(g.out_of_spec)));
             match &g.percentile_ppk {
-                Some(Ok(v)) => cells.push(f(Some(*v))),
+                Some(Ok((v, family))) => {
+                    cells.push(f(Some(*v)));
+                    if per_group_family {
+                        cells.push(family.clone());
+                    }
+                }
                 Some(Err(e)) => {
                     cells.push("—".to_owned());
+                    if per_group_family {
+                        cells.push("—".to_owned());
+                    }
                     notes.push(e.clone());
                 }
                 None => {}
@@ -493,8 +501,8 @@ impl CapabilityAnalysis {
         let ppk = |v: f64| format_number(v, 3);
         let items = shown.iter().enumerate().map(|(i, s)| (x(i), s.1, ppk(s.1), 0)).collect();
         let labels = vec![(hi, 1.0, "1".to_owned()), (hi, 1.33, "1.33".to_owned())];
-        let name = match &self.percentile {
-            Some(p) => format!("Ppk ({})", Self::model_name(p)),
+        let name = match self.group_model_name() {
+            Some(m) => format!("Ppk ({m})"),
             None => "Ppk".to_owned(),
         };
         section(
@@ -509,6 +517,26 @@ impl CapabilityAnalysis {
                 ..PlotSpec::default()
             })),
         )
+    }
+
+    /// Name of the model for the by-group columns. Best fit and Johnson
+    /// choose a family in each group, so their name does not name the
+    /// family the whole sample chose.
+    fn group_model_name(&self) -> Option<String> {
+        match self.request.model {
+            CapabilityModel::BestFit => Some("best fit by AIC".to_owned()),
+            CapabilityModel::Johnson => Some("Johnson".to_owned()),
+            _ => self.percentile.as_ref().map(Self::model_name),
+        }
+    }
+
+    /// The family one fit used, without how it was chosen.
+    fn family_name(p: &PercentileCapability) -> String {
+        match &p.source {
+            PercentileSource::Fitted(f) => f.family.label().to_owned(),
+            PercentileSource::Johnson(j) => format!("Johnson {}", j.family.label()),
+            PercentileSource::Sample => "sample percentiles".to_owned(),
+        }
     }
 
     /// Name of the model as fitted (the chosen family for best fit).
@@ -743,6 +771,7 @@ impl CapabilityAnalysis {
         let rows: Vec<Vec<usize>> = groups.iter().map(|g| g.iter().map(|d| d.0).collect()).collect();
         let spec = |c: &VaryingChart, rules: RuleSet, moving: bool| -> ControlChartSpec {
             let violations = c.violations(&rules.rules(), &chart.phases);
+            let at = crate::control_chart::violations_by_point(&violations, c.values.len());
             let points = c
                 .values
                 .iter()
@@ -750,8 +779,7 @@ impl CapabilityAnalysis {
                 .filter_map(|(i, v)| {
                     let value = (*v)?;
                     let first = if moving { i.saturating_sub(1) } else { i };
-                    let mut numbers: Vec<u8> =
-                        violations.iter().filter(|x| x.index == i).map(|x| x.rule.number()).collect();
+                    let mut numbers: Vec<u8> = at[i].iter().map(|x| x.rule.number()).collect();
                     numbers.dedup();
                     Some(ChartPoint {
                         sample: i + 1,
@@ -863,8 +891,20 @@ impl CapabilityAnalysis {
             return s;
         }
         let n = self.data.len() as f64;
-        let mean = self.data.iter().map(|d| d.1).sum::<f64>() / n;
-        let sd = (self.data.iter().map(|d| (d.1 - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+        let raw: Vec<f64> = self.data.iter().map(|d| d.1).collect();
+        // With a Box–Cox power the study assumes normality of the
+        // transformed values: fit the normal line to them and map its
+        // quantiles back, so the points keep their own units and the
+        // limits stay where they are.
+        let lambda = self.request.box_cox;
+        let scale = lambda.and_then(|l| stat_core::box_cox::box_cox_transform(&raw, l).ok().map(|t| (l, t)));
+        let analysed = scale.as_ref().map_or(&raw, |(_, t)| t);
+        let mean = analysed.iter().sum::<f64>() / n;
+        let sd = (analysed.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+        let back = |q: f64| match &scale {
+            Some((l, _)) => stat_core::box_cox::box_cox_inverse(q, *l),
+            None => q,
+        };
         let mut sorted = self.data.clone();
         sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
         let normal = Normal::standard();
@@ -873,16 +913,21 @@ impl CapabilityAnalysis {
             .enumerate()
             .filter_map(|(i, &(row, y))| {
                 let z = normal.quantile((i as f64 + 0.7) / (n + 0.4)).ok()?;
-                Some(RowPoint { row, x: mean + sd * z, y })
+                let x = back(mean + sd * z);
+                x.is_finite().then_some(RowPoint { row, x, y })
             })
             .collect();
+        let x_label = match &scale {
+            Some((l, _)) => format!("Normal quantile of Box–Cox (λ = {}) values, back-transformed", format_number(*l, 3)),
+            None => "Normal quantile (sample mean and SD)".to_owned(),
+        };
         let line = identity_line(&points);
         let (segments, labels) = self.limit_lines(&points);
         section(
             SectionKind::CapabilityProbabilityPlot,
             "Normal Probability Plot",
             SectionContent::Plot(Box::new(PlotSpec {
-                x_label: "Normal quantile (sample mean and SD)".to_owned(),
+                x_label,
                 y_label: self.name.clone(),
                 points,
                 line,
@@ -1341,4 +1386,68 @@ mod tests {
         // The by column must differ from the measurement.
         assert!(CapabilityAnalysis::run(&t, &rows, &CapabilityRequest { by: Some(0), ..request }).is_err());
     }
+
+    /// Best fit chooses a family in each group, so the by-group table names
+    /// each group's family and its header names none (fix-plan D26, 227).
+    #[test]
+    fn best_fit_by_group_names_each_groups_family() {
+        // Group A: Weibull quantiles (shape 1.5); group B: lognormal quantiles.
+        let p = |i: usize| (i as f64 - 0.5) / 40.0;
+        let mut v: Vec<f64> = (1..=40).map(|i| 4.0 * (-(-p(i)).ln_1p()).powf(1.0 / 1.5)).collect();
+        let normal = Normal::standard();
+        v.extend((1..=40).map(|i| (1.0 + 0.6 * normal.quantile(p(i)).unwrap()).exp()));
+        let g: Vec<String> = (0..80).map(|i| if i < 40 { "A" } else { "B" }.to_owned()).collect();
+        let t = DataTable::new("t", vec![Column::numeric("y", v.clone()), Column::text("g", g)]).unwrap();
+        let rows = RowStateManager::new(80);
+        let limits = SpecLimits { lower: None, upper: Some(30.0), target: None };
+        let request = CapabilityRequest { model: CapabilityModel::BestFit, by: Some(1), ..CapabilityRequest::new(0, limits) };
+        let a = CapabilityAnalysis::run(&t, &rows, &request).unwrap();
+        let s = a.sections();
+        let table = s.iter().find(|x| x.kind == SectionKind::CapabilityByGroup).unwrap();
+        let SectionContent::Table(tab) = &table.content else { panic!() };
+        assert!(tab.columns.contains(&"Ppk (best fit by AIC)".to_owned()), "{:?}", tab.columns);
+        let family = tab.columns.iter().position(|c| c == "Family").unwrap();
+        for (r, vals) in [(0, &v[..40]), (1, &v[40..])] {
+            let own = percentile_capability(vals, &limits, CapabilityModel::BestFit).unwrap();
+            assert_eq!(tab.rows[r][family], CapabilityAnalysis::family_name(&own));
+        }
+        let chart = s.iter().find(|x| x.kind == SectionKind::CapabilityByGroupChart).unwrap();
+        assert_eq!(chart.title, "Ppk (best fit by AIC) by g");
+    }
+
+    /// With Box–Cox the by-group mean and SD say they are on the transformed
+    /// scale (228), and the probability plot tests the transformed values
+    /// (229): lognormal data lie on the line after a log transform.
+    #[test]
+    fn box_cox_group_scale_and_probability_plot() {
+        let normal = Normal::standard();
+        let v: Vec<f64> =
+            (0..40).map(|i| (4.6 + 0.5 * normal.quantile((f64::from(i) + 0.7) / 40.4).unwrap()).exp()).collect();
+        let g: Vec<String> = (0..40).map(|i| if i % 2 == 0 { "A" } else { "B" }.to_owned()).collect();
+        let t = DataTable::new("t", vec![Column::numeric("y", v.clone()), Column::text("g", g)]).unwrap();
+        let rows = RowStateManager::new(40);
+        let limits = SpecLimits { lower: Some(20.0), upper: Some(600.0), target: None };
+        let request = CapabilityRequest {
+            box_cox: Some(0.0),
+            by: Some(1),
+            probability_plot: true,
+            ..CapabilityRequest::new(0, limits)
+        };
+        let a = CapabilityAnalysis::run(&t, &rows, &request).unwrap();
+        let s = a.sections();
+        let SectionContent::Table(tab) = &s.iter().find(|x| x.kind == SectionKind::CapabilityByGroup).unwrap().content
+        else {
+            panic!()
+        };
+        assert_eq!(tab.columns[2], "Mean (transformed scale)");
+        assert_eq!(tab.columns[3], "SD (overall) (transformed scale)");
+        let plot = s.iter().find(|x| x.kind == SectionKind::CapabilityProbabilityPlot).unwrap();
+        let SectionContent::Plot(plot) = &plot.content else { panic!() };
+        assert!(plot.x_label.contains("Box–Cox"), "{}", plot.x_label);
+        // Exactly lognormal quantiles: every point sits on y = x after the
+        // transform, while the raw-scale normal line would miss by ~30%.
+        let worst = plot.points.iter().map(|p| ((p.x - p.y) / p.y).abs()).fold(0.0, f64::max);
+        assert!(worst < 0.05, "largest relative gap {worst}");
+    }
+
 }

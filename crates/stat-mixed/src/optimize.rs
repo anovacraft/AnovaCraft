@@ -202,12 +202,12 @@ pub(crate) fn bfgs(f: &mut dyn FnMut(&[f64]) -> f64, x0: &[f64], lower: &[f64], 
         let mut d: Vec<f64> = (0..n)
             .map(|i| if free[i] { -(0..n).filter(|&j| free[j]).map(|j| h.get(i, j) * g[j]).sum::<f64>() } else { 0.0 })
             .collect();
-        let mut slope: f64 = d.iter().zip(&g).map(|(a, b)| a * b).sum();
+        let slope: f64 = d.iter().zip(&g).map(|(a, b)| a * b).sum();
         if slope >= 0.0 {
+            // Not a descent direction: restart from the gradient.
             h = Square::identity(n);
             fresh = true;
             d = (0..n).map(|i| if free[i] { -g[i] } else { 0.0 }).collect();
-            slope = d.iter().zip(&g).map(|(a, b)| a * b).sum();
         }
         // First step from an identity metric: keep it modest.
         let dn = d.iter().map(|v| v.abs()).fold(0.0, f64::max);
@@ -225,7 +225,6 @@ pub(crate) fn bfgs(f: &mut dyn FnMut(&[f64]) -> f64, x0: &[f64], lower: &[f64], 
             }
             t *= 0.5;
         }
-        let _ = slope;
         let Some((xn, fnew)) = accepted else {
             if fresh {
                 converged = true;
@@ -277,12 +276,17 @@ pub(crate) fn bfgs(f: &mut dyn FnMut(&[f64]) -> f64, x0: &[f64], lower: &[f64], 
 }
 
 /// Finite-difference Hessian of `f` at `x` over the coordinates `vary`
-/// (central differences; coordinates closer than one step to their lower
+/// (central differences; coordinates closer than two steps to their lower
 /// bound use forward differences).
+///
+/// Each step starts at `10⁻⁴·max(|xᵢ|, 0.1)` and is then cut to a hundredth
+/// of the coordinate's own curvature scale `1/√|∂²f/∂xᵢ²|` when that is
+/// smaller, so the result does not depend on the data's units: a residual
+/// SD of 10⁻⁵, or a slope of 10⁻⁶ on a covariate of size 10⁶, would
+/// otherwise be differenced with steps as large as the parameter itself.
 pub(crate) fn hessian(f: &mut dyn FnMut(&[f64]) -> f64, x: &[f64], lower: &[f64], vary: &[usize]) -> Square {
     let m = vary.len();
     let mut out = Square::zeros(m);
-    let steps: Vec<f64> = vary.iter().map(|&i| 1e-4 * x[i].abs().max(0.1)).collect();
     let f0 = f(x);
     let shifted = |f: &mut dyn FnMut(&[f64]) -> f64, moves: &[(usize, f64)]| -> f64 {
         let mut p = x.to_vec();
@@ -291,6 +295,21 @@ pub(crate) fn hessian(f: &mut dyn FnMut(&[f64]) -> f64, x: &[f64], lower: &[f64]
         }
         f(&p)
     };
+    let mut steps: Vec<f64> = vary.iter().map(|&i| 1e-4 * x[i].abs().max(0.1)).collect();
+    for (&i, h) in vary.iter().zip(steps.iter_mut()) {
+        for _ in 0..4 {
+            let curvature = if x[i] - 2.0 * *h < lower[i] {
+                (shifted(f, &[(i, 2.0 * *h)]) - 2.0 * shifted(f, &[(i, *h)]) + f0) / (*h * *h)
+            } else {
+                (shifted(f, &[(i, *h)]) - 2.0 * f0 + shifted(f, &[(i, -*h)])) / (*h * *h)
+            };
+            let natural = 1e-2 / curvature.abs().sqrt();
+            if !(natural.is_finite() && natural < 0.5 * *h) {
+                break;
+            }
+            *h = natural;
+        }
+    }
     // Offsets: centred at x, or at x + 2h where a bound is near (forward).
     let forward: Vec<bool> = vary.iter().zip(&steps).map(|(&i, &h)| x[i] - 2.0 * h < lower[i]).collect();
     for a in 0..m {

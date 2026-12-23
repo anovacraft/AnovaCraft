@@ -207,6 +207,7 @@ fn data() -> Vec<Vec<f64>> {
 }
 
 fn assert_close(found: f64, expected: f64, tol: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, found, expected, tol * (1.0 + expected.abs()));
     assert!((found - expected).abs() <= tol * (1.0 + expected.abs()), "{what}: {found} vs {expected}");
 }
 

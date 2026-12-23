@@ -25,7 +25,7 @@
 use stat_core::discrete::beta_quantile;
 use stat_core::{ContinuousDistribution, FisherSnedecor, Result, StatError};
 
-use crate::spd::{cholesky, covariance, mean_vector, quadratic_form};
+use crate::spd::{covariance, mean_vector, quadratic_form};
 
 /// Distances of every observation.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +128,8 @@ pub fn outlier_distances(rows: &[Vec<f64>]) -> Result<OutlierDistances> {
     }
     let mean = mean_vector(rows, p);
     let cov = covariance(rows, &mean);
-    let l = cholesky(&cov).ok_or_else(|| StatError::InvalidArgument {
+    let scales = stat_core::eigen::column_scales(rows, p);
+    let l = stat_core::eigen::covariance_cholesky(&cov, &scales).ok_or_else(|| StatError::InvalidArgument {
         message: "the covariance matrix is singular: a column is constant or a combination of the others".to_owned(),
     })?;
     let squared = rows
@@ -155,6 +156,30 @@ mod tests {
             vec![7.0, 9.0],
             vec![8.0, 2.0],
         ]
+    }
+
+    /// Distances do not depend on the variables' units: one column in
+    /// units 1e10 times larger and another 1e-6 times smaller give the same
+    /// distances (they were refused as singular when the pivot test used the
+    /// largest variance).
+    #[test]
+    fn distances_do_not_depend_on_units() {
+        let base = outlier_distances(&data()).unwrap().mahalanobis();
+        let scaled: Vec<Vec<f64>> = data().iter().map(|r| vec![r[0] * 1e10, r[1] * 1e-6]).collect();
+        let d = outlier_distances(&scaled).unwrap().mahalanobis();
+        for (a, b) in d.iter().zip(&base) {
+            assert!((a - b).abs() <= 1e-9 * b, "{a} vs {b}");
+        }
+    }
+
+    /// A column of 0.1 that varies only in its last bit (a variance near
+    /// 10⁻³⁴, which the relative pivot test accepts) is constant: refused.
+    #[test]
+    fn rounding_only_column_is_constant() {
+        let next = f64::from_bits(0.1_f64.to_bits() + 1);
+        let rows: Vec<Vec<f64>> =
+            data().iter().enumerate().map(|(i, r)| vec![r[0], r[1], if i % 3 == 0 { next } else { 0.1 }]).collect();
+        assert!(outlier_distances(&rows).is_err());
     }
 
     #[test]

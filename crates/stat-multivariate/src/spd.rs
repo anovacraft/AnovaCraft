@@ -28,30 +28,11 @@ pub(crate) fn covariance(rows: &[Vec<f64>], mean: &[f64]) -> Vec<Vec<f64>> {
 }
 
 /// Lower Cholesky factor of a symmetric matrix, or `None` when it is not
-/// numerically positive definite (a pivot at or below `1e-12` of the
-/// largest diagonal element, so near-singular matrices are refused rather
-/// than inverted inaccurately).
+/// numerically positive definite (a pivot at or below `1e-12` of its own
+/// diagonal element, so near-singular matrices are refused rather than
+/// inverted inaccurately, whatever the variables' units).
 pub(crate) fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let p = a.len();
-    let scale = a.iter().enumerate().map(|(i, r)| r[i].abs()).fold(0.0_f64, f64::max);
-    if !(scale > 0.0 && scale.is_finite()) {
-        return None;
-    }
-    let mut l = vec![vec![0.0; p]; p];
-    for i in 0..p {
-        for j in 0..=i {
-            let s = a[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
-            if i == j {
-                if s <= 1e-12 * scale || !s.is_finite() {
-                    return None;
-                }
-                l[i][i] = s.sqrt();
-            } else {
-                l[i][j] = s / l[j][j];
-            }
-        }
-    }
-    Some(l)
+    stat_core::eigen::cholesky(a)
 }
 
 /// Solve `L z = d` (forward substitution).
@@ -68,6 +49,17 @@ pub(crate) fn quadratic_form(l: &[Vec<f64>], d: &[f64]) -> f64 {
     forward(l, d).iter().map(|z| z * z).sum()
 }
 
+/// Solve `Lᵀ x = z` (back substitution).
+pub(crate) fn backward(l: &[Vec<f64>], z: &[f64]) -> Vec<f64> {
+    let n = z.len();
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let s: f64 = (i + 1..n).map(|k| l[k][i] * x[k]).sum();
+        x[i] = (z[i] - s) / l[i][i];
+    }
+    x
+}
+
 /// `A⁻¹` from the Cholesky factor `L` of `A`: column `j` solves
 /// `L Lᵀ x = eⱼ`.
 pub(crate) fn inverse(l: &[Vec<f64>]) -> Vec<Vec<f64>> {
@@ -76,12 +68,7 @@ pub(crate) fn inverse(l: &[Vec<f64>]) -> Vec<Vec<f64>> {
     for j in 0..p {
         let mut e = vec![0.0; p];
         e[j] = 1.0;
-        let z = forward(l, &e);
-        // Back substitution Lᵀ x = z.
-        let mut x = vec![0.0; p];
-        for i in (0..p).rev() {
-            x[i] = (z[i] - (i + 1..p).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
-        }
+        let x = backward(l, &forward(l, &e));
         for i in 0..p {
             inv[i][j] = x[i];
         }
@@ -108,5 +95,18 @@ mod tests {
         // [1, 1] A⁻¹ [1, 1]ᵀ = (3 − 4 + 4) / 8 = 0.375.
         assert!((quadratic_form(&l, &[1.0, 1.0]) - 0.375).abs() < 1e-15);
         assert!(cholesky(&[vec![1.0, 1.0], vec![1.0, 1.0]]).is_none(), "singular");
+    }
+
+    /// Rescaling a column does not change whether the matrix is accepted
+    /// (fix-plan D28, 244): diag(10⁸, 10⁻⁸) · A · diag(10⁸, 10⁻⁸) is as
+    /// well conditioned as A after scaling, so it is factored.
+    #[test]
+    fn pivot_test_is_unit_free() {
+        let (u, v) = (1e8, 1e-8);
+        let a = vec![vec![4.0 * u * u, 2.0 * u * v], vec![2.0 * u * v, 3.0 * v * v]];
+        let l = cholesky(&a).expect("positive definite in any units");
+        assert!((l[1][1] / v - 2.0_f64.sqrt()).abs() < 1e-12);
+        let singular = vec![vec![u * u, u * v], vec![u * v, v * v]];
+        assert!(cholesky(&singular).is_none(), "still singular");
     }
 }

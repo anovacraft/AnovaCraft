@@ -39,8 +39,10 @@ pub enum RawFile {
 pub fn decode_text(bytes: Vec<u8>) -> (String, Option<String>) {
     let utf16 = |little: bool, body: &[u8]| -> String {
         let units = body
-            .chunks_exact(2)
-            .map(|p| if little { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) });
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&p| if little { u16::from_le_bytes(p) } else { u16::from_be_bytes(p) });
         char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
     };
     match bytes.as_slice() {
@@ -72,7 +74,7 @@ pub fn decode_text(bytes: Vec<u8>) -> (String, Option<String>) {
 }
 
 /// The character Windows-1252 assigns to `b` (Latin-1 apart from 0x80–0x9F).
-fn windows_1252(b: u8) -> char {
+pub(crate) fn windows_1252(b: u8) -> char {
     const HIGH: [char; 32] = [
         '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘',
         '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
@@ -128,6 +130,10 @@ pub fn open_path(path: &Path) -> Result<Vec<Opened>, String> {
     if kind == FileKind::Spreadsheet {
         return read_workbook(path, &name);
     }
+    if let FileKind::Foreign(format) = kind {
+        let tables = crate::foreign_data::read_foreign_path(format, path, &name)?;
+        return Ok(tables.into_iter().map(|(t, notes)| Opened::Table(t, notes)).collect());
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
     let (text, note) = decode_text(bytes);
     let mut opened = read_text_file(kind, &name, &text).map_err(|e| e.to_string())?;
@@ -143,18 +149,34 @@ pub fn open_path(path: &Path) -> Result<Vec<Opened>, String> {
 /// workbook `sheet` (one sheet by name), or `sheets` (a list of names;
 /// all non-empty sheets when left out) with `stack` (true to stack them
 /// into one table) and `sheet_column` (the stacked table's column of sheet
-/// names, `"Sheet"` by default). Projects and JSON files take no options.
+/// names, `"Sheet"` by default). `by_sheet` holds options for single sheets,
+/// by name, which come before those given for all. Projects and JSON files take no options.
 ///
 /// # Errors
 /// An unsupported or unreadable file, invalid options, a sheet that is not
 /// in the workbook, or a block that holds nothing.
 pub fn open_path_with(path: &Path, options: &JsonValue) -> Result<Vec<Opened>, String> {
     let name = name_from_path(path);
+    if let Ok(FileKind::Foreign(format)) = file_kind(path) {
+        return open_foreign_with(format, path, &name, options);
+    }
     let Some(raw) = read_raw(path)? else {
         return Err(format!("{} takes no open options (only text files and workbooks do)", path.display()));
     };
     let settings_for = |sheet: &RawSheet, delimiter: Option<char>| {
-        OpenSettings::from_json(options, &detect_settings(sheet, delimiter)).map_err(|e| e.to_string())
+        let own = options.get("by_sheet").and_then(|by| by.get(&sheet.name));
+        let own = own.map_or_else(
+            || options.clone(),
+            |own| {
+                // `get` finds the first member of a name: the sheet's own.
+                let members = [own, options].into_iter().filter_map(|o| match o {
+                    JsonValue::Object(members) => Some(members.iter().cloned()),
+                    _ => None,
+                });
+                JsonValue::Object(members.flatten().collect())
+            },
+        );
+        OpenSettings::from_json(&own, &detect_settings(sheet, delimiter)).map_err(|e| e.to_string())
     };
     match raw {
         RawFile::Text { kind, text, notes: decoded } => {
@@ -164,7 +186,14 @@ pub fn open_path_with(path: &Path, options: &JsonValue) -> Result<Vec<Opened>, S
             let given = OpenSettings::from_json(options, &OpenSettings::default()).map_err(|e| e.to_string())?;
             let (sheet, delimiter) = text_sheet(kind, &name, &text, given.delimiter).map_err(|e| e.to_string())?;
             let settings = settings_for(&sheet, Some(delimiter))?;
-            let (table, mut notes) = read_text_with(kind, &name, &text, &settings).map_err(|e| e.to_string())?;
+            // The text is split once; only a delimiter the options change
+            // after detection splits it again.
+            let (table, mut notes) = if settings.delimiter.is_none_or(|d| d == delimiter) {
+                table_from_sheet(&name, &sheet, &settings)
+            } else {
+                read_text_with(kind, &name, &text, &settings)
+            }
+            .map_err(|e| e.to_string())?;
             notes.splice(0..0, decoded);
             Ok(vec![Opened::Table(table, notes)])
         }
@@ -219,6 +248,60 @@ pub fn open_path_with(path: &Path, options: &JsonValue) -> Result<Vec<Opened>, S
                 .collect()
         }
     }
+}
+
+/// Open a Parquet, Stata or SAS transport file with options: for a SAS
+/// transport file, `member` (one data set by name) or `members` (a list of
+/// names); the other formats take none.
+fn open_foreign_with(
+    format: crate::foreign_data::ForeignFormat,
+    path: &Path,
+    name: &str,
+    options: &JsonValue,
+) -> Result<Vec<Opened>, String> {
+    use crate::foreign_data::{ForeignFormat, sas_transport};
+    let keys: Vec<&String> = match options {
+        JsonValue::Object(map) => map.iter().map(|(k, _)| k).collect(),
+        _ => return Err("open options must be a map".into()),
+    };
+    let allowed: &[&str] = if format == ForeignFormat::SasTransport { &["member", "members"] } else { &[] };
+    if let Some(bad) = keys.iter().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(if allowed.is_empty() {
+            format!("{} takes no open options ({} files are read as they are)", path.display(), format.label())
+        } else {
+            format!("unknown open option {bad:?} for a SAS transport file (it takes member or members)")
+        });
+    }
+    if keys.is_empty() {
+        return open_path(path);
+    }
+    let mut wanted = Vec::new();
+    for key in ["member", "members"] {
+        match options.get(key) {
+            None => {}
+            Some(JsonValue::String(s)) => wanted.push(s.clone()),
+            Some(JsonValue::Array(items)) => {
+                for i in items {
+                    wanted.push(i.as_str().ok_or_else(|| format!("{key} must list data set names"))?.to_owned());
+                }
+            }
+            Some(_) => return Err(format!("{key} must be a data set name or a list of them")),
+        }
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let members = sas_transport::read_transport(&bytes, name).map_err(|e| format!("{}: {e}", path.display()))?;
+    wanted
+        .iter()
+        .map(|w| {
+            let m = members.iter().find(|m| m.name.eq_ignore_ascii_case(w)).ok_or_else(|| {
+                let list: Vec<String> = members.iter().map(|m| format!("{:?}", m.name)).collect();
+                format!("{} has no data set {w:?}; its data sets are {}", path.display(), list.join(", "))
+            })?;
+            let mut table = m.table.clone();
+            table.set_name(if wanted.len() > 1 { sheet_table_name(name, &m.name) } else { name.to_owned() });
+            Ok(Opened::Table(table, m.notes.clone()))
+        })
+        .collect()
 }
 
 /// The name of the table read from sheet `sheet` of the workbook `file`
@@ -347,7 +430,7 @@ pub fn with_value_labels(table: &DataTable) -> Option<DataTable> {
 /// The file cannot be written.
 pub fn export_table(table: &DataTable, format: ExportFormat, path: &Path) -> Result<(), String> {
     match format.write_text(table) {
-        Some(text) => std::fs::write(path, text).map_err(|e| format!("could not write {}: {e}", path.display())),
+        Some(text) => crate::safe_write::write_file(path, text).map_err(|e| format!("could not write {}: {e}", path.display())),
         None => write_xlsx(table, path).map_err(|e| format!("could not write {}: {e}", path.display())),
     }
 }
@@ -382,6 +465,11 @@ fn write_xlsx(table: &DataTable, path: &Path) -> Result<(), rust_xlsxwriter::Xls
     for (j, column) in table.columns().iter().enumerate() {
         let col = u16::try_from(j).unwrap_or(u16::MAX);
         sheet.write_string_with_format(0, col, column.name.as_str(), &bold)?;
+        // A date column's cell format, built once for the column.
+        let column_date_format = match &column.data {
+            ColumnData::DateTime { display, .. } => Some(date_format(display)),
+            _ => None,
+        };
         for r in 0..table.n_rows() {
             let row = u32::try_from(r + 1).unwrap_or(u32::MAX);
             match &column.data {
@@ -397,11 +485,18 @@ fn write_xlsx(table: &DataTable, path: &Path) -> Result<(), rust_xlsxwriter::Xls
                     // Dates are written at the column's display offset, as shown.
                     let x = values[r];
                     let serial = match display.format {
-                        TemporalFormat::Duration | TemporalFormat::TimeOfDay => Some(x / 86_400.0),
+                        TemporalFormat::Duration => Some(x / 86_400.0),
+                        // The clock time shown: at the offset, within the day.
+                        TemporalFormat::TimeOfDay => {
+                            Some((x + f64::from(display.offset_minutes) * 60.0).rem_euclid(86_400.0) / 86_400.0)
+                        }
                         _ => to_spreadsheet_serial(x + f64::from(display.offset_minutes) * 60.0),
                     };
                     match serial {
-                        Some(serial) => sheet.write_number_with_format(row, col, serial, &date_format(display))?,
+                        Some(serial) => {
+                            let format = column_date_format.as_ref().expect("a date column has its format");
+                            sheet.write_number_with_format(row, col, serial, format)?
+                        }
                         // Before 1900 the 1900 date system has no serial; keep the text.
                         None => sheet.write_string(row, col, display.iso_text(x))?,
                     };
@@ -411,7 +506,8 @@ fn write_xlsx(table: &DataTable, path: &Path) -> Result<(), rust_xlsxwriter::Xls
         }
     }
     sheet.set_freeze_panes(1, 0)?;
-    workbook.save(path)
+    let bytes = workbook.save_to_buffer()?;
+    crate::safe_write::write_file(path, bytes).map_err(rust_xlsxwriter::XlsxError::from)
 }
 
 #[cfg(test)]
@@ -530,6 +626,16 @@ mod tests {
         let [Opened::Table(t, _)] = opened.as_slice() else { panic!() };
         assert_eq!(t.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Column 1"]);
         assert_eq!(t.column(0).unwrap().as_numeric().unwrap(), &[10.0, 11.0, 12.0]);
+        // Settings for one sheet leave the other as detected.
+        let options = stat_data::parse_json(
+            r#"{"by_sheet": {"Line 2": {"header_row": 0, "data_start": 5, "first_column": 4, "last_column": 4}}}"#,
+        )
+        .unwrap();
+        let opened = open_path_with(&path, &options).unwrap();
+        let [Opened::Table(one, _), Opened::Table(two, _)] = opened.as_slice() else { panic!() };
+        assert_eq!(one.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Shift", "Weight"]);
+        assert_eq!(two.columns().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Column 1"]);
+        assert_eq!(two.column(0).unwrap().as_numeric().unwrap(), &[10.0, 11.0, 12.0]);
         let options = stat_data::parse_json(r#"{"stack": true}"#).unwrap();
         let opened = open_path_with(&path, &options).unwrap();
         let [Opened::Table(t, _)] = opened.as_slice() else { panic!() };
@@ -555,5 +661,31 @@ mod tests {
             assert_eq!(x.temporal().map(|d| d.format), y.temporal().map(|d| d.format), "{}", x.name);
             assert_eq!(x.as_numeric(), y.as_numeric(), "{}", x.name);
         }
+    }
+
+    /// A time-of-day column with a UTC offset (one converted from imported
+    /// timestamps, so its values are whole instants) exports the clock time
+    /// the grid shows.
+    #[test]
+    fn time_of_day_exports_the_time_shown() {
+        use stat_data::{Column, ColumnData, DataTable, TemporalDisplay, TemporalFormat};
+        let mut display = TemporalDisplay::new(TemporalFormat::TimeOfDay);
+        display.offset_minutes = 60;
+        // 2026-10-13T14:00:00Z, shown as 15:00 at +01:00.
+        let instant = 1_791_900_000.0 - 1_791_900_000.0_f64.rem_euclid(86_400.0) + 14.0 * 3600.0;
+        let column = Column {
+            data: ColumnData::DateTime { values: vec![instant], display },
+            ..Column::numeric("t", vec![instant])
+        };
+        assert_eq!(column.cell_text(0), "15:00:00");
+        let table = DataTable::new("t", vec![column]).unwrap();
+        let dir = std::env::temp_dir().join(format!("anovacraft-tod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.xlsx");
+        export_table(&table, ExportFormat::Excel, &path).unwrap();
+        let back = open_path(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let [Opened::Table(b, _)] = back.as_slice() else { panic!() };
+        assert_eq!(b.column(0).unwrap().cell_text(0), "15:00:00");
     }
 }

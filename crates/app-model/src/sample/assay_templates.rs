@@ -1,4 +1,4 @@
-//! Samples for the assay curve templates (Model ▸ Curve templates):
+//! Samples for the assay curve templates (Model ▸ Generalized, nonlinear and mixed ▸ Curve templates):
 //! an immunoassay standard curve, saturation and competition binding,
 //! enzyme inhibition, an antagonist shift, microbial growth, clonogenic
 //! survival and a relative potency assay. All values are **simulated** with
@@ -23,7 +23,7 @@ fn report(t: &DataTable, settings: &TemplateSettings, response: &str, group: Opt
 /// ELISA plate: two blanks, eight standards (2000 pg/ml down in twofold
 /// steps) in duplicate from the 4PL curve `A = 0.06, B = 1.15, C = 180,
 /// D = 2.85` with 3% relative and 0.003 absolute errors, and twelve diluted
-/// samples, one above the curve's top standard and one below its lowest.
+/// samples, one of them below the curve's lowest standard.
 pub(super) fn elisa_sample() -> Sample {
     let t = table(
         "ELISA plate (simulated)",
@@ -496,6 +496,69 @@ mod tests {
         assert!(schild.title.contains("t for slope = 1"), "{}", schild.title);
         let compare = table(&a, SectionKind::NonlinearComparison);
         assert!(compare.iter().any(|r| r[0].starts_with("Is the Schild slope 1?")));
+    }
+
+    /// The Schild sample twice, as data sets "A" and "B" (B's responses 2
+    /// points higher), optionally without its control curve.
+    fn two_schild_sets(with_control: bool) -> (DataTable, NonlinearRequest) {
+        let base = schild_sample().table;
+        let num = |name: &str| base.column(col(&base, name)).unwrap().as_numeric().unwrap().to_vec();
+        let (x, b, y) = (num("log Agonist (M)"), num("Antagonist (M)"), num("Response (%)"));
+        let keep: Vec<usize> = (0..x.len()).filter(|&i| with_control || b[i] > 0.0).collect();
+        let twice = |v: &[f64], shift: f64| -> Vec<f64> {
+            keep.iter().map(|&i| v[i]).chain(keep.iter().map(|&i| v[i] + shift)).collect()
+        };
+        let sets: Vec<String> = keep.iter().map(|_| "A".to_owned()).chain(keep.iter().map(|_| "B".to_owned())).collect();
+        let t = super::table(
+            "Two sets",
+            vec![
+                Column::numeric("log Agonist (M)", twice(&x, 0.0)),
+                Column::numeric("Antagonist (M)", twice(&b, 0.0)),
+                Column::numeric("Response (%)", twice(&y, 0.0).iter().enumerate().map(|(i, v)| if i >= keep.len() { v + 2.0 } else { *v }).collect()),
+                Column::text("Set", sets),
+            ],
+        );
+        let mut s = TemplateSettings::new(CurveTemplate::GaddumSchild, col(&t, "log Agonist (M)"));
+        s.second = Some(col(&t, "Antagonist (M)"));
+        let mut request = s.request(&t, col(&t, "Response (%)"), Some(col(&t, "Set"))).unwrap();
+        request.parameters[0].shared = false;
+        (t, request)
+    }
+
+    /// With a data-set column and Bottom fitted per data set, the later
+    /// parameters move to new positions: the Schild section must still
+    /// report the pA2 and slope estimates, not Hill and pA2.
+    #[test]
+    fn schild_reports_pa2_when_a_parameter_is_not_shared() {
+        let (t, request) = two_schild_sets(true);
+        let a = NonlinearAnalysis::run(&t, &RowStateManager::new(t.n_rows()), &request).unwrap();
+        let fit = a.fit();
+        let named = |prefix: &str| {
+            let p = fit.parameters.iter().find(|p| p.name.starts_with(prefix)).unwrap_or_else(|| {
+                panic!("no {prefix} in {:?}", fit.parameters.iter().map(|p| &p.name).collect::<Vec<_>>())
+            });
+            p.estimate
+        };
+        let sections = a.sections();
+        let schild = sections.iter().find(|s| s.kind == SectionKind::SchildPlot).unwrap();
+        let pa2 = format!("pA2 = {}", crate::format::format_number(named("pA2"), 5));
+        assert!(schild.title.contains(&pa2), "{} should contain {pa2}", schild.title);
+        let slope = format!("Schild slope {}", crate::format::format_number(named("SchildSlope"), 4));
+        assert!(schild.title.contains(&slope), "{} should contain {slope}", schild.title);
+        assert!(schild.title.contains("combine the data sets"), "{}", schild.title);
+    }
+
+    /// Without a control curve (antagonist concentration 0) the dose ratios
+    /// would be taken against an already shifted curve: a note instead.
+    #[test]
+    fn schild_needs_a_control_curve() {
+        let (t, mut request) = two_schild_sets(false);
+        request.parameters[0].shared = true;
+        let a = NonlinearAnalysis::run(&t, &RowStateManager::new(t.n_rows()), &request).unwrap();
+        let sections = a.sections();
+        let schild = sections.iter().find(|s| s.kind == SectionKind::SchildPlot).unwrap();
+        let SectionContent::Note(note) = &schild.content else { panic!("{:?}", schild.content) };
+        assert!(note.contains("no control curve"), "{note}");
     }
 
     #[test]

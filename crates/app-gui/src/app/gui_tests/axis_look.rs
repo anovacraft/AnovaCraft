@@ -7,6 +7,8 @@ use super::*;
 /// Longley with one bivariate report: GNP (x) against Employed (y).
 fn longley_plot() -> (Gui, usize) {
     let mut gui = Gui::with_sample("Longley");
+    // Tall enough for the whole scatter plot under the correlations.
+    gui.harness.set_size(egui::vec2(1360.0, 1100.0));
     let active = gui.app().active;
     gui.app_mut().documents[active].reports.clear();
     gui.app_mut().add_report(ReportRequest::Bivariate(app_model::BivariateRequest::new(2, 0)));

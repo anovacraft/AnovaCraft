@@ -10,7 +10,8 @@ PNG/SVG/PDF/EPS…**.
 - **SVG**, **PDF** and **EPS** are vector figures for publications.
 - The figure keeps the plot's on-screen proportions and current axis ranges,
   is titled with the section name, keeps each group's colour and marker
-  shape, and draws excluded rows hollow and gray with a key entry.
+  shape, and draws excluded rows hollow and gray with a key entry. Hidden
+  rows, and rows outside the report's own row filter, are left out.
 
 On a **Response Explorer**, the same menu saves every panel at its current
 settings as one figure. On the **3-D surface profiler**, it saves the surface
@@ -47,6 +48,8 @@ under the report says so.
   The figure is laid out at that size, so its text keeps its point size: a
   larger figure gives the data more room rather than larger text.
 - **Resolution** (PNG): 36–1200 pixels per inch; the pixel size is shown.
+  A PNG holds at most 150 million pixels: a very large figure is written at
+  the highest resolution that fits, and the dialog says so.
 - **Font**: **Sans serif** (Helvetica in PDF and EPS, Liberation Sans in
   PNG) or **Serif** (Times, Liberation Serif in PNG). SVG files name the font
   and its common stand-ins (Helvetica, Arial, Liberation Sans; Times New
@@ -55,6 +58,14 @@ under the report says so.
   smaller and enlarged to the size asked for.
 - **Transparent background** leaves the page clear instead of white (EPS
   has no transparency, so translucent marks are still blended with white).
+  The white patches behind axis-break marks and panel letters are left out
+  then too.
+
+Text in PDF and EPS uses the standard fonts' character set: accented
+letters and the common Greek and mathematical signs print as themselves,
+subscript and superscript digits as plain digits, and other letters (ł,
+œ) as their nearest plain spelling. Characters that XML forbids are
+written as spaces in SVG.
 
 ![Longley: the Save plot dialog for the Residual Normal Quantile Plot, 89 mm wide in a serif font at 125%, with the preview](../images/save-plot-dialog.png)
 
@@ -154,9 +165,19 @@ What every format shares:
 - Every section is exported, collapsed or not, unless you tick **Leave out
   collapsed sections and reports**.
 - Numbers are right-aligned so their digits line up.
-- Plots are drawn as when saved with **Save plot as…**: titled, groups with
-  their colours and marker shapes, excluded rows hollow and gray, on a white
-  canvas.
+- Plots are drawn as when saved with **Save plot as…** (groups with their
+  colours and marker shapes, excluded rows hollow and gray, hidden and
+  filtered-out rows left out, confidence
+  bands as dashed lines and the zero line of residual plots in quiet grey,
+  as on screen, on a white canvas), without a title of their own: the section heading above each plot
+  names it.
+- The Effect Pareto is drawn as on screen: one horizontal bar per effect,
+  largest at the top, in the point colour when p < 0.05 and a faint tint
+  otherwise, with the significance stars past each bar and dashed lines at
+  p = .05 and p = .01 labelled inside the frame. Effect names read across
+  beside their bars, so long interaction names are never turned or cut, and
+  the figure is as tall as its bars need. Its table of −log₁₀ p, p-values
+  and stars follows.
 - In PDF, tables too wide for the page are set smaller, then their text
   columns wrap, and if they are still too wide they are split into groups of
   columns, each starting with the first column. A table that runs onto the

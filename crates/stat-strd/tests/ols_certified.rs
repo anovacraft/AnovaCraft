@@ -4,6 +4,7 @@
 //! certified quantity is computed and compared with a required minimum. Run with
 //! `cargo test -p stat-strd -- --nocapture` to print the full accuracy table.
 
+use stat_core::accuracy::{allowed_for_lre, record_value};
 use stat_linear::{LinearModelFit, OlsOptions, fit_linear_model};
 use stat_strd::{LinearRegressionDataset, MAX_LRE, linear_regression_datasets, log_relative_error};
 
@@ -37,6 +38,9 @@ fn score(d: &LinearRegressionDataset, fit: &LinearModelFit) -> Vec<Scored> {
     let c = &d.certified;
     let mut out = Vec::new();
     let mut push = |label: String, computed: f64, certified: f64| {
+        let need = if certified == 0.0 { EXACT_ZERO_MIN_LRE } else { required_lre(d) };
+        let quantity = format!("NIST {} {label}", d.name);
+        record_value(file!(), &quantity, computed, certified, allowed_for_lre(certified, need));
         out.push(Scored { label, lre: log_relative_error(computed, certified), certified_zero: certified == 0.0 });
     };
     for (j, (p, &(est, se))) in fit.parameters().iter().zip(&c.parameters).enumerate() {

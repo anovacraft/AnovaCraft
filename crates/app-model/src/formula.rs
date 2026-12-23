@@ -182,6 +182,13 @@ pub const COLUMN_FUNCTIONS: &[&str] = &[
     "wavelet_denoise",
 ];
 
+/// Whether argument `arg` (from 0) of column function `f` is an option
+/// rather than a column: the method of `p_adjust`, the tie rule of
+/// `rank_ties` and the wavelet of `wavelet_denoise`.
+fn is_option(f: &str, arg: usize) -> bool {
+    arg == 1 && matches!(f, "p_adjust" | "rank_ties" | "wavelet_denoise")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Ident(String),
@@ -227,8 +234,36 @@ fn scan(text: &str) -> Vec<(Token, std::ops::Range<usize>)> {
             }
         } else if c == '"' || c == '`' || c == '\'' {
             let mut value = String::new();
+            // The code inside `${…}` of back-quoted text, scanned after it
+            // within brackets of its own.
+            let mut inner = Vec::new();
             k += 1;
             while k < chars.len() && chars[k].1 != c {
+                if c == '`' && chars[k].1 == '$' && chars.get(k + 1).is_some_and(|(_, n)| *n == '{') {
+                    let open = chars[k + 1].0;
+                    let mut depth = 0usize;
+                    let mut j = k + 1;
+                    while j < chars.len() {
+                        match chars[j].1 {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    let close = end_of(j);
+                    inner.push((Token::Other('('), open..open + 1));
+                    inner.extend(scan(&text[open + 1..close]).into_iter().map(|(t, r)| (t, r.start + open + 1..r.end + open + 1)));
+                    inner.push((Token::Other(')'), close..end_of(j + 1)));
+                    value.push_str(&text[chars[k].0..end_of(j + 1)]);
+                    k = j + 1;
+                    continue;
+                }
                 if chars[k].1 == '\\' && c != '`' && k + 1 < chars.len() {
                     k += 1;
                     value.push(match chars[k].1 {
@@ -245,6 +280,7 @@ fn scan(text: &str) -> Vec<(Token, std::ops::Range<usize>)> {
             }
             k += 1;
             out.push((Token::Str(value), start..end_of(k)));
+            out.append(&mut inner);
         } else if c.is_ascii_alphabetic() || c == '_' {
             let mut j = k;
             while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_') {
@@ -255,7 +291,11 @@ fn scan(text: &str) -> Vec<(Token, std::ops::Range<usize>)> {
         } else if c.is_ascii_digit() {
             // Numbers, including `1e5` and `0x1F`, are one token.
             let mut j = k;
-            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_' || chars[j].1 == '.') {
+            // A range `0..n` ends the number at `..`.
+            while j < chars.len()
+                && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_' || chars[j].1 == '.')
+                && !(chars[j].1 == '.' && chars.get(j + 1).is_some_and(|(_, n)| *n == '.'))
+            {
                 j += 1;
             }
             out.push((Token::Other('0'), start..end_of(j)));
@@ -282,6 +322,10 @@ enum Reference {
 struct Declared {
     /// Index of the declaring token.
     at: usize,
+    /// Index of the first token where the name is in scope: the end of a
+    /// `let` / `const` statement (its value still reads the column of that
+    /// name), else the name itself.
+    from: usize,
     /// Index of the token that ends its scope: the closing brace of a loop's
     /// body (`None`: the rest of the formula, for `let`, `const` and `fn`).
     until: Option<usize>,
@@ -298,7 +342,30 @@ fn declared_names(tokens: &[(Token, std::ops::Range<usize>)]) -> Vec<Declared> {
     let mut out = Vec::new();
     for i in 0..tokens.len() {
         match ident(i) {
-            Some("let" | "const" | "fn") if ident(i + 1).is_some() => out.push(Declared { at: i + 1, until: None }),
+            Some("fn") if ident(i + 1).is_some() => out.push(Declared { at: i + 1, from: i + 1, until: None }),
+            Some("let" | "const") if ident(i + 1).is_some() => {
+                // The statement ends at the next `;` outside brackets, or
+                // where its enclosing block closes.
+                let mut depth = 0usize;
+                let end = (i + 2..tokens.len())
+                    .find(|&j| match &tokens[j].0 {
+                        Token::Other('(' | '[' | '{') => {
+                            depth += 1;
+                            false
+                        }
+                        Token::Other(')' | ']' | '}') => {
+                            if depth == 0 {
+                                return true;
+                            }
+                            depth -= 1;
+                            false
+                        }
+                        Token::Other(';') => depth == 0,
+                        _ => false,
+                    })
+                    .unwrap_or(tokens.len());
+                out.push(Declared { at: i + 1, from: end, until: None });
+            }
             Some("for") => {
                 // The variables: one name, or a parenthesized list.
                 let mut vars = Vec::new();
@@ -327,7 +394,7 @@ fn declared_names(tokens: &[(Token, std::ops::Range<usize>)]) -> Vec<Declared> {
                         depth == 0
                     })
                 });
-                out.extend(vars.into_iter().map(|at| Declared { at, until }));
+                out.extend(vars.into_iter().map(|at| Declared { at, from: at, until }));
             }
             _ => {}
         }
@@ -348,11 +415,12 @@ fn find_references(text: &str) -> Vec<(Reference, std::ops::Range<usize>)> {
     // and its scope has not ended (`let` / `const` / `fn` names: from there
     // on; loop variables: to the end of the loop body).
     let is_local = |name: &str, i: usize| {
-        declared.iter().any(|d| d.at < i && d.until.is_none_or(|u| i < u) && name_of(d.at) == name)
+        declared.iter().any(|d| d.at < i && d.from <= i && d.until.is_none_or(|u| i < u) && name_of(d.at) == name)
     };
     let mut out = Vec::new();
-    // The function each open bracket belongs to (`None` for grouping).
-    let mut calls: Vec<Option<&str>> = Vec::new();
+    // The function each open bracket belongs to (`None` for grouping, arrays
+    // and blocks) and the argument the scan is in.
+    let mut calls: Vec<(Option<&str>, usize)> = Vec::new();
     for (i, (token, range)) in tokens.iter().enumerate() {
         let prev = i.checked_sub(1).map(|p| &tokens[p].0);
         let next = tokens.get(i + 1).map(|t| &t.0);
@@ -362,21 +430,32 @@ fn find_references(text: &str) -> Vec<(Reference, std::ops::Range<usize>)> {
                     Some(Token::Ident(f)) => Some(f.as_str()),
                     _ => None,
                 };
-                calls.push(name);
+                calls.push((name, 0));
             }
-            Token::Other(')') => {
+            Token::Other('[' | '{') => calls.push((None, 0)),
+            Token::Other(')' | ']' | '}') => {
                 calls.pop();
+            }
+            Token::Other(',') => {
+                if let Some((_, arg)) = calls.last_mut() {
+                    *arg += 1;
+                }
             }
             Token::Ident(name) => {
                 let is_call = next == Some(&Token::Other('('));
-                let is_member = prev == Some(&Token::Other('.'));
+                // `a.name` is a member; `0..name` is a range.
+                let is_member = prev == Some(&Token::Other('.'))
+                    && i.checked_sub(2).is_none_or(|p| tokens[p].0 != Token::Other('.'));
                 let is_declared = declared.iter().any(|d| d.at == i);
                 if !is_declared && !is_call && !is_member && !is_local(name, i) {
                     out.push((Reference::Ident(name.clone()), range.clone()));
                 }
             }
             Token::Str(value) => {
-                if calls.last().copied().flatten().is_some_and(|f| COLUMN_FUNCTIONS.contains(&f)) {
+                if calls
+                    .last()
+                    .is_some_and(|&(f, arg)| f.is_some_and(|f| COLUMN_FUNCTIONS.contains(&f) && !is_option(f, arg)))
+                {
                     out.push((Reference::Quoted(value.clone()), range.clone()));
                 }
             }
@@ -474,12 +553,22 @@ pub fn renamed(formula: &str, old: &str, new: &str) -> String {
 /// single-column components, in that order, are a valid evaluation order;
 /// larger components (and a column using itself) are the cycles.
 fn evaluation_plan(table: &DataTable) -> (Vec<usize>, Vec<Vec<usize>>) {
-    let formula_columns: Vec<usize> = (0..table.n_cols()).filter(|&j| table.columns()[j].formula.is_some()).collect();
+    evaluation_plan_with(table, None)
+}
+
+/// [`evaluation_plan`] as if column `given.0` had the formula `given.1`
+/// (so a new formula is checked without copying the table).
+fn evaluation_plan_with(table: &DataTable, given: Option<(usize, &str)>) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let formula_of = |j: usize| match given {
+        Some((t, f)) if t == j => Some(f),
+        _ => table.columns()[j].formula.as_deref(),
+    };
+    let formula_columns: Vec<usize> = (0..table.n_cols()).filter(|&j| formula_of(j).is_some()).collect();
     let uses: HashMap<usize, Vec<usize>> = formula_columns
         .iter()
         .map(|&j| {
-            let f = table.columns()[j].formula.as_deref().unwrap_or_default();
-            (j, references(table, f).into_iter().filter(|u| table.columns()[*u].formula.is_some()).collect())
+            let f = formula_of(j).unwrap_or_default();
+            (j, references(table, f).into_iter().filter(|u| formula_of(*u).is_some()).collect())
         })
         .collect();
     struct Tarjan<'a> {
@@ -647,8 +736,7 @@ impl Context {
             k if k.starts_with("p_adjust:") => {
                 let method = &k["p_adjust:".len()..];
                 let mut out = vec![f64::NAN; x.len()];
-                for g in 0..n_groups {
-                    let members: Vec<usize> = (0..x.len()).filter(|&r| groups[r] == g).collect();
+                for members in every_group_member(&groups, n_groups) {
                     let p: Vec<f64> = members.iter().map(|&r| x[r]).collect();
                     let adjusted = match method {
                         "q" => stat_inference::pvalues::storey_q_values(&p, 0.5).map(|q| q.q_values),
@@ -696,8 +784,7 @@ impl Context {
             k if k == "rank" || k.starts_with("rank:") => {
                 let rule = k.strip_prefix("rank:").and_then(TieRule::from_key).unwrap_or_default();
                 let mut ranks = vec![f64::NAN; x.len()];
-                for g in 0..n_groups {
-                    let members: Vec<usize> = (0..x.len()).filter(|&r| groups[r] == g).collect();
+                for members in every_group_member(&groups, n_groups) {
                     let values: Vec<f64> = members.iter().map(|&r| x[r]).collect();
                     for (&r, v) in members.iter().zip(ranks_with_ties(&values, rule)) {
                         ranks[r] = v;
@@ -774,6 +861,18 @@ fn adjust_kind(method: &str) -> Fallible<String> {
 
 /// A summary statistic of one group's non-missing values (sorted in place
 /// for quantiles); `NaN` when undefined.
+/// Rows of each group in row order, missing values included, gathered in
+/// one pass over the rows.
+fn every_group_member(groups: &[usize], n_groups: usize) -> Vec<Vec<usize>> {
+    let mut members = vec![Vec::new(); n_groups];
+    for (r, &g) in groups.iter().enumerate() {
+        if let Some(m) = members.get_mut(g) {
+            m.push(r);
+        }
+    }
+    members
+}
+
 /// Rows of each group (in row order) whose value is present.
 fn group_members(x: &[f64], groups: &[usize], n_groups: usize) -> Vec<Vec<usize>> {
     let mut members = vec![Vec::new(); n_groups];
@@ -1123,6 +1222,9 @@ fn engine(ctx: &Rc<Context>) -> Engine {
     });
     // Missing values.
     engine.register_fn("missing", || Dynamic::UNIT);
+    // A missing number usable in arithmetic (saved prediction formulas use it
+    // for levels the model was not fitted to).
+    engine.register_fn("missing_number", || f64::NAN);
     engine.register_fn("is_missing", |x: Dynamic| -> bool {
         x.is_unit()
             || x.as_float().is_ok_and(f64::is_nan)
@@ -1713,12 +1815,13 @@ impl Compiled {
 pub fn check(table: &DataTable, target: Option<usize>, formula: &str) -> std::result::Result<(), FormulaError> {
     compile(table, formula, target)?;
     if let Some(t) = target {
-        let mut trial = table.clone();
-        trial.set_formula(t, Some(formula.to_owned())).map_err(|e| plain_error(e.to_string()))?;
+        if t >= table.n_cols() {
+            return Err(plain_error(format!("column {t} is out of range")));
+        }
         // Only a cycle through this column is its formula's fault (a table
         // read from a file may hold an unrelated one).
-        if let Some(cycle) = evaluation_plan(&trial).1.into_iter().find(|c| c.contains(&t)) {
-            let names: Vec<&str> = cycle.iter().map(|&c| trial.columns()[c].name.as_str()).collect();
+        if let Some(cycle) = evaluation_plan_with(table, Some((t, formula))).1.into_iter().find(|c| c.contains(&t)) {
+            let names: Vec<&str> = cycle.iter().map(|&c| table.columns()[c].name.as_str()).collect();
             return Err(plain_error(format!(
                 "the formulas would depend on each other in a circle: {}",
                 names.join(" → ")
@@ -2248,6 +2351,7 @@ pub const FUNCTIONS: &[FunctionInfo] = &[
     f("Missing values", "is_missing(x)", "true when x is missing."),
     f("Missing values", "if_missing(x, 0)", "x, or the second value when x is missing."),
     f("Missing values", "missing()", "A missing value."),
+    f("Missing values", "missing_number()", "A missing number, which keeps arithmetic going."),
     f("Mathematics", "sqrt(x)", "Square root."),
     f("Mathematics", "x ** 2", "Power (also pow(x, y))."),
     f("Mathematics", "exp(x)", "e to the power x."),
@@ -2472,6 +2576,7 @@ mod tests {
         close(&numbers("round(2.345, 2)"), &[2.35; 5]);
         close(&numbers("if_missing(x, 0)"), &[1.0, 2.0, 0.0, 4.0, 5.0]);
         close(&numbers("is_missing(x)"), &[0.0, 0.0, 1.0, 0.0, 0.0]);
+        close(&numbers("x + missing_number()"), &[f64::NAN; 5]);
         close(&numbers("if x > 2 { 1 } else { 0 }"), &[0.0, 0.0, 0.0, 1.0, 1.0]);
         close(&numbers("let y = x + 1; y * y"), &[4.0, 9.0, f64::NAN, 25.0, 36.0]);
         assert_eq!(values("if x > 4 { 1 }")[0], FormulaValue::Missing);
@@ -2589,6 +2694,22 @@ mod tests {
         assert!(eval("wavelet_denoise(\"w\", \"haar\", \"g\")").iter().all(|v| v.is_finite()));
         assert!(evaluate(&t, None, "lowpass_filter(\"w\", 0.6)", 0..64).unwrap().failure_summary().is_some());
         assert!(evaluate(&t, None, "bandpass_filter(\"w\", 0.2, 0.1)", 0..64).unwrap().failure_summary().is_some());
+        // Ranks and adjusted p-values by group gather each group's rows in
+        // one pass (they scanned every row for every group).
+        let n = 60_000;
+        let many = DataTable::new(
+            "many",
+            vec![
+                Column::numeric("v", (0..n).map(|i| ((i * 7919) % 1000) as f64 / 1000.0).collect()),
+                Column::text("g", (0..n).map(|i| format!("p{}", i / 3)).collect()),
+            ],
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let ranked = evaluate(&many, None, "rank(\"v\", \"g\")", 0..3).unwrap();
+        assert!(ranked.values.iter().all(|v| matches!(v, FormulaValue::Number(r) if (1.0..=3.0).contains(r))));
+        assert!(evaluate(&many, None, "p_adjust(\"v\", \"holm\", \"g\")", 0..3).is_ok());
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
         // Ties share their average rank.
         let t = DataTable::new("t", vec![Column::numeric("v", vec![3.0, 1.0, 3.0, 2.0])]).unwrap();
         let eval = evaluate(&t, None, "rank(\"v\")", 0..4).unwrap();
@@ -2656,6 +2777,23 @@ mod tests {
         assert!(evaluate(&t, None, "moving_average(\"x\", 0)", 0..12).unwrap().failure_summary().is_some());
     }
 
+    /// A group shorter than the window is smoothed over its reflections, so
+    /// one short group does not leave the whole column missing.
+    #[test]
+    fn smoothing_by_group_with_a_short_group() {
+        let g: Vec<String> = (0..7).map(|i| if i < 6 { "a" } else { "b" }.to_string()).collect();
+        let t = DataTable::new("t", vec![Column::numeric("x", (0..7).map(f64::from).collect()), Column::text("g", g)])
+            .unwrap();
+        let formulas =
+            ["moving_average(\"x\", 5, \"g\")", "running_median(\"x\", 5, \"g\")", "gaussian_smooth(\"x\", 1.5, \"g\")"];
+        for f in formulas {
+            let e = evaluate(&t, None, f, 0..7).unwrap();
+            assert!(e.failures.is_empty(), "{f}: {:?}", e.failure_summary());
+            let FormulaValue::Number(last) = e.values[6] else { panic!("{f}: {:?}", e.values[6]) };
+            assert!((last - 6.0).abs() < 1e-12, "{f}: the one-row group keeps its value, got {last}");
+        }
+    }
+
     #[test]
     fn random_numbers_are_reproducible() {
         let a = numbers("random_normal()");
@@ -2702,6 +2840,42 @@ mod tests {
         assert_eq!(renamed("x.abs() + max_x", "x", "z"), "z.abs() + max_x");
         assert_eq!(column_reference("Body mass"), "col(\"Body mass\")");
         assert_eq!(column_reference("if"), "col(\"if\")");
+    }
+
+    /// Option arguments of column functions are not column names, and
+    /// column references in ranges, interpolated text and a `let` value
+    /// are found.
+    #[test]
+    fn options_are_not_columns_and_hidden_references_are_found() {
+        let t = DataTable::new(
+            "t",
+            vec![
+                Column::numeric("p", vec![0.01, 0.04, 0.2]),
+                Column::numeric("bh", vec![1.0, 2.0, 3.0]),
+                Column::numeric("min", vec![3.0, 1.0, 2.0]),
+                Column::numeric("Count", vec![1.0, 2.0, 3.0]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(references(&t, "p_adjust(\"p\", \"bh\")"), [0]);
+        assert_eq!(references(&t, "rank_ties(\"p\", \"min\")"), [0]);
+        assert_eq!(references(&t, "rank_ties(\"min\", \"min\", \"bh\")"), [1, 2], "the group is a column");
+        assert_eq!(renamed("rank_ties(\"min\", \"min\")", "min", "Minimum"), "rank_ties(\"Minimum\", \"min\")");
+        assert_eq!(renamed("wavelet_denoise(\"p\", \"db4\")", "db4", "z"), "wavelet_denoise(\"p\", \"db4\")");
+        // A column named like the method can hold the adjusted values.
+        assert!(check(&t, Some(1), "p_adjust(\"p\", \"bh\")").is_ok());
+        // Arrays inside a call keep the argument count right.
+        assert_eq!(references(&t, "col_quantile(\"p\", [1, 2][0])"), [0]);
+
+        assert_eq!(references(&t, "let s = 0; for k in 0..to_int(Count) { s += k; } s"), [3]);
+        assert_eq!(references(&t, "`${Count} items`"), [3]);
+        assert_eq!(renamed("`${Count} items`", "Count", "n"), "`${n} items`");
+        assert_eq!(references(&t, "let Count = Count * 2; Count"), [3]);
+        assert_eq!(renamed("let Count = Count * 2; Count", "Count", "n"), "let Count = n * 2; Count");
+        for f in ["let s = 0; for k in 0..to_int(Count) { s += k; } s", "`${Count} items`", "let Count = Count * 2; Count"] {
+            let e = evaluate(&t, None, f, 0..3).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert!(e.failures.is_empty(), "{f}: {:?}", e.failures);
+        }
     }
 
     /// Renaming a column to the name of a variable the formula declares

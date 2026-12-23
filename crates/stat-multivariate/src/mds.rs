@@ -26,6 +26,7 @@
 //! dissimilarities). The first start is the classical solution; further
 //! starts are seeded random configurations, and the lowest stress is kept.
 
+use rayon::prelude::*;
 use stat_core::rng::Rng;
 use stat_core::{Result, StatError};
 
@@ -180,24 +181,30 @@ pub fn smacof_from(delta: &[Vec<f64>], init: Vec<Vec<f64>>, max_iterations: usiz
     let total: f64 = (0..n).map(|i| (0..i).map(|j| delta[i][j] * delta[i][j]).sum::<f64>()).sum();
     while iterations < max_iterations {
         iterations += 1;
-        let mut next = vec![vec![0.0; d]; n];
-        for i in 0..n {
-            let mut bii = 0.0;
-            for j in 0..n {
-                if j == i {
-                    continue;
+        // Guttman transform, one row at a time (rows are independent, so
+        // they run in parallel with the same arithmetic as in sequence).
+        let next: Vec<Vec<f64>> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut row = vec![0.0; d];
+                let mut bii = 0.0;
+                for j in 0..n {
+                    if j == i {
+                        continue;
+                    }
+                    let dij = dist(&x[i], &x[j]);
+                    let bij = if dij > 0.0 { -delta[i][j] / dij } else { 0.0 };
+                    bii -= bij;
+                    for k in 0..d {
+                        row[k] += bij * x[j][k];
+                    }
                 }
-                let dij = dist(&x[i], &x[j]);
-                let bij = if dij > 0.0 { -delta[i][j] / dij } else { 0.0 };
-                bii -= bij;
                 for k in 0..d {
-                    next[i][k] += bij * x[j][k];
+                    row[k] = (row[k] + bii * x[i][k]) / n as f64;
                 }
-            }
-            for k in 0..d {
-                next[i][k] = (next[i][k] + bii * x[i][k]) / n as f64;
-            }
-        }
+                row
+            })
+            .collect();
         let s = raw_stress(delta, &next);
         x = next;
         let drop = stress - s;
@@ -228,9 +235,15 @@ pub fn metric_scaling(proximity: &Proximity<'_>, options: &SmacofOptions) -> Res
     // Random starts on the scale of the dissimilarities.
     let mean: f64 = delta.iter().flatten().sum::<f64>() / (n * n) as f64;
     let mut rng = Rng::new(options.seed);
-    for s in 1..=options.random_starts {
-        let init: Vec<Vec<f64>> = (0..n).map(|_| (0..options.dims).map(|_| mean * rng.normal()).collect()).collect();
-        let mut fit = smacof_from(&delta, init, options.max_iterations, options.tolerance)?;
+    let inits: Vec<Vec<Vec<f64>>> = (0..options.random_starts)
+        .map(|_| (0..n).map(|_| (0..options.dims).map(|_| mean * rng.normal()).collect()).collect())
+        .collect();
+    // The starts run in parallel; the best is chosen in start order as before.
+    let fits: Vec<Smacof> = inits
+        .into_par_iter()
+        .map(|init| smacof_from(&delta, init, options.max_iterations, options.tolerance))
+        .collect::<Result<_>>()?;
+    for (s, mut fit) in (1..).zip(fits) {
         fit.start = s;
         if fit.raw_stress < best.raw_stress * (1.0 - 1e-9) {
             best = fit;

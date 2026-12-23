@@ -359,8 +359,9 @@ fn regression_data(model: &LifeStressModel, data: &LifeStressData, rows: &[usize
 /// distribution, no or more than two stresses, an interaction without two
 /// stresses, mismatched lengths, a stress outside its relationship's domain
 /// (temperatures at or below absolute zero, non-positive inverse-power
-/// stresses), fewer distinct stress levels than the relationship needs, or
-/// a likelihood without a maximum.
+/// stresses), fewer distinct stress levels than the relationship needs,
+/// failures at fewer than two levels of a stress, or a likelihood without a
+/// maximum.
 pub fn fit_life_stress(data: &LifeStressData, model: &LifeStressModel) -> Result<LifeStressFit> {
     if !model.family.is_log() {
         return Err(invalid("a life–stress model needs a life distribution (Weibull, lognormal, …)"));
@@ -400,6 +401,18 @@ pub fn fit_life_stress(data: &LifeStressData, model: &LifeStressModel) -> Result
         distinct.dedup();
         if distinct.len() < 2 {
             return Err(invalid("each stress needs at least two different levels"));
+        }
+        // With failures at one level only, the slope (activation energy,
+        // exponent) grows without bound as the likelihood rises.
+        let mut failing: Vec<f64> = levels
+            .iter()
+            .filter(|(_, members)| members.iter().any(|&i| data.observations[i].upper.is_finite()))
+            .map(|l| l.0[j])
+            .collect();
+        failing.sort_by(f64::total_cmp);
+        failing.dedup();
+        if failing.len() < 2 {
+            return Err(invalid("each stress needs failures at two or more of its levels"));
         }
     }
     let all: Vec<usize> = (0..data.observations.len()).collect();
@@ -671,5 +684,26 @@ mod tests {
         assert!((af.estimate - mean(&low) / mean(&high)).abs() < 1e-4 * af.estimate);
         let one = fit.acceleration_factor(&[60.0], &[60.0], 0.95, false);
         assert!((one.estimate - 1.0).abs() < 1e-12);
+    }
+    /// Failures at one temperature only: the activation energy has no
+    /// finite estimate, so the model is refused.
+    #[test]
+    fn failures_at_one_level_are_refused() {
+        let mut observations = Vec::new();
+        let mut stresses = Vec::new();
+        for t in [30.0, 45.0, 80.0, 150.0, 210.0] {
+            observations.push(LifeObservation::exact(t, 1.0));
+            stresses.push(vec![100.0]);
+            observations.push(LifeObservation::right(1000.0, 1.0));
+            stresses.push(vec![60.0]);
+        }
+        let model = LifeStressModel {
+            family: RegressionFamily::Weibull,
+            stresses: vec![StressVariable::new(StressTransform::Arrhenius)],
+            interaction: false,
+            stress_dependent_scale: false,
+        };
+        let err = fit_life_stress(&LifeStressData { observations, stresses }, &model).unwrap_err();
+        assert!(err.to_string().contains("failures at two or more"), "{err}");
     }
 }

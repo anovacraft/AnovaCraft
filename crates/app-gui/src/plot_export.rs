@@ -189,11 +189,11 @@ pub(crate) fn figure_items(
         }
     }
     let mut changed = look.clone();
-    ui.checkbox(&mut changed.transparent, "Transparent background").on_hover_text(
+    ui.add(crate::dialog_kit::CheckBox::new(&mut changed.transparent, "Transparent background")).on_hover_text(
         "Saved and copied figures leave the background clear instead of white, for coloured slides (EPS has no \
          transparency, so translucent marks are still blended with white)",
     );
-    ui.menu_button("Plot font", |ui| font_controls(ui, &mut changed))
+    crate::menus::submenu(ui, "Plot font", |ui| font_controls(ui, &mut changed))
         .response
         .on_hover_text("The typeface and text size of the plot's titles and labels, on screen and in figures");
     if changed != *look {
@@ -227,7 +227,7 @@ fn font_controls(ui: &mut egui::Ui, look: &mut ExportLook) {
 }
 
 fn write(path: &std::path::Path, bytes: &[u8]) -> (bool, String) {
-    match std::fs::write(path, bytes) {
+    match app_model::safe_write::write_file(path, bytes) {
         Ok(()) => (true, format!("Saved {}", path.display())),
         Err(e) => (false, format!("Could not write {}: {e}", path.display())),
     }
@@ -292,7 +292,7 @@ pub(crate) fn show_dialog(ctx: &egui::Context) {
     };
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Save plot")
+    crate::dialog_window::DialogWindow::new("Save plot")
         .id(egui::Id::new("save_plot_window"))
         .open(&mut open)
         .default_size([760.0, 480.0])
@@ -317,7 +317,8 @@ impl SaveDialog {
             ui.vertical(|ui| {
                 ui.set_width(330.0);
                 self.settings(ui);
-                ui.add_space(6.0);
+                // The footer closes the settings column, so the dialog is
+                // no taller than its options on a short screen.
                 close = self.buttons(ui);
             });
             ui.separator();
@@ -339,7 +340,7 @@ impl SaveDialog {
             ui.label("Size");
             let mut on_paper = self.look.size.is_some();
             if ui
-                .checkbox(&mut on_paper, "Set the size on paper")
+                .add(crate::dialog_kit::CheckBox::new(&mut on_paper, "Set the size on paper"))
                 .on_hover_text("Off keeps the plot's on-screen proportions at about its on-screen size")
                 .changed()
             {
@@ -411,7 +412,7 @@ impl SaveDialog {
                 }
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(&mut self.look.lock_ratio, "Keep proportions")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.look.lock_ratio, "Keep proportions"))
                     .on_hover_text("Changing the width changes the height with it, and the other way round");
                 ui.end_row();
             }
@@ -427,7 +428,11 @@ impl SaveDialog {
                 if png {
                     let (w, h) = self.page();
                     let (pw, ph) = pixel_size(w, h, self.look.pixels_per_inch());
-                    ui.label(RichText::new(format!("{pw} × {ph} px")).weak());
+                    let most = stat_viz::figure_page::fitting_dpi(w, h, self.look.pixels_per_inch());
+                    let capped = if most < self.look.pixels_per_inch().clamp(36.0, 1200.0) { format!(" (at most {most} ppi at this size)") } else { String::new() };
+                    ui.label(RichText::new(format!("{pw} × {ph} px{capped}")).weak());
+                } else {
+                    ui.label(RichText::new("PNG only").weak());
                 }
             });
             ui.end_row();
@@ -435,7 +440,7 @@ impl SaveDialog {
             ui.vertical(|ui| font_controls(ui, &mut self.look));
             ui.end_row();
         });
-        ui.checkbox(&mut self.look.transparent, "Transparent background").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.look.transparent, "Transparent background")).on_hover_text(
             "Leave the background clear instead of white (EPS has no transparency, so translucent marks are still \
              blended with white)",
         );
@@ -450,29 +455,41 @@ impl SaveDialog {
 
     fn buttons(&mut self, ui: &mut egui::Ui) -> bool {
         let mut close = false;
-        ui.horizontal(|ui| {
-            if ui.button(format!("Save as {}…", self.format.label())).clicked() {
-                let label = format!("{} figure", self.format.label());
-                if let Some(path) = file_io::pick_save_file("Save plot", &label, self.format.extension(), &self.name) {
-                    let status = write(&path, &self.bytes(self.format));
-                    post_change(ui.ctx(), self.target, self.look.clone());
-                    close = status.0;
-                    if close {
-                        // The outcome shows under the report's options button.
-                        let id = crate::report_view::figure_status_id(self.report);
-                        ui.ctx().data_mut(|d| d.insert_temp(id, status.clone()));
+        let mut copy_now = false;
+        crate::dialog_kit::footer(
+            ui,
+            |ui| {
+                copy_now = ui
+                    .button("Copy plot")
+                    .on_hover_text("Put the figure on the clipboard as PDF, PNG and SVG")
+                    .clicked();
+            },
+            |ui| {
+                let save = crate::theme::primary_button(ui, format!("Save as {}…", self.format.label()));
+                if ui.add(save).clicked() {
+                    let label = format!("{} figure", self.format.label());
+                    if let Some(path) =
+                        file_io::pick_save_file("Save plot", &label, self.format.extension(), &self.name)
+                    {
+                        let status = write(&path, &self.bytes(self.format));
+                        post_change(ui.ctx(), self.target, self.look.clone());
+                        close = status.0;
+                        if close {
+                            // The outcome shows under the report's options button.
+                            crate::report_view::set_figure_status(ui.ctx(), self.report, status.clone());
+                        }
+                        self.status = Some(status);
                     }
-                    self.status = Some(status);
                 }
-            }
-            if ui.button("Copy plot").on_hover_text("Put the figure on the clipboard as PDF, PNG and SVG").clicked() {
-                self.status = Some(copy(&|f| Some(self.bytes(f))));
-                post_change(ui.ctx(), self.target, self.look.clone());
-            }
-            if ui.button("Cancel").clicked() {
-                close = true;
-            }
-        });
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            },
+        );
+        if copy_now {
+            self.status = Some(copy(&|f| Some(self.bytes(f))));
+            post_change(ui.ctx(), self.target, self.look.clone());
+        }
         if let Some((ok, text)) = &self.status {
             let color = if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
             ui.add(egui::Label::new(RichText::new(text).color(color).small()).wrap());

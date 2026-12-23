@@ -10,7 +10,7 @@ use app_model::{
 use eframe::egui;
 use stat_data::DataTable;
 
-use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
+use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember, switch};
 
 /// Which Explore item the dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,10 +238,14 @@ impl SeriesExploreDialog {
         if self.kind == ExploreKind::Decompose && period < 2 {
             return Err("A decomposition needs at least 2 observations per cycle: set the period".into());
         }
-        if self.kind == ExploreKind::Describe && self.describe.seasonal_differences > 0 && period < 2 {
-            return Err("Seasonal differencing needs at least 2 observations per cycle".into());
+        let mut method = self.method();
+        // The seasonal-differences box is off below 2 observations per
+        // cycle: a value left in it does not count.
+        if let ExploreMethod::Describe(d) = &mut method
+            && period < 2
+        {
+            d.seasonal_differences = 0;
         }
-        let method = self.method();
         let requests: Vec<SeriesExploreRequest> = columns
             .iter()
             .map(|&column| SeriesExploreRequest {
@@ -339,11 +343,11 @@ impl SeriesExploreDialog {
                 .on_disabled_hover_text("Needs at least 2 observations per seasonal cycle");
         });
         self.lag_choice(ui, "ACF and PACF lags:", "10·log₁₀(n), and at least two seasonal cycles");
-        ui.checkbox(&mut self.describe.bartlett, "Bartlett limits on the ACF").on_hover_text(
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.describe.bartlett, "Bartlett limits on the ACF")).on_hover_text(
             "Limits that widen with the lag, for judging whether a moving average of lower order explains the \
              correlations, instead of the white-noise limits ±z/√n",
         );
-        ui.checkbox(&mut self.describe.unit_root, "Unit-root and stationarity tests (ADF, KPSS)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.describe.unit_root, "Unit-root and stationarity tests (ADF, KPSS)"));
         ui.add_enabled_ui(self.describe.unit_root, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Dickey–Fuller terms:");
@@ -356,7 +360,7 @@ impl SeriesExploreDialog {
                 }
             });
         });
-        ui.checkbox(&mut self.describe.spectrum, "Spectral density (periodogram and smoothed spectrum)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.describe.spectrum, "Spectral density (periodogram and smoothed spectrum)"));
         kit::more_options(ui, |ui| self.confidence_choice(ui, "Confidence level of the limits:"));
     }
 
@@ -386,7 +390,7 @@ impl SeriesExploreDialog {
                 ui.add_enabled(!self.periodic, egui::DragValue::new(&mut self.window).range(7..=999))
                     .on_hover_text("Cycles smoothed together for each season (odd, at least 7); larger is smoother");
             });
-            ui.checkbox(&mut self.decompose.robust, "Robust to outliers (downweight unusual values)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.decompose.robust, "Robust to outliers (downweight unusual values)"));
         }
     }
 
@@ -463,27 +467,27 @@ const SMOOTHING: [(&[usize], &str); 5] = [
 pub fn options_menu(ui: &mut egui::Ui, request: &mut SeriesExploreRequest) {
     match &mut request.method {
         ExploreMethod::Describe(d) => {
-            ui.checkbox(&mut d.unit_root, "Unit-root and stationarity tests");
+            switch(ui, &mut d.unit_root, "Unit-root and stationarity tests");
             ui.add_enabled_ui(d.unit_root, |ui| {
-                ui.menu_button("Dickey–Fuller terms", |ui| {
+                crate::menus::submenu(ui, "Dickey–Fuller terms", |ui| {
                     for (det, label) in [
                         (AdfDeterministic::None, "None"),
                         (AdfDeterministic::Constant, "Constant"),
                         (AdfDeterministic::ConstantTrend, "Constant and trend"),
                     ] {
-                        if ui.radio(d.adf == det, label).clicked() {
+                        if crate::dialog_kit::radio(ui, d.adf == det, label).clicked() {
                             d.adf = det;
                             ui.close_menu();
                         }
                     }
                 });
             });
-            ui.checkbox(&mut d.bartlett, "Bartlett limits on the ACF");
-            ui.checkbox(&mut d.spectrum, "Spectral density");
+            switch(ui, &mut d.bartlett, "Bartlett limits on the ACF");
+            switch(ui, &mut d.spectrum, "Spectral density");
             ui.add_enabled_ui(d.spectrum, |ui| {
-                ui.menu_button("Spectrum smoothing", |ui| {
+                crate::menus::submenu(ui, "Spectrum smoothing", |ui| {
                     for (spans, label) in SMOOTHING {
-                        if ui.radio(d.spans == spans, label).on_hover_text("Modified Daniell kernels").clicked() {
+                        if crate::dialog_kit::radio(ui, d.spans == spans, label).on_hover_text("Modified Daniell kernels").clicked() {
                             d.spans = spans.to_vec();
                             ui.close_menu();
                         }
@@ -491,8 +495,8 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut SeriesExploreRequest) {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Spectrum against:");
-                    ui.radio_value(&mut d.period_axis, false, "Frequency");
-                    ui.radio_value(&mut d.period_axis, true, "Period");
+                    crate::dialog_kit::radio_value(ui, &mut d.period_axis, false, "Frequency");
+                    crate::dialog_kit::radio_value(ui, &mut d.period_axis, true, "Period");
                 });
             });
         }
@@ -503,11 +507,11 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut SeriesExploreRequest) {
             });
         }
         ExploreMethod::CrossCorrelation(c) => {
-            ui.menu_button("Prewhitening", |ui| {
+            crate::menus::submenu(ui, "Prewhitening", |ui| {
                 for (p, label) in
                     [(Prewhiten::None, "None"), (Prewhiten::Aic, "Autoregression on the input, order by AIC")]
                 {
-                    if ui.radio(c.prewhiten == p, label).clicked() {
+                    if crate::dialog_kit::radio(ui, c.prewhiten == p, label).clicked() {
                         c.prewhiten = p;
                         ui.close_menu();
                     }
@@ -518,5 +522,35 @@ pub fn options_menu(ui: &mut egui::Ui, request: &mut SeriesExploreRequest) {
             });
         }
         ExploreMethod::Decompose(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::Column;
+
+    /// Seasonal differences left over from a longer period don't block Run
+    /// once the period drops below 2 (where their box is disabled).
+    #[test]
+    fn seasonal_differences_need_no_clearing_below_period_two() {
+        let table =
+            DataTable::new("t", vec![Column::numeric("y", (0..30).map(|i| f64::from(i % 5)).collect())]).unwrap();
+        let mut d = SeriesExploreDialog::new(ExploreKind::Describe, &table);
+        d.chosen = vec![true];
+        d.describe.seasonal_differences = 1;
+        (d.period_auto, d.period) = (false, 1);
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut SeriesExploreDialog| {
+                let table =
+                    DataTable::new("t", vec![Column::numeric("y", (0..30).map(|i| f64::from(i % 5)).collect())]).unwrap();
+                let ready = d.contents(ui, &table);
+                let requests = ready.expect("ready to run").output;
+                let ExploreMethod::Describe(s) = &requests[0].method else { panic!("not Describe") };
+                assert_eq!(s.seasonal_differences, 0);
+            },
+            d,
+        );
+        harness.run();
     }
 }

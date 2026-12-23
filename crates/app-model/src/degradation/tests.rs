@@ -186,3 +186,46 @@ fn json_round_trip_and_columns() {
     mapped.map_columns(&|c| c + 5);
     assert_eq!(mapped.stress.unwrap().column, col(&b, "Temperature (°C)") + 5);
 }
+
+/// A crossing is "during the test" only before the unit's own last
+/// measurement (237), and units already past the threshold are counted in
+/// the summary (553) (fix-plan D27).
+#[test]
+fn crossings_are_judged_per_unit() {
+    let mut unit = Vec::new();
+    let mut time = Vec::new();
+    let mut y = Vec::new();
+    // A: measured to 1000 h, crosses 10 at 3000 h. B: measured to 4000 h,
+    // never crosses. C: already above 10 at its first measurement.
+    for (u, end, slope, start) in [("A", 1000.0, 1.0 / 300.0, 0.0), ("B", 4000.0, -1.0 / 2000.0, 0.0), ("C", 1000.0, 0.001, 12.0)] {
+        for k in 0..=4 {
+            let t = end * f64::from(k) / 4.0;
+            unit.push(u.to_owned());
+            time.push(t);
+            y.push(start + slope * t + if k % 2 == 0 { 0.01 } else { -0.01 });
+        }
+    }
+    let t = DataTable::new(
+        "d",
+        vec![
+            stat_data::Column::text("Unit", unit),
+            stat_data::Column::numeric("Hours", time),
+            stat_data::Column::numeric("Increase", y),
+        ],
+    )
+    .unwrap();
+    let req = DegradationRequest::new(
+        DegradationLayout::RepeatedMeasures { unit: 0, time: 1, response: 2 },
+        10.0,
+        FailureDirection::Rising,
+    );
+    let a = DegradationAnalysis::run(&t, &RowStateManager::new(t.n_rows()), &req).unwrap();
+    let s = a.sections();
+    let units = table_of(&s, SectionKind::DegradationUnitPaths);
+    assert_eq!(units.cell(0, "Status"), Some("Extrapolated"), "A crosses after its last measurement");
+    let summary = table_of(&s, SectionKind::DegradationSummary);
+    let value = |name: &str| summary.rows.iter().find(|r| r[0] == name).map(|r| r[1].clone());
+    assert_eq!(value("Reached the threshold during the test").as_deref(), Some("0"));
+    assert_eq!(value("Projected to reach it later").as_deref(), Some("1"));
+    assert_eq!(value("Past it at the first measurement").as_deref(), Some("1"));
+}

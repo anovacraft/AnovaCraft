@@ -1,4 +1,4 @@
-//! The Bayesian dialogs (Compare ▸ Bayesian and Model ▸ Bayesian).
+//! The Bayesian dialogs (Compare ▸ Bayesian and Model ▸ Generalized, nonlinear and mixed ▸ Bayesian).
 
 use super::*;
 
@@ -58,7 +58,7 @@ fn bayes_factor_dialog_runs_and_changes_in_place() {
     assert_eq!(r.direction, stat_bayes::bayes_factor::Direction::Greater);
 }
 
-/// Model ▸ Bayesian ▸ Bayesian regression or hierarchical model…: the
+/// Model ▸ Generalized, nonlinear and mixed ▸ Bayesian ▸ Bayesian regression or hierarchical model…: the
 /// eight schools as a known-SD hierarchical model; the report shows the
 /// posterior summary, sampler diagnostics and trace plots, and Edit
 /// analysis… reopens it filled in.
@@ -70,8 +70,10 @@ fn hierarchical_model_dialog_runs_the_eight_schools() {
     gui.choose(TITLE, 0, "Estimated effect");
     gui.click("+ Add group effect");
     assert!(gui.shows("⚠ Choose a grouping column"));
-    gui.choose(TITLE, 1, "School");
-    gui.choose(TITLE, 3, "Standard error");
+    // Drop-down lists: response, known SD per row, then the group effect's
+    // grouping and nesting columns.
+    gui.choose(TITLE, 2, "School");
+    gui.choose(TITLE, 1, "Standard error");
     gui.shot("dialog-bayes-model");
     gui.click("Run");
     let app_model::SavedReport::Bayesian { request: app_model::BayesRequest::Model(r) } = first_saved(&gui) else {
@@ -99,7 +101,7 @@ fn hierarchical_model_dialog_runs_the_eight_schools() {
 }
 
 /// Compare ▸ Bayesian ▸ Bayesian estimation…: two proportions by arm with
-/// an odds ratio, and Model ▸ Bayesian ▸ Bayesian linear model or ANOVA…
+/// an odds ratio, and Model ▸ Generalized, nonlinear and mixed ▸ Bayesian ▸ Bayesian linear model or ANOVA…
 /// with an interaction.
 #[test]
 fn estimation_and_linear_model_dialogs_run() {

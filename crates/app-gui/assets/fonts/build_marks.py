@@ -1,10 +1,14 @@
 """Build AnovaCraftMarks.ttf: combining marks that sit over the preceding
-character without OpenType mark positioning (which egui does not apply).
+character without OpenType mark positioning (which egui does not apply),
+and the chevron that marks a submenu.
 
 egui draws each character at its own advance, so a combining mark must carry
 its own offset back over the previous glyph. These marks are Inter's macron
 and circumflex (SIL Open Font License 1.1, no Reserved Font Name), moved up to
 capital height and left by half a typical capital's width, with zero advance.
+egui draws a submenu's arrow as U+23F5 (⏵), a solid triangle; this font maps
+that character to Inter's single right-pointing angle quotation mark (›,
+unchanged, with its own advance), so submenus end in a chevron.
 
 Run: python3 build_marks.py (needs fontTools).
 """
@@ -35,12 +39,27 @@ def moved(name, centre_on):
     return pen.glyph()
 
 
-glyphs = {".notdef": TTGlyphPen(None).glyph(), "macroncomb": moved("uni0304", X), "circumflexcomb": moved("uni0302", X)}
+def unchanged(name):
+    """Inter glyph `name` as it is."""
+    pen = TTGlyphPen(None)
+    gs[name].draw(Cu2QuPen(pen, 1.0, reverse_direction=True))
+    return pen.glyph()
+
+
+chevron = cmap[0x203A]
+glyphs = {
+    ".notdef": TTGlyphPen(None).glyph(),
+    "macroncomb": moved("uni0304", X),
+    "circumflexcomb": moved("uni0302", X),
+    "submenuchevron": unchanged(chevron),
+}
 fb = FontBuilder(inter["head"].unitsPerEm, isTTF=True)
 fb.setupGlyphOrder(list(glyphs))
-fb.setupCharacterMap({0x0304: "macroncomb", 0x0305: "macroncomb", 0x0302: "circumflexcomb"})
+fb.setupCharacterMap({0x0304: "macroncomb", 0x0305: "macroncomb", 0x0302: "circumflexcomb", 0x23F5: "submenuchevron"})
 fb.setupGlyf(glyphs)
-fb.setupHorizontalMetrics({g: (0, 0) for g in glyphs})
+metrics = {g: (0, 0) for g in glyphs}
+metrics["submenuchevron"] = (hmtx[chevron][0], glyphs["submenuchevron"].xMin if hasattr(glyphs["submenuchevron"], "xMin") else 0)
+fb.setupHorizontalMetrics(metrics)
 hhea = inter["hhea"]
 fb.setupHorizontalHeader(ascent=hhea.ascent, descent=hhea.descent)
 fb.setupNameTable(

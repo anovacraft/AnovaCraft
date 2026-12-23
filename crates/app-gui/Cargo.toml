@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The application is a library with a small `app-gui` program in front:
+# the Apple app targets link the library instead (see crates/app-intents).
+[lib]
+doctest = false
+
 [dependencies]
 app-model.workspace = true
 stat-bayes.workspace = true
@@ -19,7 +24,9 @@ stat-script.workspace = true
 stat-signal.workspace = true
 stat-viz = { workspace = true, features = ["egui"] }
 # The egui crates must share one release line; 0.31.x versions are mutually compatible.
-eframe = { version = "0.31", features = ["wgpu"] }
+# eframe's defaults without its OpenGL (glow) renderer, which the app does not
+# use and which does not build for iPadOS; wgpu draws with Metal there.
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wayland", "web_screen_reader", "wgpu", "x11"] }
 egui_extras = "0.31"
 egui_plot = "0.31"
 # Local dates and times of recent files on the start page.
@@ -27,12 +34,19 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Rasterizing the bundled Lucide icons (the release app-model already uses).
 resvg = { version = "0.47", default-features = false }
 
-# Native builds: database drivers and web import, native file dialogs and the
-# system clipboard. The web dashboard viewer (wasm32) leaves them out.
+# Native builds (desktop and iPad): database drivers and web import. The web
+# dashboard viewer (wasm32) leaves them out.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 app-model = { workspace = true, features = ["default"] }
 stat-script = { workspace = true, features = ["external-data"] }
-# Native open / save dialogs.
+# The windowing crate eframe uses, with its default features (eframe's own
+# defaults, turned off above, include them). Also used on macOS to turn off
+# the default menu bar.
+winit = "0.30"
+
+# Desktop only: native open / save dialogs and the system clipboard, which
+# have no iPadOS support (the iPad build uses `ios_shims` in their place).
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
 rfd = "0.15"
 # Reading the system clipboard from menu items (keyboard paste arrives as an
 # egui event); the same release eframe already uses.
@@ -41,6 +55,20 @@ arboard = { version = "3.4", default-features = false }
 # PDF and SVG), which arboard cannot offer. No image decoding on macOS and
 # Linux: the PNG goes on as it is.
 clipboard-rs = { version = "0.3.5", default-features = false }
+# Settings ▸ AI agents: the in-app MCP server for AI agents.
+app-agent.workspace = true
+app-mcp = { path = "../app-mcp" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+# iPadOS: the scene delegate, document picker and preview (Objective-C
+# runtime, Foundation and UIKit bindings, and
+# the window handle, at the releases winit uses).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.5.2"
+objc2-foundation = { version = "0.2.2", features = ["NSArray", "NSGeometry", "NSString", "NSThread", "NSURL"] }
+objc2-ui-kit = { version = "0.2.2", features = ["UIResponder", "UIScene", "UIViewController", "block2"] }
+raw-window-handle = "0.6"
 
 # The web dashboard viewer: eframe's browser runner, drawn with WebGL (glow),
 # which every browser offers, and fetching the published project file.
@@ -55,10 +83,14 @@ web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlC
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["image"] }
 
-# macOS only: turn off the default menu bar so ⌘Q asks about unsaved changes
-# (the same winit release eframe uses).
+# macOS only: the menus in the system menu bar (the native NSMenu, from
+# Tauri's toolkit), and AppKit's current event to tell a menu's keyboard
+# shortcut from a click. (winit, above, turns off the default menu bar so ⌘Q
+# asks about unsaved changes.)
 [target.'cfg(target_os = "macos")'.dependencies]
-winit = "0.30"
+muda = { version = "0.21", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSWindow"] }
 
 [lints]
 workspace = true
@@ -69,3 +101,5 @@ egui_kittest = { version = "0.31", features = ["eframe", "wgpu", "snapshot"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Test databases for the import dialog's tests (the same release app-model uses).
 rusqlite = { version = "0.37", features = ["bundled"] }
+# An MCP client talking to the in-app server for AI agents.
+rmcp = { version = "3.16", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }

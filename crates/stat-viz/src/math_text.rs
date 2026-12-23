@@ -195,9 +195,52 @@ const ESCAPABLE: &[char] = &['\\', '_', '^', '{', '}', '$', '/', ' '];
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    /// Per position: a `{` with a matching `}` later on (found once, so an
+    /// unclosed brace is text at once instead of after reading the rest of
+    /// the label, which doubled the work for every such brace).
+    closes: Vec<bool>,
+    /// Groups open around the cursor.
+    depth: usize,
 }
 
+/// Deepest nesting of `{…}` groups read as groups; deeper braces are text.
+const MAX_GROUP_DEPTH: usize = 64;
+
 impl Parser {
+    fn new(text: &str) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let mut closes = vec![false; chars.len()];
+        let mut open: Vec<usize> = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' if chars.get(i + 1).is_some_and(|c| ESCAPABLE.contains(c)) => i += 1,
+                '{' => open.push(i),
+                '}' => {
+                    if let Some(o) = open.pop() {
+                        closes[o] = true;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        Self { chars, pos: 0, closes, depth: 0 }
+    }
+
+    /// Whether the `{` at the cursor can open a group.
+    fn group_opens(&self) -> bool {
+        self.closes.get(self.pos).copied().unwrap_or(false) && self.depth < MAX_GROUP_DEPTH
+    }
+
+    /// [`Parser::sequence`] up to a closing brace, one group deeper.
+    fn inside_group(&mut self, math: bool) -> Vec<MathNode> {
+        self.depth += 1;
+        let inner = self.sequence(Some('}'), math);
+        self.depth -= 1;
+        inner
+    }
+
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
     }
@@ -223,11 +266,16 @@ impl Parser {
                         None => push(&mut out, MathNode::Text(c.to_string())),
                     }
                 }
+                '{' if !self.group_opens() => {
+                    // Unclosed (or nested too deep): the brace is text.
+                    self.pos += 1;
+                    push(&mut out, MathNode::Text("{".into()));
+                }
                 '{' => {
                     // A group: braces are not shown.
                     let start = self.pos;
                     self.pos += 1;
-                    let inner = self.sequence(Some('}'), math);
+                    let inner = self.inside_group(math);
                     if self.peek() == Some('}') {
                         self.pos += 1;
                         if math {
@@ -325,12 +373,12 @@ impl Parser {
         while self.peek() == Some(' ') {
             self.pos += 1;
         }
-        if self.peek() != Some('{') {
+        if self.peek() != Some('{') || !self.group_opens() {
             return None;
         }
         let start = self.pos;
         self.pos += 1;
-        let inner = self.sequence(Some('}'), math);
+        let inner = self.inside_group(math);
         if self.peek() == Some('}') {
             self.pos += 1;
             Some(resolve_groups(inner))
@@ -479,7 +527,7 @@ impl MathText {
     /// Never fails: anything that is not markup is text.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let mut p = Parser { chars: text.chars().collect(), pos: 0 };
+        let mut p = Parser::new(text);
         let mut nodes = Vec::new();
         loop {
             for n in resolve_groups(p.sequence(None, false)) {
@@ -827,6 +875,20 @@ pub mod egui_text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many unclosed braces are text at once (the parse took 3ⁿ steps), and
+    /// very deep groups stop being groups.
+    #[test]
+    fn unclosed_braces_parse_quickly() {
+        let started = std::time::Instant::now();
+        let label = "a_{".repeat(40) + &"b^{c{".repeat(40);
+        let parsed = MathText::parse(&label);
+        assert!(started.elapsed().as_secs_f64() < 1.0);
+        assert!(parsed.plain_text().contains('{'));
+        let deep = "{".repeat(500) + "x" + &"}".repeat(500);
+        assert!(MathText::parse(&deep).plain_text().contains('x'));
+        assert_eq!(MathText::parse("x_{ab} {c}").plain_text(), MathText::parse("x_{ab} c").plain_text());
+    }
 
     fn text(s: &str) -> MathNode {
         MathNode::Text(s.into())

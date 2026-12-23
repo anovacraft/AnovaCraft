@@ -1,4 +1,4 @@
-//! Model ▸ Gaussian process and Design ▸ Propose next runs. The Gaussian
+//! Model ▸ Predictive models ▸ Gaussian process and Design ▸ Propose next runs. The Gaussian
 //! process dialog says what is missing, runs, and its report shows the
 //! length scales, contour maps and Response Explorer; the proposal dialog
 //! runs on the reaction sample, its report appends the proposed runs to the

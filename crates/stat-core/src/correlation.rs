@@ -110,6 +110,17 @@ pub fn spearman(x: &[f64], y: &[f64], level: f64) -> Result<Correlation> {
     inference(x.len(), r, level)
 }
 
+/// [`spearman`] from ranks already computed with [`average_ranks`], so a
+/// matrix of correlations ranks each column once.
+///
+/// # Errors
+/// As for [`pearson`].
+pub fn spearman_from_ranks(rx: &[f64], ry: &[f64], level: f64) -> Result<Correlation> {
+    check_pairs(rx, ry)?;
+    let (r, _) = pearson_r(rx, ry)?;
+    inference(rx.len(), r, level)
+}
+
 /// Ranks 1…n, ties receiving the mean of the ranks they span.
 #[must_use]
 pub fn average_ranks(x: &[f64]) -> Vec<f64> {

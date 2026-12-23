@@ -1,0 +1,3 @@
+# Run outputs of validation/run-all.sh (one folder per version and platform).
+*
+!.gitignore

@@ -125,24 +125,47 @@ pub fn psis(log_ratios: &[f64], r_eff: f64) -> (Vec<f64>, f64) {
 pub fn loo(log_lik: &[Vec<f64>], r_eff: Option<&[f64]>) -> LooResult {
     let s = log_lik.len();
     let n = log_lik.first().map_or(0, Vec::len);
-    let ln_s = (s as f64).ln();
-    let mut elpd_i = vec![0.0; n];
-    let mut lpd_i = vec![0.0; n];
-    let mut waic_i = vec![0.0; n];
-    let mut pw_i = vec![0.0; n];
-    let mut ks = vec![0.0; n];
-    for i in 0..n {
-        let ll: Vec<f64> = (0..s).map(|d| log_lik[d][i]).collect();
-        let neg: Vec<f64> = ll.iter().map(|v| -v).collect();
-        let (lw, k) = psis(&neg, r_eff.map_or(1.0, |r| r[i]));
-        let num: Vec<f64> = lw.iter().zip(&ll).map(|(a, b)| a + b).collect();
-        elpd_i[i] = log_sum_exp(&num) - log_sum_exp(&lw);
-        lpd_i[i] = log_sum_exp(&ll) - ln_s;
-        let m = ll.iter().sum::<f64>() / s as f64;
-        pw_i[i] = ll.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / (s as f64 - 1.0);
-        waic_i[i] = lpd_i[i] - pw_i[i];
-        ks[i] = k;
-    }
+    let rows: Vec<PointwiseLoo> = (0..n)
+        .map(|i| pointwise_loo(&(0..s).map(|d| log_lik[d][i]).collect::<Vec<_>>(), r_eff.map_or(1.0, |r| r[i])))
+        .collect();
+    loo_from_pointwise(&rows)
+}
+
+/// One observation's contributions to PSIS-LOO and WAIC.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointwiseLoo {
+    elpd: f64,
+    lpd: f64,
+    p_waic: f64,
+    k: f64,
+}
+
+/// The contributions of one observation from its log likelihood under each
+/// draw (`ll[s]`) and its relative efficiency, so that callers can produce
+/// the draws of a few observations at a time instead of the whole
+/// draws × observations matrix.
+#[must_use]
+pub fn pointwise_loo(ll: &[f64], r_eff: f64) -> PointwiseLoo {
+    let s = ll.len();
+    let neg: Vec<f64> = ll.iter().map(|v| -v).collect();
+    let (lw, k) = psis(&neg, r_eff);
+    let num: Vec<f64> = lw.iter().zip(ll).map(|(a, b)| a + b).collect();
+    let elpd = log_sum_exp(&num) - log_sum_exp(&lw);
+    let lpd = log_sum_exp(ll) - (s as f64).ln();
+    let m = ll.iter().sum::<f64>() / s as f64;
+    let p_waic = ll.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / (s as f64 - 1.0);
+    PointwiseLoo { elpd, lpd, p_waic, k }
+}
+
+/// PSIS-LOO and WAIC from each observation's [`pointwise_loo`].
+#[must_use]
+pub fn loo_from_pointwise(rows: &[PointwiseLoo]) -> LooResult {
+    let n = rows.len();
+    let elpd_i: Vec<f64> = rows.iter().map(|r| r.elpd).collect();
+    let lpd_i: Vec<f64> = rows.iter().map(|r| r.lpd).collect();
+    let pw_i: Vec<f64> = rows.iter().map(|r| r.p_waic).collect();
+    let waic_i: Vec<f64> = rows.iter().map(|r| r.lpd - r.p_waic).collect();
+    let ks: Vec<f64> = rows.iter().map(|r| r.k).collect();
     let se = |v: &[f64]| {
         let m = v.iter().sum::<f64>() / n as f64;
         (n as f64 * v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n as f64 - 1.0)).sqrt()

@@ -156,10 +156,10 @@ impl Folding {
         };
         let f = self.folds.remove(i);
         self.shown.replace_range(f.at..f.at + FOLD_MARK.len(), &f.hidden);
-        let grown = f.hidden.len() - FOLD_MARK.len();
+        // The hidden text may be shorter than the mark (`{\n}`).
         for g in &mut self.folds {
             if g.at > f.at {
-                g.at += grown;
+                g.at = g.at + f.hidden.len() - FOLD_MARK.len();
             }
         }
         true
@@ -550,6 +550,20 @@ mod tests {
         assert_eq!(f.shown(), SCRIPT);
         assert!(!f.is_folded());
         assert!(!f.fold_line(0), "line 0 opens no block");
+    }
+
+    /// A fold whose inside is shorter than the mark opens again without
+    /// moving the folds after it.
+    #[test]
+    fn a_tiny_fold_opens_cleanly() {
+        let text = "f {\n}\ng {\n  x;\n}\n";
+        let mut f = Folding::new(text);
+        assert!(f.fold_line(0));
+        assert!(f.fold_line(1));
+        assert!(f.unfold_line(0));
+        assert!(f.unfold_line(2), "the later fold kept its place: {:?}", f.shown());
+        assert_eq!(f.full(), text);
+        assert_eq!(f.shown(), text);
     }
 
     #[test]

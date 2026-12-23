@@ -1,5 +1,6 @@
 //! Samples for competing risks and warranty returns.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table};
 use crate::project::SavedReport;
 use crate::{CompetingRisksRequest, WarrantyLayout, WarrantyRequest};
@@ -9,7 +10,7 @@ use stat_data::{Column, DataTable};
 
 /// A Weibull draw with shape `beta` and scale `eta`.
 fn weibull(rng: &mut Rng, beta: f64, eta: f64) -> f64 {
-    eta * (-(1.0 - rng.next_f64()).ln()).powf(1.0 / beta)
+    eta * (-(1.0 - rng.next_f64()).p_ln()).p_powf(1.0 / beta)
 }
 
 /// **Simulated** field data: 120 water pumps at two sites, followed for up to
@@ -34,7 +35,7 @@ pub fn pump_seal_failures() -> DataTable {
         let south = k % 2 == 1;
         let kn = ((6.0 + 8.0 * rng.next_f64()) * 10.0).round() / 10.0;
         let leak = weibull(&mut rng, 0.9, 14_000.0);
-        let wear = weibull(&mut rng, 3.0, 6000.0 * (-0.12 * (kn - 10.0)).exp());
+        let wear = weibull(&mut rng, 3.0, 6000.0 * (-0.12 * (kn - 10.0)).p_exp());
         let crack = weibull(&mut rng, 1.5, if south { 6000.0 } else { 12_000.0 });
         let follow = 2000.0 + 3000.0 * rng.next_f64();
         let first = leak.min(wear).min(crack);
@@ -84,7 +85,8 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 /// returned in each calendar month of the year (`Returned Jan` …
 /// `Returned Dec`; empty before the shipment month). Every unit's age at
 /// failure is drawn from a Weibull distribution with shape 1.6 and scale 60
-/// months (about 2.7% fail in the first year of service), units entering
+/// months (about 7% fail within a year of entering service; about 2.7% of
+/// the units come back within the calendar year), units entering
 /// service at the start of their shipment month; a return is counted in the
 /// month of the failure. Drawn with `stat_core::rng::Rng` (seed `0x3A_44_17`).
 #[must_use]

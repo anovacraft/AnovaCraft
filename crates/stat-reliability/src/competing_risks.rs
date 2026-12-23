@@ -725,6 +725,7 @@ impl FineGrayFit {
 }
 
 /// Weighted sums at one failure time: `S0`, `S1` (p) and `S2` (p×p).
+#[derive(Clone)]
 struct RiskSums {
     s0: f64,
     s1: Vec<f64>,
@@ -733,9 +734,7 @@ struct RiskSums {
 
 /// The subdistribution risk set's weights at each failure time of the
 /// modelled cause, shared by the fit and its variance.
-struct Subdistribution<'a> {
-    obs: &'a [CompetingObservation],
-    cause: usize,
+struct Subdistribution {
     /// Distinct failure times of the modelled cause, with their weighted counts.
     event_times: Vec<(f64, f64)>,
     /// Censoring Kaplan–Meier: distinct censoring times `u`, at risk `Y(u)`,
@@ -743,25 +742,31 @@ struct Subdistribution<'a> {
     censor_steps: Vec<(f64, f64, f64)>,
 }
 
-impl Subdistribution<'_> {
+impl Subdistribution {
     /// `Ĝ(t−)`: product over censoring times `u < t` of `1 − c(u)/Y(u)`.
+    #[cfg(test)]
     fn g_before(&self, t: f64) -> f64 {
         self.censor_steps.iter().take_while(|s| s.0 < t).map(|s| 1.0 - s.2 / s.1).product()
     }
 
-    /// Risk weight `r_j(t)` of unit `j` at failure time `t` (with `Ĝ(t−)`
-    /// supplied), as in the module docs.
-    fn weight(&self, j: usize, t: f64, g_t: f64, g_unit: &[f64]) -> f64 {
-        let o = &self.obs[j];
-        if o.time >= t {
-            1.0
-        } else {
-            match o.cause {
-                Some(c) if c != self.cause && g_unit[j] > 0.0 => g_t / g_unit[j],
-                _ => 0.0,
+    /// The censoring survival `Ĝ(t−)` at each of `times`, in one pass over
+    /// the censoring steps (the same products, in the same order).
+    fn g_before_all(&self, times: &[f64]) -> Vec<f64> {
+        let mut order: Vec<usize> = (0..times.len()).collect();
+        order.sort_by(|&a, &b| times[a].total_cmp(&times[b]));
+        let mut out = vec![0.0; times.len()];
+        let (mut g, mut next) = (1.0, 0);
+        for i in order {
+            while next < self.censor_steps.len() && self.censor_steps[next].0 < times[i] {
+                let st = self.censor_steps[next];
+                g *= 1.0 - st.2 / st.1;
+                next += 1;
             }
+            out[i] = g;
         }
+        out
     }
+
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -810,31 +815,69 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
     // Censoring Kaplan–Meier (censored rows are its events; at risk: time ≥ u).
     let table = risk_table(obs, n_causes);
     let censor_steps: Vec<(f64, f64, f64)> = table.iter().filter(|r| r.3 > 0.0).map(|r| (r.0, r.1, r.3)).collect();
-    let sd = Subdistribution { obs, cause, event_times, censor_steps };
-    let g_unit: Vec<f64> = obs.iter().map(|o| sd.g_before(o.time)).collect();
-    let g_event: Vec<f64> = sd.event_times.iter().map(|e| sd.g_before(e.0)).collect();
+    let sd = Subdistribution { event_times, censor_steps };
+    let g_unit = sd.g_before_all(&obs.iter().map(|o| o.time).collect::<Vec<_>>());
+    let g_event = sd.g_before_all(&sd.event_times.iter().map(|e| e.0).collect::<Vec<_>>());
     let end = table.last().map_or(0.0, |r| r.0);
 
-    let sums = |beta: &[f64], k: usize, second: bool| -> RiskSums {
-        let t = sd.event_times[k].0;
-        let mut s = RiskSums { s0: 0.0, s1: vec![0.0; p], s2: vec![vec![0.0; if second { p } else { 0 }]; p] };
-        for j in 0..n {
-            let r = sd.weight(j, t, g_event[k], &g_unit);
-            if r == 0.0 {
-                continue;
-            }
-            let e = obs[j].weight * r * dot(beta, &x[j]).exp();
+    // Risk sums at every event time in one sweep: units still at risk
+    // (`Xⱼ ≥ t`, weight 1) are added from the last time backwards, and
+    // competing failures before `t` (weight `Ĝ(t−)/Ĝ(Xⱼ−)`) from the first
+    // forwards, so each set of sums costs O((n + m) p²) rather than O(n m p²).
+    let mut by_time: Vec<usize> = (0..n).collect();
+    by_time.sort_by(|&a, &b| obs[a].time.total_cmp(&obs[b].time));
+    let competing_by_time: Vec<usize> = by_time
+        .iter()
+        .copied()
+        .filter(|&j| matches!(obs[j].cause, Some(c) if c != cause) && g_unit[j] > 0.0)
+        .collect();
+    let all_sums = |beta: &[f64], second: bool| -> Vec<RiskSums> {
+        let m = sd.event_times.len();
+        let q = if second { p } else { 0 };
+        let blank = || RiskSums { s0: 0.0, s1: vec![0.0; p], s2: vec![vec![0.0; q]; p] };
+        let add = |s: &mut RiskSums, j: usize, factor: f64| {
+            let e = obs[j].weight * factor * dot(beta, &x[j]).exp();
             s.s0 += e;
             for a in 0..p {
                 s.s1[a] += e * x[j][a];
-                if second {
-                    for b in 0..p {
-                        s.s2[a][b] += e * x[j][a] * x[j][b];
-                    }
+                for b in 0..q {
+                    s.s2[a][b] += e * x[j][a] * x[j][b];
+                }
+            }
+        };
+        let mut out: Vec<RiskSums> = (0..m).map(|_| blank()).collect();
+        // At risk: Xⱼ ≥ t.
+        let mut running = blank();
+        let mut next = by_time.len();
+        for k in (0..m).rev() {
+            let t = sd.event_times[k].0;
+            while next > 0 && obs[by_time[next - 1]].time >= t {
+                next -= 1;
+                add(&mut running, by_time[next], 1.0);
+            }
+            out[k].clone_from(&running);
+        }
+        // Competing failures before t, divided by their own Ĝ(Xⱼ−).
+        let mut before = blank();
+        let mut next = 0;
+        for k in 0..m {
+            let t = sd.event_times[k].0;
+            while next < competing_by_time.len() && obs[competing_by_time[next]].time < t {
+                let j = competing_by_time[next];
+                add(&mut before, j, 1.0 / g_unit[j]);
+                next += 1;
+            }
+            let g = g_event[k];
+            let s = &mut out[k];
+            s.s0 += g * before.s0;
+            for a in 0..p {
+                s.s1[a] += g * before.s1[a];
+                for b in 0..q {
+                    s.s2[a][b] += g * before.s2[a][b];
                 }
             }
         }
-        s
+        out
     };
     // Sum of covariates over the failures at each event time.
     let mut zsum: Vec<Vec<f64>> = vec![vec![0.0; p]; sd.event_times.len()];
@@ -848,8 +891,9 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
     }
     let loglik = |beta: &[f64]| -> f64 {
         let mut l = 0.0;
+        let all = all_sums(beta, false);
         for (k, &(_, d)) in sd.event_times.iter().enumerate() {
-            let s = sums(beta, k, false);
+            let s = &all[k];
             if s.s0 <= 0.0 {
                 return f64::NEG_INFINITY;
             }
@@ -860,8 +904,9 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
     let derivatives = |beta: &[f64]| -> (Vec<f64>, Vec<Vec<f64>>) {
         let mut u = vec![0.0; p];
         let mut info = vec![vec![0.0; p]; p];
+        let all = all_sums(beta, true);
         for (k, &(_, d)) in sd.event_times.iter().enumerate() {
-            let s = sums(beta, k, true);
+            let s = &all[k];
             for a in 0..p {
                 let ea = s.s1[a] / s.s0;
                 u[a] += zsum[k][a] - d * ea;
@@ -930,8 +975,9 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
     let mut dlambda = vec![0.0; m];
     let mut baseline = Vec::with_capacity(m);
     let mut cum = 0.0;
+    let all = all_sums(&beta, false);
     for k in 0..m {
-        let s = sums(&beta, k, false);
+        let s = &all[k];
         s0[k] = s.s0;
         for a in 0..p {
             ebar[k][a] = s.s1[a] / s.s0;
@@ -940,7 +986,29 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
         cum += dlambda[k];
         baseline.push([sd.event_times[k].0, cum]);
     }
-    // η_i: weighted score residuals.
+    // Suffix sums over event times after each index k:
+    // c1[k] = Σ_{k' ≥ k} ΔΛ Ĝ(t−), c2[k] = Σ_{k' ≥ k} ΔΛ Ĝ(t−) Ē, and the
+    // same without Ĝ for the units at risk (prefix sums p1, p2 up to k).
+    let mut c1 = vec![0.0; m + 1];
+    let mut c2 = vec![vec![0.0; p]; m + 1];
+    for k in (0..m).rev() {
+        let w = dlambda[k] * g_event[k];
+        c1[k] = c1[k + 1] + w;
+        for a in 0..p {
+            c2[k][a] = c2[k + 1][a] + w * ebar[k][a];
+        }
+    }
+    let mut p1 = vec![0.0; m + 1];
+    let mut p2 = vec![vec![0.0; p]; m + 1];
+    for k in 0..m {
+        p1[k + 1] = p1[k] + dlambda[k];
+        for a in 0..p {
+            p2[k + 1][a] = p2[k][a] + dlambda[k] * ebar[k][a];
+        }
+    }
+    // η_i: weighted score residuals. Unit i is at risk (weight 1) at the
+    // event times up to its own time, and a competing failure carries
+    // Ĝ(t−)/Ĝ(Xᵢ−) at the later ones.
     let mut infl: Vec<Vec<f64>> = vec![vec![0.0; p]; n];
     for i in 0..n {
         let e = dot(&beta, &x[i]).exp();
@@ -950,56 +1018,61 @@ pub fn fine_gray(obs: &[CompetingObservation], x: &[Vec<f64>], cause: usize) -> 
                 infl[i][a] += x[i][a] - ebar[k][a];
             }
         }
-        for k in 0..m {
-            let r = sd.weight(i, sd.event_times[k].0, g_event[k], &g_unit);
-            if r == 0.0 {
-                continue;
-            }
+        let upto = sd.event_times.partition_point(|ev| ev.0 <= obs[i].time);
+        for a in 0..p {
+            infl[i][a] -= e * (x[i][a] * p1[upto] - p2[upto][a]);
+        }
+        if matches!(obs[i].cause, Some(c) if c != cause) && g_unit[i] > 0.0 {
+            let after = sd.event_times.partition_point(|ev| ev.0 <= obs[i].time);
+            let r = e / g_unit[i];
             for a in 0..p {
-                infl[i][a] -= r * e * (x[i][a] - ebar[k][a]) * dlambda[k];
+                infl[i][a] -= r * (x[i][a] * c1[after] - c2[after][a]);
             }
         }
     }
     // ψ_i: the censoring martingales acting through the competing failures' weights.
-    // Q(u) = Σ_{t > u} ΔΛ(t) Σ_{j competing, X_j ≤ u} f_j r_j(t) e^{βZ_j} (Z_j − Ē(t)).
-    let competing: Vec<usize> = (0..n).filter(|&j| matches!(obs[j].cause, Some(c) if c != cause)).collect();
-    for &(u, y_u, c_u) in &sd.censor_steps {
-        let spare = y_u - c_u;
-        if spare <= 0.0 {
-            continue;
-        }
-        let mut q = vec![0.0; p];
-        for k in 0..m {
-            let t = sd.event_times[k].0;
-            if t <= u {
-                continue;
-            }
-            for &j in &competing {
-                if obs[j].time > u {
-                    continue;
-                }
-                let r = sd.weight(j, t, g_event[k], &g_unit);
-                if r == 0.0 {
-                    continue;
-                }
-                let e = obs[j].weight * r * dot(&beta, &x[j]).exp() * dlambda[k];
-                for a in 0..p {
-                    q[a] += e * (x[j][a] - ebar[k][a]);
-                }
-            }
-        }
-        if q.iter().all(|v| *v == 0.0) {
-            continue;
-        }
-        let hazard = c_u / y_u;
-        for i in 0..n {
-            if obs[i].time < u {
-                continue;
-            }
-            let dn = if obs[i].time == u && obs[i].cause.is_none() { 1.0 } else { 0.0 };
-            let dm = (dn - hazard) / spare;
+    // Q(u) = Σ_{t > u} ΔΛ(t) Σ_{j competing, X_j ≤ u} f_j r_j(t) e^{βZ_j} (Z_j − Ē(t)),
+    // with r_j(t) = Ĝ(t−)/Ĝ(X_j−), so Q(u) = A(u)·c1 − B(u)·c2 over the event
+    // times after u, with A, B running sums over the competing failures up to u.
+    // Each unit then gathers Σ_{u ≤ Xᵢ} Q(u)·(dNᵢ(u) − h(u))/(Y(u) − c(u)).
+    let steps = &sd.censor_steps;
+    let mut q_at: Vec<Vec<f64>> = Vec::with_capacity(steps.len());
+    let mut a_sum = vec![0.0; p];
+    let mut b_sum = 0.0;
+    let mut next = 0;
+    for &(u, _, _) in steps {
+        while next < competing_by_time.len() && obs[competing_by_time[next]].time <= u {
+            let j = competing_by_time[next];
+            let w = obs[j].weight * dot(&beta, &x[j]).exp() / g_unit[j];
+            b_sum += w;
             for a in 0..p {
-                infl[i][a] += q[a] * dm;
+                a_sum[a] += w * x[j][a];
+            }
+            next += 1;
+        }
+        let after = sd.event_times.partition_point(|ev| ev.0 <= u);
+        q_at.push((0..p).map(|a| a_sum[a] * c1[after] - b_sum * c2[after][a]).collect());
+    }
+    // Running Σ_{u ≤ X} Q(u) h(u)/(Y − c) over the censoring steps.
+    let mut drift = vec![vec![0.0; p]; steps.len() + 1];
+    for (s_i, &(_, y_u, c_u)) in steps.iter().enumerate() {
+        let spare = y_u - c_u;
+        for a in 0..p {
+            drift[s_i + 1][a] = drift[s_i][a] + if spare > 0.0 { q_at[s_i][a] * (c_u / y_u) / spare } else { 0.0 };
+        }
+    }
+    for i in 0..n {
+        let upto = steps.partition_point(|st| st.0 <= obs[i].time);
+        for a in 0..p {
+            infl[i][a] -= drift[upto][a];
+        }
+        // A unit censored at a step's time adds that step's jump.
+        if obs[i].cause.is_none() && upto > 0 && steps[upto - 1].0 == obs[i].time {
+            let spare = steps[upto - 1].1 - steps[upto - 1].2;
+            if spare > 0.0 {
+                for a in 0..p {
+                    infl[i][a] += q_at[upto - 1][a] / spare;
+                }
             }
         }
     }
@@ -1113,6 +1186,11 @@ impl SeriesSystem {
         let mut var = 0.0;
         for (j, m) in self.modes.iter().enumerate() {
             let fj = m.failure_probability(t, level, false);
+            // A mode with no standard error at a probability strictly between
+            // 0 and 1 leaves the system's unknown too (not zero).
+            if !fj.std_error.is_finite() && f[j] > 0.0 && f[j] < 1.0 {
+                return Ok(SystemProbability { estimate, std_error: f64::NAN, lower: f64::NAN, upper: f64::NAN });
+            }
             let se = if fj.std_error.is_finite() { fj.std_error } else { 0.0 };
             let others: f64 = f.iter().enumerate().filter(|(k, _)| *k != j).map(|(_, v)| 1.0 - v).product();
             var += (others * se).powi(2);
@@ -1141,7 +1219,8 @@ impl SeriesSystem {
         if !hi.is_finite() {
             return f64::NAN;
         }
-        let mut lo = self.modes.iter().map(|m| m.distribution.lower_bound()).fold(f64::NEG_INFINITY, f64::max);
+        // The system can fail from its earliest mode's lower bound on.
+        let mut lo = self.modes.iter().map(|m| m.distribution.lower_bound()).fold(f64::INFINITY, f64::min);
         if !lo.is_finite() {
             lo = hi - 1.0;
             while self.failure_probability(lo) > p {
@@ -1261,6 +1340,39 @@ mod tests {
         assert!(rate > 0.015 && rate < 0.10, "rejection rate {rate}");
     }
 
+    /// The one-pass censoring weights equal the per-time products, and a
+    /// fit with thousands of rows takes moments (the variance was cubic).
+    #[test]
+    fn fine_gray_scales_to_thousands_of_rows() {
+        let mut rng = stat_core::rng::Rng::new(77);
+        let n = 3000;
+        let mut obs = Vec::with_capacity(n);
+        let mut x = Vec::with_capacity(n);
+        for _ in 0..n {
+            let z = rng.normal();
+            let t1 = -(1.0 - rng.next_f64()).ln() / (0.5 * (0.4 * z).exp());
+            let t2 = -(1.0 - rng.next_f64()).ln() / 0.3;
+            let c = -(1.0 - rng.next_f64()).ln() / 0.3;
+            let t = t1.min(t2).min(c);
+            let cause = if t == c { None } else if t == t1 { Some(0) } else { Some(1) };
+            obs.push(CompetingObservation { time: t, cause, weight: 1.0 });
+            x.push(vec![z]);
+        }
+        let table = risk_table(&obs, 2);
+        let censor_steps: Vec<(f64, f64, f64)> = table.iter().filter(|r| r.3 > 0.0).map(|r| (r.0, r.1, r.3)).collect();
+        let sd = Subdistribution { event_times: Vec::new(), censor_steps };
+        let times: Vec<f64> = obs.iter().take(300).map(|o| o.time).collect();
+        let all = sd.g_before_all(&times);
+        for (t, g) in times.iter().zip(&all) {
+            assert_eq!(*g, sd.g_before(*t));
+        }
+        let start = std::time::Instant::now();
+        let fit = fine_gray(&obs, &x, 0).unwrap();
+        assert!((fit.coefficients[0] - 0.4).abs() < 0.15, "{:?}", fit.coefficients);
+        assert!(fit.std_errors()[0] > 0.0 && fit.std_errors()[0] < 0.1);
+        assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+    }
+
     #[test]
     fn fine_gray_without_covariate_effect_and_errors() {
         let obs = simple();
@@ -1292,5 +1404,22 @@ mod tests {
         assert!(pi.lower < pi.estimate && pi.estimate < pi.upper && pi.std_error > 0.0);
         let q = sys.quantile(0.5);
         assert!((sys.failure_probability(q) - 0.5).abs() < 1e-9);
+        // Thresholds 10 and 100: the system's 1% point comes from the first
+        // mode alone (10 − 5 ln 0.99), not from the larger threshold.
+        let mut modes = sys.modes.clone();
+        for (m, g) in modes.iter_mut().zip([10.0, 100.0]) {
+            m.distribution.family = FitFamily::Exponential2;
+            m.distribution.threshold = g;
+            m.distribution.scale = 5.0;
+        }
+        let shifted = SeriesSystem { modes };
+        let q = shifted.quantile(0.01);
+        assert!((q - (10.0 - 5.0 * 0.99f64.ln())).abs() < 1e-9, "{q}");
+        // A mode without a covariance leaves the system's limits unknown.
+        let mut modes = sys.modes.clone();
+        modes[1].covariance = None;
+        let pi = SeriesSystem { modes }.probability_interval(t, 0.95).unwrap();
+        assert!(pi.std_error.is_nan() && pi.lower.is_nan() && pi.upper.is_nan(), "{pi:?}");
+        assert!(pi.estimate > 0.0);
     }
 }

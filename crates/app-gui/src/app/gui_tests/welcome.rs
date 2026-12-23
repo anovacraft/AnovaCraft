@@ -129,9 +129,9 @@ fn next_tip() {
     assert_ne!(first, second);
 }
 
-/// Project notes: typed in the sidebar, they make the project unsaved, are
-/// saved in its file and read back; the sidebar shows the notes of the
-/// project being worked in.
+/// Project notes: folded in the sidebar until opened, typed there, they make
+/// the project unsaved, are saved in its file and read back; the sidebar
+/// shows the notes of the project being worked in.
 #[test]
 fn project_notes_follow_the_project_and_are_saved() {
     let mut gui = Gui::with_sample("Longley");
@@ -140,6 +140,9 @@ fn project_notes_follow_the_project_and_are_saved() {
     let other = gui.app().documents[gui.app().active].project;
     assert_ne!(longley, other);
     let notes = |gui: &Gui| gui.harness.get_by_role(Role::MultilineTextInput).value().unwrap_or_default();
+    // Notes start folded while the project has none.
+    assert!(gui.harness.query_by_role(Role::MultilineTextInput).is_none());
+    gui.click("Notes");
     gui.harness.get_by_role(Role::MultilineTextInput).type_text("Check run 14");
     gui.run();
     gui.shot("project-notes");
@@ -211,7 +214,10 @@ fn start_page_task_cards_line_up_at_any_width() {
         "Forecast a series",
     ];
     for (width, name) in [(1360.0, "start-page-cards-wide"), (980.0, "start-page-cards-narrow"), (760.0, "")] {
-        gui.harness.set_size(egui::vec2(width, 900.0));
+        // Taller at the narrowest width, where the Learn buttons take two
+        // lines and the tip goes under them, so the tip is still on screen.
+        let height = if width < 800.0 { 1100.0 } else { 900.0 };
+        gui.harness.set_size(egui::vec2(width, height));
         gui.run();
         if !name.is_empty() {
             gui.shot(name);
@@ -240,8 +246,50 @@ fn start_page_task_cards_line_up_at_any_width() {
             .painted_text_rects()
             .into_iter()
             .find(|(t, ..)| crate::app::welcome::TIPS.contains(&t.as_str()))
-            .expect("a tip");
+            .unwrap_or_else(|| panic!("no tip at {width}"));
         assert!(tip.1.right() <= width, "the tip runs off the window at {width}: {:?}", tip.1);
         assert!(tip.1.width() > 150.0, "the tip is squeezed at {width}: {:?}", tip.1);
     }
+}
+
+/// On first opening the window grows just enough to show the whole start
+/// page, so the page opens without a sliver to scroll (its height varies with
+/// the tip of the day and the recent files). Made smaller later, the window
+/// is left as it is.
+#[test]
+fn the_window_opens_tall_enough_for_the_whole_start_page() {
+    let inner_size = |harness: &Harness<'_, StatsApp>| {
+        harness.output().viewport_output.get(&egui::ViewportId::ROOT).and_then(|o| {
+            o.commands.iter().rev().find_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+        })
+    };
+    // A window a little short for the page; the stand-in system gives the
+    // window the size the app asks for.
+    let mut harness = Harness::builder().with_size([1360.0, 640.0]).build_eframe(|cc| StatsApp::new(cc, Vec::new()));
+    let mut asked = Vec::new();
+    for _ in 0..12 {
+        harness.step();
+        if let Some(size) = inner_size(&harness) {
+            asked.push(size);
+            harness.set_size(size);
+        }
+    }
+    let mut gui = Gui { harness };
+    gui.shot("start-page-fitted");
+    let window = gui.harness.ctx.screen_rect();
+    assert!(!asked.is_empty() && window.height() > 640.0, "the window grew: {asked:?}");
+    assert!(asked.iter().all(|s| s.x == 1360.0), "only taller: {asked:?}");
+    assert!(gui.app().start_page_overflow() <= 0.5, "the whole page shows: {}", gui.app().start_page_overflow());
+    assert!(gui.shows("Reference manual"));
+
+    // Made shorter by the user, the window stays as it is.
+    gui.harness.set_size(egui::vec2(1360.0, 560.0));
+    for _ in 0..6 {
+        gui.harness.step();
+        assert!(inner_size(&gui.harness).is_none(), "the window is not resized again");
+    }
+    assert!(gui.app().start_page_overflow() > 0.5, "the page scrolls in the shorter window");
 }

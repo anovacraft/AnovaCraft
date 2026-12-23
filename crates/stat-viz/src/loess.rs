@@ -42,6 +42,35 @@ fn window(dist: &[f64], freq: &[f64], q: usize) -> f64 {
     dist[order[n - 1]] * target / total
 }
 
+/// [`window`] for points sorted by x: the nearest points to `x0` are a run
+/// around it, taken nearest first from either side until their frequencies
+/// reach `q` (as `window` does after sorting every distance).
+fn window_sorted(pts: &[(f64, f64, f64)], freq: &[f64], x0: f64, q: usize) -> f64 {
+    let n = pts.len();
+    let target = q as f64 * (1.0 - 1e-12);
+    let mut right = pts.partition_point(|p| p.0 < x0);
+    let mut left = right;
+    let (mut cumulative, mut last) = (0.0, 0.0);
+    while left > 0 || right < n {
+        let dl = if left > 0 { x0 - pts[left - 1].0 } else { f64::INFINITY };
+        let dr = if right < n { pts[right].0 - x0 } else { f64::INFINITY };
+        let i = if dl <= dr {
+            left -= 1;
+            left
+        } else {
+            right += 1;
+            right - 1
+        };
+        last = (pts[i].0 - x0).abs();
+        cumulative += freq[i];
+        if cumulative >= target {
+            return last;
+        }
+    }
+    let total: f64 = freq.iter().sum();
+    last * q as f64 / total
+}
+
 /// Fitted value at `x0` and its weight vector `l` (over `pts`); `None` if the
 /// local system is singular even at degree 0. `freq` holds each point's
 /// frequency (empty: 1 each), which counts towards the `q` nearest; the
@@ -55,7 +84,9 @@ fn local_fit(
     scale: f64,
 ) -> Option<(f64, Vec<f64>)> {
     let mut dist: Vec<f64> = pts.iter().map(|p| (p.0 - x0).abs()).collect();
-    let mut h = window(&dist, freq, q);
+    // With frequencies the points (sorted by x) are walked outwards from x0
+    // instead of sorting the distances for every fit.
+    let mut h = if freq.is_empty() { window(&dist, freq, q) } else { window_sorted(pts, freq, x0, q) };
     if h <= 0.0 {
         h = f64::MIN_POSITIVE;
     }
@@ -69,9 +100,13 @@ fn local_fit(
             k * p.2
         })
         .collect();
+    // Powers of the distance in units of the window's half-width, so the
+    // local quadratic stays well conditioned however narrow the window is
+    // beside the whole range (a far outlier in x).
+    let width = if h > f64::MIN_POSITIVE && h.is_finite() { h } else { scale };
     for deg in (0..=degree).rev() {
         let p = deg + 1;
-        let basis = |x: f64| -> Vec<f64> { (0..p).map(|j| ((x - x0) / scale).powi(j as i32)).collect() };
+        let basis = |x: f64| -> Vec<f64> { (0..p).map(|j| ((x - x0) / width).powi(j as i32)).collect() };
         // Normal equations M c = e₁, M = Xᵀ A X.
         let mut m = vec![vec![0.0; p]; p];
         for (pt, &ai) in pts.iter().zip(&a) {
@@ -91,7 +126,7 @@ fn local_fit(
         let l: Vec<f64> = pts
             .iter()
             .zip(&a)
-            .map(|(pt, &ai)| ai * basis(pt.0).iter().zip(&c).map(|(b, ci)| b * ci).sum::<f64>())
+            .map(|(pt, &ai)| if ai > 0.0 { ai * basis(pt.0).iter().zip(&c).map(|(b, ci)| b * ci).sum::<f64>() } else { 0.0 })
             .collect();
         let fit: f64 = l.iter().zip(pts).map(|(li, pt)| li * pt.1).sum();
         if fit.is_finite() {
@@ -172,6 +207,24 @@ pub fn loess_with_frequencies(
     level: f64,
     points: usize,
 ) -> Option<SmoothFit> {
+    loess_fit(x, y, freq, weight, span, degree, Some(level), points)
+}
+
+/// [`loess_with_frequencies`] with the band only when `level` is given:
+/// without it the residual variance and the trace (up to 1,500 further local
+/// fits) are not computed, and `equivalent_df` is 0.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn loess_fit(
+    x: &[f64],
+    y: &[f64],
+    freq: &[f64],
+    weight: &[f64],
+    span: f64,
+    degree: usize,
+    level: Option<f64>,
+    points: usize,
+) -> Option<SmoothFit> {
     let wt = |i: usize| weight.get(i).copied().unwrap_or(1.0);
     let fr = |i: usize| freq.get(i).copied().unwrap_or(1.0);
     // (x, y, f·w) and f.
@@ -201,16 +254,17 @@ pub fn loess_with_frequencies(
     let span = if span.is_finite() { span.clamp(0.05, 4.0) } else { 0.75 };
     let q = ((span * total_f).ceil() as usize).max(degree + 2);
     let scale = hi - lo;
-    // Residuals and the trace of L, at the observations (or a subsample).
+    // Residuals and the trace of L, at the observations (or a subsample),
+    // for the band only.
     let stride = n.div_ceil(TRACE_POINTS).max(1);
     let (mut rss, mut trace, mut used) = (0.0, 0.0, 0usize);
-    for i in (0..n).step_by(stride) {
+    for i in (0..n).step_by(stride).take_while(|_| level.is_some()) {
         let (fit, l) = local_fit(&pts, &counts, pts[i].0, q, degree, scale)?;
         rss += pts[i].2 * (pts[i].1 - fit).powi(2);
         trace += l[i];
         used += 1;
     }
-    let factor = n as f64 / used as f64;
+    let factor = n as f64 / used.max(1) as f64;
     let (rss, trace) = (rss * factor, trace * factor);
     let df = total_f - trace;
     let points = points.max(2);
@@ -222,7 +276,7 @@ pub fn loess_with_frequencies(
         curve.push([x0, fit]);
         se.push(l.iter().zip(&pts).map(|(li, p)| li * li / p.2).sum::<f64>());
     }
-    let band = if df > 0.5 && rss.is_finite() {
+    let band = if let (Some(level), true) = (level, df > 0.5 && rss.is_finite() && used > 0) {
         let sigma2 = rss / df;
         let t = StudentsT::new(df).ok().and_then(|d| d.quantile(0.5 + 0.5 * level.clamp(0.5, 0.999)).ok());
         t.and_then(|t| {
@@ -255,6 +309,40 @@ mod tests {
         // An exact fit has (numerically) zero residual variance: a band of zero width.
         let (lo, hi) = g.band.unwrap();
         assert!(lo.iter().zip(&hi).all(|(a, b)| (b[1] - a[1]).abs() < 1e-6));
+    }
+
+    /// The walk outwards over sorted points finds the same window as
+    /// sorting every distance; without a band no band is computed.
+    #[test]
+    fn sorted_windows_match_and_bands_are_optional() {
+        let pts: Vec<(f64, f64, f64)> = (0..50).map(|i| (f64::from(i * i % 37), 0.0, 1.0)).collect();
+        let mut pts = pts;
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let freq: Vec<f64> = (0..50).map(|i| 1.0 + f64::from(i % 3)).collect();
+        for x0 in [-3.0, 0.0, 7.5, 20.0, 36.0, 50.0] {
+            for q in [1, 5, 30, 99, 200] {
+                let dist: Vec<f64> = pts.iter().map(|p| (p.0 - x0).abs()).collect();
+                assert_eq!(window_sorted(&pts, &freq, x0, q), window(&dist, &freq, q), "{x0} {q}");
+            }
+        }
+        let x: Vec<f64> = (0..40).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|v| (v * 0.3).sin()).collect();
+        let with = loess_fit(&x, &y, &[], &[], 0.5, 2, Some(0.95), 30).unwrap();
+        let without = loess_fit(&x, &y, &[], &[], 0.5, 2, None, 30).unwrap();
+        assert!(with.band.is_some() && without.band.is_none());
+        assert_eq!(with.curve, without.curve);
+    }
+
+    /// A far outlier in x does not turn narrow local quadratics into lines:
+    /// a parabola is still reproduced where the points are dense.
+    #[test]
+    fn narrow_windows_keep_their_degree() {
+        let mut pts: Vec<(f64, f64, f64)> =
+            (0..200).map(|i| f64::from(i) / 200.0).map(|x| (x, (x - 0.5).powi(2), 1.0)).collect();
+        pts.push((5000.0, 0.0, 1.0));
+        let scale = 5000.0;
+        let (fit, _) = local_fit(&pts, &[], 0.5, 60, 2, scale).unwrap();
+        assert!(fit.abs() < 1e-12, "{fit}");
     }
 
     #[test]

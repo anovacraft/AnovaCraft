@@ -49,6 +49,30 @@ pub fn auto_range(data_min: f64, data_max: f64) -> (f64, f64) {
     (min, finite(hi + pad))
 }
 
+/// The default range of drawn values `lo ..= hi` on a log, logit or
+/// reciprocal axis, where the drawn 0 is no origin (it is the value 1 on a
+/// log axis and the proportion ½ on a logit axis): [`RANGE_MARGIN`] of the
+/// span on each side, or half a decade (half a logit unit) either side of a
+/// single value; a reciprocal axis stops short of 0, which stands for
+/// infinity.
+fn transformed_range(lo: f64, hi: f64, scale: AxisScale) -> (f64, f64) {
+    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    if !(lo.is_finite() && hi.is_finite()) {
+        return auto_range(lo, hi);
+    }
+    let pad = if hi - lo > f64::EPSILON * hi.abs().max(lo.abs()).max(1e-300) {
+        (hi - lo) * RANGE_MARGIN
+    } else {
+        match scale {
+            AxisScale::Ln => 0.5 * std::f64::consts::LN_10,
+            AxisScale::Reciprocal => 0.15 * hi.abs().max(f64::MIN_POSITIVE),
+            _ => 0.5,
+        }
+    };
+    let top = if scale == AxisScale::Reciprocal && hi < 0.0 { (hi + pad).min(0.5 * hi) } else { hi + pad };
+    (lo - pad, top)
+}
+
 /// Default ranges of every axis of a frame, keyed by axis name, so that
 /// panels showing the same column share one range (linked panning and
 /// rescaling across small multiples).
@@ -80,9 +104,10 @@ impl SharedRanges {
                     continue;
                 }
                 let time = axis.time.map(|t| t.format);
-                let entry =
-                    acc[d].entry(axis.name.clone()).or_insert(Span::Values(f64::INFINITY, f64::NEG_INFINITY, time));
-                if let Span::Values(lo, hi, _) = entry {
+                let entry = acc[d]
+                    .entry(axis.name.clone())
+                    .or_insert(Span::Values(f64::INFINITY, f64::NEG_INFINITY, time, axis.scale));
+                if let Span::Values(lo, hi, ..) = entry {
                     for p in panel_layers.iter().flat_map(|l| l.marks.iter()).flat_map(|m| m.coordinates()) {
                         *lo = lo.min(p[d]);
                         *hi = hi.max(p[d]);
@@ -99,7 +124,7 @@ impl SharedRanges {
 enum Span {
     /// Data from the first to the second value, with the date format of a
     /// date-time axis.
-    Values(f64, f64, Option<stat_data::TemporalFormat>),
+    Values(f64, f64, Option<stat_data::TemporalFormat>, AxisScale),
     /// This many categorical levels.
     Levels(usize),
 }
@@ -108,8 +133,9 @@ impl Span {
     fn range(self) -> (f64, f64) {
         match self {
             Span::Levels(n) => (0.5, n as f64 + 0.5),
-            Span::Values(lo, hi, Some(format)) => crate::time_scale::time_range(lo, hi, format),
-            Span::Values(lo, hi, None) => auto_range(lo, hi),
+            Span::Values(lo, hi, Some(format), _) => crate::time_scale::time_range(lo, hi, format),
+            Span::Values(lo, hi, None, AxisScale::Linear | AxisScale::Sqrt) => auto_range(lo, hi),
+            Span::Values(lo, hi, None, scale) => transformed_range(lo, hi, scale),
         }
     }
 }
@@ -214,6 +240,22 @@ pub fn tick_label(axis: &AxisSpec, t: f64) -> String {
     format_value(v)
 }
 
+/// How the column `name` of `table` shows its values when it holds dates or
+/// times (`None` for ordinary numbers or a missing column).
+#[must_use]
+pub fn column_time(table: &stat_data::DataTable, name: &str) -> Option<stat_data::TemporalDisplay> {
+    table.find(name).and_then(|i| table.column(i)).and_then(stat_data::Column::temporal)
+}
+
+/// `v` as a date in `time`'s format, or [`format_value`] without one.
+#[must_use]
+pub fn value_text(v: f64, time: Option<stat_data::TemporalDisplay>) -> String {
+    match time {
+        Some(t) if v.is_finite() => t.text(v),
+        _ => format_value(v),
+    }
+}
+
 /// A compact number: integers as such, otherwise four significant digits,
 /// switching to exponent form for very large or small magnitudes.
 #[must_use]
@@ -269,7 +311,12 @@ pub fn scaled_ticks(scale: AxisScale, lo: f64, hi: f64) -> Vec<f64> {
                 return Vec::new();
             }
             let k0 = dlo.max(f64::MIN_POSITIVE).log10().floor() as i32;
-            let k1 = (dhi.log10().ceil() as i32).min(k0 + 14);
+            // The reciprocal's open end is capped (its range above was made
+            // up); a log axis keeps every decade, with ticks every
+            // `step`-th decade on long ranges.
+            let k1 = dhi.log10().ceil() as i32;
+            let k1 = if scale == AxisScale::Reciprocal { k1.min(k0 + 14) } else { k1 };
+            let (k0, k1) = (k0.max(-330), k1.min(310));
             let decades = k1 - k0;
             let mults: &[f64] = if decades > 6 {
                 &[1.0]
@@ -278,7 +325,10 @@ pub fn scaled_ticks(scale: AxisScale, lo: f64, hi: f64) -> Vec<f64> {
             } else {
                 &[1.0, 2.0, 5.0]
             };
-            for k in k0.max(-300)..=k1.min(300) {
+            let step = if decades > 12 { (decades as usize).div_ceil(8) } else { 1 };
+            // Decades whose exponent is a multiple of the step, so 10⁰ = 1
+            // stays a tick.
+            for k in (k0..=k1).filter(|k| k.rem_euclid(step as i32) == 0) {
                 for m in mults {
                     within(&mut out, m * 10f64.powi(k));
                 }
@@ -550,5 +600,17 @@ mod tests {
         assert!(t.len() >= 3, "{t:?}");
         assert!(scaled_ticks(AxisScale::Log10, f64::NAN, 1.0).is_empty());
         assert!(scaled_ticks(AxisScale::Log10, 2.0, 1.0).is_empty());
+        // Log axes pad both ends: data from 1 to 100 are not framed from 1.
+        let (a, b) = transformed_range(0.0, 2.0, AxisScale::Log10);
+        assert!(a < 0.0 && b > 2.0);
+        // A single value: half a decade either side.
+        assert_eq!(transformed_range(3.0, 3.0, AxisScale::Log10), (2.5, 3.5));
+        // The reciprocal axis stops short of its open end.
+        let (_, top) = transformed_range(-1.0, -0.001, AxisScale::Reciprocal);
+        assert!(top < 0.0);
+        // p-values from 10⁻³² to 1: ticks up the whole axis, 1 among them.
+        let t = scaled_ticks(AxisScale::Log10, -32.0, 0.0);
+        assert!(t.len() >= 5 && t.len() <= 12, "{t:?}");
+        assert!(t.contains(&0.0) && t.iter().any(|&v| v < -20.0), "{t:?}");
     }
 }

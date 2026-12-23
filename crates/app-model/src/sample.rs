@@ -3,11 +3,13 @@
 //! reports each one opens with; [`project_samples`] lists sample projects of
 //! several tables (with a dashboard).
 //!
-//! Real data come from the NIST Statistical Reference Datasets (public domain).
-//! Every other dataset is **simulated** from a stated model with a fixed seed,
-//! so it is identical every time and the analyses have known answers; these are
-//! marked "(simulated)" and are not real measurements.
+//! Real data come from the NIST Statistical Reference Datasets (public domain)
+//! and from published studies, each named with its source in its
+//! description. The other datasets are **simulated** from a stated model with
+//! a fixed seed, so they are identical every time and the analyses have known
+//! answers; these are marked "(simulated)" and are not real measurements.
 
+use stat_core::portable::PortableMath;
 use crate::project::SavedReport;
 use crate::{
     BivariateRequest, ControlChartOptions, ControlChartRequest, DistributionOptions, DistributionRequest,
@@ -34,6 +36,7 @@ mod neural;
 mod sequential;
 pub(crate) mod nonlinear;
 mod regression_extras;
+mod regression_models;
 mod shewhart;
 mod splines;
 mod tensile_tests;
@@ -48,6 +51,10 @@ pub use latent_structure::{ABILITY_TESTS, ability_tests, honey_origins};
 pub use nonlinear::seedling_growth;
 pub use mixed_extras::{capsule_stability, wine_bitterness};
 pub use regression_extras::{glucose_methods, rotenone, tablet_stability};
+pub use regression_models::{
+    doctor_visits, fishing_trips, food_spending, school_pass_rates, sensor_calibration, storm_damage,
+    surgical_complications,
+};
 pub use shewhart::{coil_thickness, short_run_machining, tablet_hardness, ward_safety};
 mod accelerated;
 mod monitoring;
@@ -112,7 +119,7 @@ mod fatigue;
 pub use fatigue::steel_fatigue;
 pub use distances::shrub_traits;
 pub use pk_profiles::pk_profiles;
-pub use graph_examples::{parcel_flows, reading_trial, regional_climate};
+pub use graph_examples::{energy_mix, parcel_flows, reading_trial, regional_climate};
 pub use treatment_study::{treatment_study, treatment_study_sample};
 
 /// A sample dataset with the reports it opens with.
@@ -145,6 +152,9 @@ pub enum SampleTopic {
     DescribeCompare,
     /// Model: regression, generalized and predictive models.
     Model,
+    /// Model: count, proportion, cost, rare-event, quantile and robust
+    /// regression.
+    RegressionModels,
     /// Curve fitting: nonlinear regression and dose–response.
     Curves,
     /// Bayesian estimation, Bayes factors and Bayesian models.
@@ -167,9 +177,10 @@ pub enum SampleTopic {
 
 impl SampleTopic {
     /// Every group, in menu order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::DescribeCompare,
         Self::Model,
+        Self::RegressionModels,
         Self::Curves,
         Self::Bayesian,
         Self::Multivariate,
@@ -187,6 +198,7 @@ impl SampleTopic {
         match self {
             Self::DescribeCompare => "Describe and compare",
             Self::Model => "Models",
+            Self::RegressionModels => "Counts, rates and robust fits",
             Self::Curves => "Curve fitting",
             Self::Bayesian => "Bayesian analysis",
             Self::Multivariate => "Multivariate",
@@ -396,6 +408,16 @@ pub fn catalog() -> Vec<SampleInfo> {
                           default probabilities compared on the test rows (ROC, lift, gains, calibration), and a regression tree of the \
                           interest rate sized by 10-fold cross-validation.",
             build: loans_sample,
+            topic: SampleTopic::Model,
+        },
+        SampleInfo {
+            name: "Home heating energy (simulated) — explaining models: partial dependence, Shapley values",
+            description: "400 homes' daily energy use with outdoor temperature, floor area, insulation, \
+                          occupants and thermostat setting, where heating grows as it gets colder much faster in \
+                          poorly insulated homes: boosted trees with partial dependence and ICE curves (the \
+                          curves fan out by insulation) and exact tree Shapley values, and a neural network of the \
+                          same data explained by model-agnostic Shapley values.",
+            build: home_energy_sample,
             topic: SampleTopic::Model,
         },
         SampleInfo {
@@ -779,7 +801,7 @@ pub fn catalog() -> Vec<SampleInfo> {
                           four-parameter logistic standard-curve template (1/Y² weights) back-calculates each \
                           standard against the ICH M10 limits, draws the precision profile with the quantitation \
                           range where the CV is at most 20%, and reads the samples off the curve times their \
-                          dilution factor; one sample is above the range and one below it.",
+                          dilution factor; one sample reads below the lowest standard.",
             build: assay_templates::elisa_sample,
             topic: SampleTopic::Curves,
         },
@@ -1159,12 +1181,21 @@ pub fn catalog() -> Vec<SampleInfo> {
             topic: SampleTopic::Graphs,
         },
         SampleInfo {
-            name: "Regional climate (invented) — clustered heat map, convex hulls",
+            name: "Regional climate (invented) — clustered heat map, convex hulls, ECDFs, margin histograms",
             description: "Invented climate normals of 24 towns in four regions (temperatures, rainfall, \
                           sunshine, wind and frost days): a clustered heat map of the standardized measures with \
-                          town and measure dendrograms, and a scatter of sunshine against rainfall with a convex \
-                          hull around each region.",
+                          town and measure dendrograms, a scatter of sunshine against rainfall with a convex \
+                          hull around each region, empirical CDFs of rainfall by region, and a scatter of \
+                          sunshine against July temperature with histograms of each in the margins.",
             build: graph_examples::regional_climate_sample,
+            topic: SampleTopic::Graphs,
+        },
+        SampleInfo {
+            name: "Energy mix (invented) — stacked area chart",
+            description: "Invented yearly electricity generation of a small country from 2006 to 2025 by \
+                          source (coal, gas, wind, solar, hydro): a stacked area chart of output by year, and \
+                          a panel per source with its line shaded from zero.",
+            build: graph_examples::energy_mix_sample,
             topic: SampleTopic::Graphs,
         },
         SampleInfo {
@@ -1424,6 +1455,66 @@ pub fn catalog() -> Vec<SampleInfo> {
             build: pk_profiles::pk_profiles_sample,
             topic: SampleTopic::Curves,
         },
+        SampleInfo {
+            name: "Doctor visits (simulated) — negative binomial regression",
+            description: "Visits to a doctor in a year by 120 adults, by age, chronic conditions and insurance. \
+                          The counts vary more than a Poisson model allows: the negative binomial fit estimates \
+                          the extra variation (θ), and the AIC comparison and the observed and expected count \
+                          frequencies show why it beats the Poisson model.",
+            build: regression_models::doctor_visits_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "Fishing trips (simulated) — zero-inflated and hurdle counts",
+            description: "Fish caught by 150 park visitor groups. Many groups did not fish at all, so there are \
+                          more zeros than any count model expects: a zero-inflated negative binomial model with a \
+                          count part (persons, children, camper) and a zero part (children, camper), its odds of \
+                          an excess zero, and the observed and expected frequency of each count. Switch to the \
+                          hurdle form in the dialog to compare.",
+            build: regression_models::fishing_trips_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "School pass rates (simulated) — beta regression",
+            description: "Pass rates (proportions between 0 and 1) of 80 schools by spending per pupil and class \
+                          size: beta regression with a logit link for the mean and a constant precision, the \
+                          fitted mean and a pseudo-R².",
+            build: regression_models::school_pass_rates_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "Storm damage (simulated) — Tweedie regression",
+            description: "Storm damage claims on 200 insured buildings, two in three of them zero and the rest \
+                          skewed costs, by building age and region: a Tweedie model with a log link whose variance \
+                          power is estimated by profile likelihood, with the profile plotted.",
+            build: regression_models::storm_damage_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "Surgical complications (simulated) — Firth logistic regression",
+            description: "Complications after 60 operations, only 7 of them, by duration and emergency status. \
+                          With so few events ordinary logistic regression is biased; Firth's penalized fit gives \
+                          finite estimates, profile penalized likelihood intervals and penalized likelihood ratio \
+                          tests.",
+            build: regression_models::surgical_complications_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "Food spending (simulated) — quantile regression",
+            description: "Monthly income and food spending of 200 households, the spread growing with income: \
+                          regression lines for the 10th, 25th, 50th, 75th and 90th percentiles fan out, and the \
+                          quantile process plots show the income slope rising across the quantiles.",
+            build: regression_models::food_spending_sample,
+            topic: SampleTopic::RegressionModels,
+        },
+        SampleInfo {
+            name: "Sensor calibration (simulated) — robust regression",
+            description: "A sensor read against 40 reference values with three gross errors: bisquare \
+                          M-estimation gives the errors zero weight and recovers the calibration line that least \
+                          squares misses; the weights plot points out the bad readings.",
+            build: regression_models::sensor_calibration_sample,
+            topic: SampleTopic::RegressionModels,
+        },
     ]
 }
 
@@ -1438,7 +1529,7 @@ pub fn bioequivalence() -> DataTable {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for k in 1..=24 {
         let test_first = k % 2 == 0;
-        let base = 100f64.ln() + 0.3 * rng.normal();
+        let base = 100f64.p_ln() + 0.3 * rng.normal();
         for p in 1..=2 {
             let test = (p == 1) == test_first;
             let y = base + if p == 2 { 0.03 } else { 0.0 } + if test { -0.05 } else { 0.0 } + 0.15 * rng.normal();
@@ -1446,7 +1537,7 @@ pub fn bioequivalence() -> DataTable {
             sequence.push(if test_first { "TR" } else { "RT" }.to_owned());
             period.push(f64::from(p));
             treatment.push(if test { "T" } else { "R" }.to_owned());
-            auc.push(round_to(y.exp(), 1));
+            auc.push(round_to(y.p_exp(), 1));
         }
     }
     let mut period = Column::numeric("Period", period);
@@ -1691,7 +1782,7 @@ pub fn supplier_lots() -> DataTable {
     let mut rng = stat_core::rng::Rng::new(0x5A11);
     let poisson = |mean: f64, rng: &mut stat_core::rng::Rng| {
         // Inversion by multiplying uniforms; the means here are small.
-        let (limit, mut k, mut prod) = ((-mean).exp(), 0u32, 1.0 - rng.next_f64());
+        let (limit, mut k, mut prod) = ((-mean).p_exp(), 0u32, 1.0 - rng.next_f64());
         while prod > limit {
             k += 1;
             prod *= 1.0 - rng.next_f64();
@@ -1805,7 +1896,7 @@ fn bottle_filling_sample() -> Sample {
 pub fn heat_treatment() -> DataTable {
     let mut noise = Noise(0x4EA7_7EA7_0000_0060);
     let poisson = |mean: f64, noise: &mut Noise| {
-        let (limit, mut k, mut prod) = ((-mean).exp(), 0u32, noise.uniform());
+        let (limit, mut k, mut prod) = ((-mean).p_exp(), 0u32, noise.uniform());
         while prod > limit {
             k += 1;
             prod *= noise.uniform();
@@ -1889,7 +1980,7 @@ pub fn seal_strength() -> DataTable {
     let strength: Vec<f64> = (0..n)
         .map(|_| {
             let u = 1.0 - rng.next_f64();
-            let v = 20.0 + 8.0 * (-u.ln()).powf(1.0 / 1.8);
+            let v = 20.0 + 8.0 * (-u.p_ln()).p_powf(1.0 / 1.8);
             (v * 100.0).round() / 100.0
         })
         .collect();
@@ -2033,7 +2124,7 @@ pub fn pumps() -> DataTable {
             f = !f;
         }
         let e =
-            80.0 - 0.02 * (t - 70.0).powi(2) + 2.0 * v.sin() + if l == "B" { 1.5 } else { 0.0 } + 0.8 * rng.normal();
+            80.0 - 0.02 * (t - 70.0).powi(2) + 2.0 * v.p_sin() + if l == "B" { 1.5 } else { 0.0 } + 0.8 * rng.normal();
         let u = rng.next_f64();
         temp.push(t);
         vib.push(v);
@@ -2097,11 +2188,10 @@ fn pumps_sample() -> Sample {
     let mut models = Vec::new();
     for (name, values) in saved {
         let at = t.n_cols();
-        if let Some(v) = values {
-            if t.insert_column(at, Column::numeric(name, v)).is_ok() {
+        if let Some(v) = values
+            && t.insert_column(at, Column::numeric(name, v)).is_ok() {
                 models.push(at);
             }
-        }
     }
     if !models.is_empty() {
         reports.push(SavedReport::ModelComparison {
@@ -2117,7 +2207,8 @@ fn pumps_sample() -> Sample {
     Sample { reports, table: t }
 }
 
-/// Wavelengths (nm) of the fuel spectra columns.
+/// Indices of the fuel spectra columns (the wavelength of index `k` is
+/// 900 + 10k nm).
 const FUEL_WAVELENGTHS: std::ops::Range<usize> = 0..40;
 
 /// **Simulated** near-infrared spectra of 60 fuel samples. Each sample mixes
@@ -2141,7 +2232,7 @@ pub fn fuel_spectra() -> DataTable {
         for k in FUEL_WAVELENGTHS {
             let w = wavelength(k);
             let bands_sum: f64 =
-                bands.iter().zip(&c).map(|(&(mu, sd), ci)| ci * (-0.5 * ((w - mu) / sd).powi(2)).exp()).sum();
+                bands.iter().zip(&c).map(|(&(mu, sd), ci)| ci * (-0.5 * ((w - mu) / sd).powi(2)).p_exp()).sum();
             let a = bands_sum + offset + slope * (w - 900.0) / 400.0 + 0.002 * rng.normal();
             spectra[k].push(round_to(a, 4));
         }
@@ -2172,8 +2263,8 @@ fn fuel_spectra_sample() -> Sample {
 /// threshold rules a tree can find (default is most likely with a poor
 /// history or a fair history and income below 35, late payment with a good
 /// history and debt ratio above 0.45; unemployment raises the default risk), with about 6% of incomes missing (more often for the
-/// self-employed). The interest rate steps with history and debt ratio,
-/// falls for incomes above 80, and carries normal noise.
+/// self-employed). The interest rate steps with history and debt ratio and
+/// carries normal noise.
 #[must_use]
 pub fn loans() -> DataTable {
     let mut rng = stat_core::rng::Rng::new(0x10A2);
@@ -2220,7 +2311,6 @@ pub fn loans() -> DataTable {
                 "Fair" => 3.0,
                 _ => 0.0,
             } + if debt > 0.4 { 4.0 } else { 0.0 }
-                - if income > 80.0 { 1.5 } else { 0.0 }
                 + amount / 50_000.0
                 + 0.6 * rng.normal();
         let missing = rng.next_f64() < if e == "Self-employed" { 0.15 } else { 0.04 };
@@ -2308,11 +2398,10 @@ fn loans_sample() -> Sample {
     let mut models = Vec::new();
     for (name, columns) in saved {
         let at = t.n_cols();
-        if let Some(p) = columns.ok().and_then(default_probability) {
-            if t.insert_column(at, Column::numeric(name, p)).is_ok() {
+        if let Some(p) = columns.ok().and_then(default_probability)
+            && t.insert_column(at, Column::numeric(name, p)).is_ok() {
                 models.push(at);
             }
-        }
     }
     if !models.is_empty() {
         reports.push(SavedReport::ModelComparison {
@@ -2325,6 +2414,84 @@ fn loans_sample() -> Sample {
         });
     }
     reports.push(SavedReport::DecisionTree { request: regression, profilers });
+    Sample { reports, table: t }
+}
+
+/// Daily energy use of 400 simulated homes: heating needs grow with the gap
+/// between the thermostat and the outdoor temperature, scaled by floor area
+/// and much more steeply in poorly insulated homes (an interaction that
+/// fans out the ICE curves of temperature), cooling above 24 °C, and a
+/// little per occupant.
+#[must_use]
+pub fn home_energy() -> DataTable {
+    let mut rng = stat_core::rng::Rng::new(0x4E7);
+    let n = 400;
+    let (mut temp, mut area, mut occupants, mut thermostat, mut energy) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut insulation = Vec::new();
+    for _ in 0..n {
+        let t = round_to(-10.0 + 40.0 * rng.next_f64(), 1);
+        let a = (60.0 + 240.0 * rng.next_f64()).round();
+        let (ins, factor) = match rng.next_f64() {
+            u if u < 0.3 => ("Poor", 1.6),
+            u if u < 0.75 => ("Average", 1.0),
+            _ => ("Good", 0.55),
+        };
+        let o = 1.0 + (rng.next_f64() * 5.0).floor();
+        let th = round_to(18.0 + 5.0 * rng.next_f64(), 1);
+        let heating = 0.012 * a * factor * (th - t).max(0.0);
+        let cooling = 0.02 * a * (t - 24.0).max(0.0);
+        let e = 4.0 + heating + cooling + 1.8 * o + 1.5 * rng.normal();
+        temp.push(t);
+        area.push(a);
+        insulation.push(ins.to_owned());
+        occupants.push(o);
+        thermostat.push(th);
+        energy.push(round_to(e.max(1.0), 1));
+    }
+    table(
+        "Home heating energy (simulated)",
+        vec![
+            Column::numeric("Outdoor temperature (°C)", temp),
+            Column::numeric("Floor area (m²)", area),
+            text("Insulation", insulation),
+            Column::numeric("Occupants", occupants),
+            Column::numeric("Thermostat (°C)", thermostat),
+            Column::numeric("Energy (kWh/day)", energy),
+        ],
+    )
+}
+
+fn home_energy_sample() -> Sample {
+    let t = home_energy();
+    let c = |n: &str| col(&t, n);
+    let predictors = vec![
+        c("Outdoor temperature (°C)"),
+        c("Floor area (m²)"),
+        c("Insulation"),
+        c("Occupants"),
+        c("Thermostat (°C)"),
+    ];
+    let response = c("Energy (kWh/day)");
+    let explain = crate::ExplainOptions { partial_dependence: true, centred: false, shapley: true, row: None };
+    let boosted = crate::BoostRequest {
+        validation: crate::ValidationMethod::Holdout { validation: 0.25, test: 0.0, seed: 7, stratify: false, group: None },
+        ..crate::BoostRequest::new(response, predictors.clone())
+    };
+    let neural = crate::NeuralRequest::new(response, predictors);
+    let reports = vec![
+        SavedReport::BoostedTrees {
+            request: boosted,
+            profilers: crate::ProfilerOptions { explain, ..crate::ProfilerOptions::default() },
+        },
+        SavedReport::NeuralNetwork {
+            request: neural,
+            profilers: crate::ProfilerOptions {
+                explain: crate::ExplainOptions { shapley: true, ..crate::ExplainOptions::default() },
+                ..crate::ProfilerOptions::default()
+            },
+        },
+    ];
     Sample { reports, table: t }
 }
 
@@ -2538,7 +2705,7 @@ pub fn bearings() -> DataTable {
     let (mut unit, mut supplier, mut hours, mut suspended) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (s, scale) in [("A", 2600.0), ("B", 3600.0)] {
         for i in 1..=30 {
-            let life: f64 = scale * (-(1.0 - noise.uniform()).ln()).powf(1.0 / 2.2);
+            let life: f64 = scale * (-(1.0 - noise.uniform()).p_ln()).p_powf(1.0 / 2.2);
             let removed = if noise.uniform() < 0.1 { 300.0 + 2700.0 * noise.uniform() } else { f64::INFINITY };
             let end = removed.min(3000.0);
             let (h, c) = if life < end { (life, 0.0) } else { (end, 1.0) };
@@ -2583,8 +2750,8 @@ pub fn reliability_growth() -> DataTable {
     {
         let mut cumulative = 0.0;
         loop {
-            cumulative += -(1.0 - noise.uniform()).ln();
-            let t = (cumulative / lambda + start.powf(beta)).powf(1.0 / beta);
+            cumulative += -(1.0 - noise.uniform()).p_ln();
+            let t = (cumulative / lambda + start.p_powf(beta)).p_powf(1.0 / beta);
             if t >= end {
                 break;
             }
@@ -2628,8 +2795,8 @@ pub fn repairable_systems() -> DataTable {
         let id = format!("P{:02}", k + 1);
         let mut cumulative = 0.0;
         loop {
-            cumulative += -(1.0 - noise.uniform()).ln();
-            let t = (cumulative / lambda).powf(1.0 / beta).round().max(1.0);
+            cumulative += -(1.0 - noise.uniform()).p_ln();
+            let t = (cumulative / lambda).p_powf(1.0 / beta).round().max(1.0);
             if t >= end {
                 break;
             }
@@ -3051,7 +3218,7 @@ pub fn churn() -> DataTable {
         let monthly = noise.uniform() < 0.55;
         // Poisson counts by inversion.
         let rate = (0.3 + 0.012 * c - 0.01 * t).max(0.1);
-        let (mut k, mut p, mut cum, u) = (0u32, (-rate).exp(), 0.0, noise.uniform());
+        let (mut k, mut p, mut cum, u) = (0u32, (-rate).p_exp(), 0.0, noise.uniform());
         loop {
             cum += p;
             if u <= cum || k > 30 {
@@ -3061,7 +3228,7 @@ pub fn churn() -> DataTable {
             p *= rate / f64::from(k);
         }
         let logit = 0.5 - 0.05 * t + 0.02 * (c - 70.0) + if monthly { 1.2 } else { 0.0 } + 0.25 * f64::from(k);
-        let yes = noise.uniform() < 1.0 / (1.0 + (-logit).exp());
+        let yes = noise.uniform() < 1.0 / (1.0 + (-logit).p_exp());
         tenure.push(t);
         charge.push(c);
         contract.push(if monthly { "Monthly" } else { "Annual" }.to_owned());
@@ -3102,6 +3269,7 @@ fn churn_sample() -> Sample {
                 show_profiler: true,
                 show_surface_profiler: true,
                 show_observed: false,
+                ..Default::default()
             },
         },
         SavedReport::Glm {
@@ -3353,7 +3521,7 @@ pub fn wait_times() -> DataTable {
     for i in 0..150 {
         let c = i % 3;
         let night = (i / 3) % 2 == 1;
-        let mut w = (medians[c].ln() + spreads[c] * noise.normal()).exp();
+        let mut w = (medians[c].p_ln() + spreads[c] * noise.normal()).p_exp();
         if night {
             w *= 1.2;
         }
@@ -3563,7 +3731,7 @@ pub fn inspection() -> DataTable {
     let mut noise = Noise(0x1D5E_C7ED_0C0F_FEE5);
     let poisson = |rate: f64, noise: &mut Noise| {
         // Inversion; rates here are small enough for the direct product form.
-        let (limit, mut k, mut prod) = ((-rate).exp(), 0u32, noise.uniform());
+        let (limit, mut k, mut prod) = ((-rate).p_exp(), 0u32, noise.uniform());
         while prod > limit {
             k += 1;
             prod *= noise.uniform();
@@ -3784,7 +3952,7 @@ fn hald_sample() -> Sample {
                 criterion: crate::StepCriterion::PValue { enter: 0.15, remove: 0.15 },
                 heredity: crate::Heredity::Strong,
             },
-            options: crate::ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: false },
+            options: crate::ProfilerOptions { show_profiler: true, show_surface_profiler: true, show_observed: false, ..Default::default() },
         },
         SavedReport::BestSubsets { request: crate::BestSubsetsRequest::new(spec.clone()) },
         linear(&t, "Heat (cal/g)", &predictors, ReportOptions { show_diagnostics: true, ..ReportOptions::default() }),
@@ -3921,7 +4089,7 @@ mod tests {
     #[test]
     fn every_sample_and_its_reports_work() {
         let catalog = super::catalog();
-        assert_eq!(catalog.len(), 135);
+        assert_eq!(catalog.len(), 144);
         for info in catalog {
             let s = (info.build)();
             assert_eq!((info.build)().table, s.table, "{} is deterministic", info.name);
@@ -4052,6 +4220,9 @@ mod tests {
                     SavedReport::DoseResponse { request } => {
                         crate::DoseResponseAnalysis::run(&s.table, &rows, request).map(|_| ())
                     }
+                    SavedReport::RegressionModel { request, .. } => {
+                        crate::RegressionModelAnalysis::run(&s.table, &rows, request).map(|_| ())
+                    }
                     SavedReport::CategoricalLogistic { request } => {
                         crate::CategoricalLogisticAnalysis::run(&s.table, &rows, request).map(|_| ())
                     }
@@ -4167,7 +4338,6 @@ mod tests {
         }
     }
 
-    /// The comparison samples show what their descriptions say.
     /// Two reports of one sample with the same title could not be told apart
     /// in the report list (two X̄ and R charts, two multi-vari charts, two
     /// support vector machines).
@@ -4310,8 +4480,6 @@ mod tests {
         assert!(c.location_violations(&options).iter().all(|v| v.index < 20));
     }
 
-    /// The survival samples: the published leukemia medians, and the bearing
-    /// simulation's Weibull parameters recovered within sampling error.
     /// The samples added to demonstrate quality, selection and model-term
     /// features show the behaviour their menu names promise.
     #[test]
@@ -4446,6 +4614,79 @@ mod tests {
         }
         assert_eq!(time_weighted, 2);
         assert!(s.reports.iter().any(|r| matches!(r, SavedReport::Capability { .. })));
+    }
+
+    /// Continuous predictors inside interactions and powers are centred, so
+    /// the parameter table says so in every model report, with or without
+    /// categorical predictors (the estimates differ from an uncentred fit).
+    #[test]
+    fn parameter_tables_state_the_centering_of_higher_order_terms() {
+        let note = "continuous predictors centered at their means in higher-order terms";
+        let find = |prefix: &str| {
+            let info = super::catalog().into_iter().find(|i| i.name.starts_with(prefix)).expect("sample listed");
+            (info.build)()
+        };
+        let titles = |sample: &str| -> Vec<String> {
+            let s = find(sample);
+            let rows = RowStateManager::new(s.table.n_rows());
+            s.reports
+                .iter()
+                .filter(|r| matches!(r, SavedReport::Linear { .. } | SavedReport::Mixed { .. } | SavedReport::Glm { .. }))
+                .flat_map(|r| crate::run_report(r, &s.table, &rows).unwrap().sections)
+                .filter(|x| {
+                    matches!(x.kind, crate::SectionKind::ParameterEstimates | crate::SectionKind::GlmEstimates)
+                })
+                .map(|x| x.title)
+                .collect()
+        };
+        // Linear model with Temperature², Temperature × Pressure and the categorical Catalyst.
+        let catalyst = titles("Catalyst factorial");
+        assert!(catalyst[0].contains("reference levels") && catalyst[0].contains(note), "{catalyst:?}");
+        // Split-plot mixed model with a Temperature interaction.
+        let furnace = titles("Furnace coatings");
+        assert!(furnace.iter().any(|t| t.contains(note)), "{furnace:?}");
+        // A main-effects model is not centred and does not say so.
+        let plant = titles("Plant growth");
+        assert!(!plant.is_empty() && plant.iter().all(|t| !t.contains("centered")), "{plant:?}");
+    }
+
+    /// Plant growth's Greenhouse variance has a Satterthwaite df near 0.03
+    /// (upper limit 8·10¹⁰⁰) in the plain mixed model and is driven to zero
+    /// (6.5·10⁻¹⁴) in the one with separate residual variances: the table
+    /// says "unbounded" and 0 instead of printing those numbers.
+    #[test]
+    fn boundary_variance_components_are_shown_as_such() {
+        let find = |prefix: &str| {
+            let info = super::catalog().into_iter().find(|i| i.name.starts_with(prefix)).expect("sample listed");
+            (info.build)()
+        };
+        let s = find("Plant growth");
+        let rows = RowStateManager::new(s.table.n_rows());
+        let tables: Vec<(String, crate::TextTable)> = s
+            .reports
+            .iter()
+            .filter(|r| matches!(r, SavedReport::Mixed { .. }))
+            .flat_map(|r| crate::run_report(r, &s.table, &rows).unwrap().sections)
+            .filter(|x| x.kind == crate::SectionKind::VarianceComponents)
+            .map(|x| {
+                let crate::SectionContent::Table(t) = x.content else { panic!() };
+                (x.title, t)
+            })
+            .collect();
+        assert!(tables.len() >= 2, "{}", tables.len());
+        let cell = |t: &crate::TextTable, col: usize| t.rows[0][col].clone();
+        let unbounded = tables.iter().find(|(title, _)| title.contains("unbounded")).expect("an unbounded limit");
+        assert_eq!(cell(&unbounded.1, 6), "unbounded");
+        assert_ne!(cell(&unbounded.1, 5), "—");
+        let boundary = tables.iter().find(|(title, _)| title.contains("at the boundary")).expect("a boundary fit");
+        assert_eq!(
+            (cell(&boundary.1, 2), cell(&boundary.1, 4), cell(&boundary.1, 5), cell(&boundary.1, 6)),
+            ("0".to_owned(), "—".to_owned(), "—".to_owned(), "—".to_owned())
+        );
+        // No cell of either table prints an astronomically large or small number.
+        for (_, t) in &tables {
+            assert!(t.rows.iter().flatten().all(|c| !c.contains("e100") && !c.contains("e-14")), "{t:?}");
+        }
     }
 
     #[test]

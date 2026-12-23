@@ -124,7 +124,14 @@ impl ImageOpenDialog {
         let file = self.path.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let dialog =
             Dialog::new(format!("Open image {file}")).id_salt("open-image").creates().action("Open").default_width(em * 40.0);
-        match dialog.show(ctx, |ui| self.contents(ui)) {
+        let choices = |d: &Self| (d.channels, d.pixel_size.to_bits(), d.mode, d.crop);
+        let before = choices(self);
+        let outcome = dialog.show(ctx, |ui| self.contents(ui));
+        // A failed attempt's message goes once the settings change.
+        if choices(self) != before {
+            self.error = None;
+        }
+        match outcome {
             Outcome::Open => ImageOpenOutcome::Open,
             Outcome::Cancel => ImageOpenOutcome::Cancel,
             Outcome::Reset => {
@@ -156,13 +163,13 @@ impl ImageOpenDialog {
             ui.radio_value(
                 &mut self.mode,
                 SizeMode::Reduce,
-                format!("Reduce: average blocks of {k} × {k} pixels ({} × {})", w / k, h / k),
+                format!("Reduce: average blocks of {k} × {k} pixels ({} × {} blocks)", w / k, h / k),
             )
             .on_hover_text("x and y stay in the original pixel units, so distances and frequencies keep their units");
             ui.radio_value(&mut self.mode, SizeMode::Crop, "Crop: a region at full resolution (drag it in the preview)");
             let full_ok = full_size_allowed(w, h);
             ui.add_enabled_ui(full_ok, |ui| {
-                ui.radio_value(&mut self.mode, SizeMode::Full, "Keep full size")
+                ui.radio_value(&mut self.mode, SizeMode::Full, format!("Keep full size ({w} × {h} pixels)"))
                     .on_disabled_hover_text(format!("Images up to {MAX_FULL_SIDE} × {MAX_FULL_SIDE} pixels only"));
             });
             if !full_ok && self.mode == SizeMode::Full {
@@ -198,6 +205,7 @@ impl ImageOpenDialog {
             ui.label("Pixel size:");
             ui.add(egui::DragValue::new(&mut self.pixel_size).speed(0.01).range(1e-9..=1e9))
                 .on_hover_text("x and y are pixel positions times this (1 counts pixels)");
+            ui.label(RichText::new("x and y units per pixel (1 = count pixels)").weak().small());
         });
         let plan = self.image.plan(self.size_choice());
         let values = if self.image.is_colour() && self.channels == ChannelChoice::Rgb { 4 } else { 1 };
@@ -205,7 +213,7 @@ impl ImageOpenDialog {
         let mb = bytes as f64 / 1e6;
         let size_note = format!(
             "The table will have {} rows (one per {}) and {} columns, about {mb:.0} MB.",
-            plan.cells(),
+            crate::report_view::group_thousands(&plan.cells().to_string()),
             if plan.block > 1 { "block" } else { "pixel" },
             values + 2
         );
@@ -218,7 +226,8 @@ impl ImageOpenDialog {
             ui.colored_label(crate::theme::ERROR, e.as_str());
         }
         let (gw, gh) = plan.grid;
-        kit::ready((), format!("Open a table of {gw} × {gh} = {} pixels", plan.cells()))
+        let unit = if plan.block > 1 { "blocks" } else { "pixels" };
+        kit::ready((), format!("Open a table of {gw} × {gh} = {} {unit}", crate::report_view::group_thousands(&plan.cells().to_string())))
     }
 
     /// The preview, with the crop rectangle drawn on it; dragging in the
@@ -333,8 +342,13 @@ impl ImageExportDialog {
             return Err("Choose three different columns".into());
         }
         let col = |i: usize| table.column(i).and_then(|c| c.as_numeric()).unwrap_or(&[]);
-        let grid = PixelGrid::from_columns(col(x), col(y), col(v), &|r| !(r < rows.len() && rows.is_excluded(r)))
-            .map_err(|e| e.to_string())?;
+        // Built once per table and row state, not every frame.
+        let key = (table.revision(), rows.exclusion_revision(), rows.len(), x, y, v);
+        let grid = kit::cached(ui.ctx(), egui::Id::new("export_image_grid"), key, || {
+            PixelGrid::from_columns(col(x), col(y), col(v), &|r| !(r < rows.len() && rows.is_excluded(r)))
+                .map_err(|e| e.to_string())
+        });
+        let grid = PixelGrid::clone(grid.as_ref().as_ref().map_err(String::clone)?);
         if self.limits_for != Some(v) || self.limits.is_none() {
             self.limits = Some(value_range(&grid.values));
             self.limits_for = Some(v);

@@ -9,6 +9,7 @@
 //! sections.
 
 use crate::dialog_kit::ComboExt as _;
+use crate::report_view::FittedSection as _;
 use app_model::format::format_number;
 use app_model::multiple_responses::MAX_RUNS;
 use app_model::surface_profiler::ProfileFactorKind;
@@ -29,6 +30,87 @@ struct SimulationRun {
     result: Result<Simulation, String>,
 }
 
+/// What a background search finds.
+enum Found {
+    Best(Result<Vec<Solution>, String>),
+    Robust(Result<Vec<TermValue>, String>),
+}
+
+/// A best- or robust-settings search running on its own thread, so the
+/// window stays responsive and the search can be cancelled.
+struct Search {
+    robust: bool,
+    interrupt: std::sync::Arc<stat_core::interrupt::Interrupt>,
+    result: std::sync::mpsc::Receiver<Found>,
+}
+
+impl Search {
+    fn start(ctx: &egui::Context, analysis: &MultipleResponsesAnalysis, robust: bool) -> Self {
+        let interrupt = stat_core::interrupt::Interrupt::new();
+        let (send, result) = std::sync::mpsc::channel();
+        let (a, i, ctx) = (analysis.clone(), interrupt.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let found = stat_core::interrupt::with(i, || {
+                if robust {
+                    Found::Robust(a.robust_settings().map_err(|e| e.to_string()))
+                } else {
+                    Found::Best(a.best_settings().map_err(|e| e.to_string()))
+                }
+            });
+            let _ = send.send(found);
+            ctx.request_repaint();
+        });
+        Self { robust, interrupt, result }
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.interrupt.cancel();
+    }
+}
+
+/// Apply a finished search, if one has finished.
+fn poll_search(request: &mut MultipleResponsesRequest, analysis: &mut MultipleResponsesAnalysis, view: &mut SeveralView) {
+    let Some(search) = &view.search else { return };
+    let found = match search.result.try_recv() {
+        Ok(found) => found,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            view.search = None;
+            return;
+        }
+    };
+    view.search = None;
+    let cancelled = stat_core::StatError::Cancelled.to_string();
+    match found {
+        Found::Best(Err(e)) | Found::Robust(Err(e)) if e == cancelled => {}
+        Found::Best(best) => view.set_best(best),
+        Found::Robust(Ok(s)) => {
+            view.message = None;
+            set_settings(request, analysis, &s);
+        }
+        Found::Robust(Err(e)) => view.message = Some(e),
+    }
+}
+
+/// While a search runs: a spinner with its progress and a Cancel button.
+/// Returns whether one is running.
+fn search_status(ui: &mut egui::Ui, view: &mut SeveralView, robust: bool) -> bool {
+    let Some(search) = &view.search else { return false };
+    if search.robust != robust {
+        return true;
+    }
+    ui.spinner();
+    let (done, total) = search.interrupt.progress();
+    ui.label(if total > 0 { format!("Searching… {done} of {total}") } else { "Searching…".to_owned() });
+    if ui.button("Cancel").clicked() {
+        view.search = None;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    true
+}
+
 /// View state of a several-responses report.
 #[derive(Default)]
 pub struct SeveralView {
@@ -47,8 +129,10 @@ pub struct SeveralView {
     constraints: Option<String>,
     constraint_error: Option<String>,
     /// Report sections, and the settings and generation they were built at.
-    cache: Option<(Vec<TermValue>, u64, Vec<ReportSection>)>,
+    cache: Option<(Vec<TermValue>, u64, std::sync::Arc<Vec<ReportSection>>)>,
     generation: u64,
+    /// A best- or robust-settings search in progress.
+    search: Option<Search>,
 }
 
 /// The request without the parts that do not need a refit.
@@ -67,6 +151,10 @@ impl SeveralView {
     pub fn refitted(&mut self, analysis: &Result<MultipleResponsesAnalysis, String>, revisions: (u64, u64)) {
         self.generation += 1;
         self.cache = None;
+        // A search under the old models would answer the wrong question.
+        self.search = None;
+        // The simulation draws from the models, so it is out of date too.
+        self.simulation = None;
         let Ok(a) = analysis else {
             self.best = None;
             return;
@@ -109,7 +197,7 @@ impl SeveralView {
         let fresh = matches!(&self.cache, Some((s, g, _)) if s == analysis.settings() && *g == self.generation);
         if !fresh {
             let sections = self.build_sections(analysis);
-            self.cache = Some((analysis.settings().to_vec(), self.generation, sections));
+            self.cache = Some((analysis.settings().to_vec(), self.generation, std::sync::Arc::new(sections)));
         }
     }
 
@@ -157,7 +245,13 @@ impl SeveralView {
 
     /// The sections built by [`Self::prepare`].
     pub fn sections(&self) -> Vec<ReportSection> {
-        self.cache.as_ref().map(|(_, _, s)| s.clone()).unwrap_or_default()
+        self.cache.as_ref().map(|(_, _, s)| s.as_ref().clone()).unwrap_or_default()
+    }
+
+    /// The prepared sections, shared: the same `Arc` until they are made
+    /// again.
+    pub fn shared_sections(&self) -> Option<std::sync::Arc<Vec<ReportSection>>> {
+        self.cache.as_ref().map(|(_, _, s)| std::sync::Arc::clone(s))
     }
 }
 
@@ -171,23 +265,27 @@ pub fn before_section(
     view: &mut SeveralView,
     id: u64,
 ) {
-    let header = |title: &str, salt: &str| {
-        egui::CollapsingHeader::new(RichText::new(title).strong())
+    let font = theme::strong_font(ui, theme::SECTION_SIZE * theme::text_scale(ui));
+    let header = |ui: &egui::Ui, title: &str, salt: &str| {
+        crate::report_view::section_header(ui, egui::RichText::new(title).font(font.clone()))
             .id_salt(("section", id, salt.to_owned()))
             .default_open(true)
     };
+    if kind == SectionKind::BestSettings {
+        poll_search(request, analysis, view);
+    }
     match kind {
         SectionKind::BestSettings => {
-            header("Linked Response Explorer", "linked_explorer")
-                .show(ui, |ui| explorer(ui, request, analysis, view, id));
-            header("Goals (desirability)", "goals").show(ui, |ui| goals_editor(ui, request, analysis, view, id));
-            egui::CollapsingHeader::new(RichText::new("Constraints on the factors").strong())
+            header(ui, "Linked Response Explorer", "linked_explorer")
+                .show_fitted(ui, |ui| explorer(ui, request, analysis, view, id));
+            header(ui, "Goals (desirability)", "goals").show_fitted(ui, |ui| goals_editor(ui, request, analysis, view, id));
+            crate::report_view::section_header(ui, theme::section_text(ui, "Constraints on the factors"))
                 .id_salt(("section", id, "constraints".to_owned()))
                 .default_open(!request.constraints.trim().is_empty())
-                .show(ui, |ui| constraints_editor(ui, request, analysis, view));
+                .show_fitted(ui, |ui| constraints_editor(ui, request, analysis, view));
         }
         SectionKind::SimulationSummary => {
-            header("Simulation Setup", "simulation_setup").show(ui, |ui| simulation_editor(ui, request, analysis, id));
+            header(ui, "Simulation Setup", "simulation_setup").show_fitted(ui, |ui| simulation_editor(ui, request, analysis, id));
         }
         _ => {}
     }
@@ -250,16 +348,18 @@ fn explorer(
     id: u64,
 ) {
     ui.horizontal_wrapped(|ui| {
+        let busy = view.search.is_some();
         if ui
-            .button("Find best settings")
+            .add_enabled(!busy, egui::Button::new("Find best settings"))
             .on_hover_text(
                 "Maximize the overall desirability over the factor ranges: a simplex search from many starting \
-                 points, trying every combination of categorical levels",
+                 points, trying every combination of categorical levels (up to 64)",
             )
             .clicked()
         {
-            view.set_best(analysis.best_settings().map_err(|e| e.to_string()));
+            view.search = Some(Search::start(ui.ctx(), analysis, false));
         }
+        search_status(ui, view, false);
         if let Some(Ok(best)) = &view.best {
             ui.label("Set to:");
             for (k, s) in best.iter().enumerate() {
@@ -430,7 +530,7 @@ fn simulation_editor(
 ) {
     let mut on = request.simulation.is_some();
     if ui
-        .checkbox(&mut on, "Simulate variation around the current settings")
+        .add(crate::dialog_kit::CheckBox::new(&mut on, "Simulate variation around the current settings"))
         .on_hover_text("Draw factor values around their settings, add noise to each prediction, and count the runs outside specification limits")
         .changed()
     {
@@ -531,7 +631,7 @@ fn region_editor(ui: &mut egui::Ui, setup: &mut SimulationSetup, analysis: &Mult
     };
     let mut on = setup.region.is_some();
     if ui
-        .checkbox(&mut on, "Check a specification region around the settings")
+        .add(crate::dialog_kit::CheckBox::new(&mut on, "Check a specification region around the settings"))
         .on_hover_text(
             "Probability that every response is within its specification limits at each corner of a box of factor \
              settings (the factors' operating ranges), with the worst corner marked",
@@ -587,7 +687,7 @@ fn limit_input(ui: &mut egui::Ui, limit: &mut Option<f64>, near: f64, salt: (&st
     ui.horizontal(|ui| {
         ui.push_id(salt, |ui| {
             let mut on = limit.is_some();
-            if ui.checkbox(&mut on, "").changed() {
+            if ui.add(crate::dialog_kit::CheckBox::new(&mut on, "")).changed() {
                 *limit = on.then_some(if near.is_finite() { near } else { 0.0 });
             }
             if let Some(v) = limit {
@@ -611,23 +711,20 @@ pub fn after_section(
     if kind != SectionKind::SimulationSummary || request.simulation.is_none() {
         return;
     }
+    poll_search(request, analysis, view);
     ui.horizontal_wrapped(|ui| {
+        let busy = view.search.is_some();
         if ui
-            .button("Find robust settings")
+            .add_enabled(!busy, egui::Button::new("Find robust settings"))
             .on_hover_text(
                 "Move the continuous factors to where the simulated share of runs outside the specification \
                  limits is lowest (the same random draws at every candidate)",
             )
             .clicked()
         {
-            match analysis.robust_settings() {
-                Ok(s) => {
-                    view.message = None;
-                    set_settings(request, analysis, &s);
-                }
-                Err(e) => view.message = Some(e.to_string()),
-            }
+            view.search = Some(Search::start(ui.ctx(), analysis, true));
         }
+        search_status(ui, view, true);
         let sim = view.simulation.as_ref().and_then(|s| s.result.as_ref().ok());
         if ui
             .add_enabled(sim.is_some(), egui::Button::new("Save simulated runs as a new table"))
@@ -644,5 +741,39 @@ pub fn after_section(
     });
     if let Some(m) = &view.message {
         ui.colored_label(theme::ERROR, format!("⚠ {m}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_model::SavedReport;
+
+    /// After the data change and the models are refitted, the simulation is
+    /// run again from the new models rather than kept from the old ones.
+    #[test]
+    fn a_refit_runs_the_simulation_again() {
+        let info = app_model::sample::catalog().into_iter().find(|s| s.name.starts_with("Coating formulation")).unwrap();
+        let sample = (info.build)();
+        let Some(SavedReport::MultipleResponses { request }) = sample.reports.first() else { panic!("no request") };
+        let mut request = (**request).clone();
+        request.simulation.as_mut().unwrap().runs = 500;
+        let mut table = sample.table.clone();
+        let rows = stat_data::RowStateManager::new(table.n_rows());
+        let fit = |t: &stat_data::DataTable| MultipleResponsesAnalysis::run(t, &rows, &request).map_err(|e| e.to_string());
+        let mut view = SeveralView::default();
+        let before = fit(&table);
+        view.refitted(&before, (0, 0));
+        view.prepare(before.as_ref().unwrap(), false);
+        // Raise every hardness by 20: the refitted model predicts 20 more.
+        let h = request.responses[0];
+        let raised: Vec<f64> = table.column(h).unwrap().as_numeric().unwrap().iter().map(|v| v + 20.0).collect();
+        table.replace_column(h, stat_data::Column::numeric(table.column(h).unwrap().name.clone(), raised)).unwrap();
+        let after = fit(&table);
+        view.refitted(&after, (1, 0));
+        view.prepare(after.as_ref().unwrap(), false);
+        let a = after.unwrap();
+        let shown = view.simulation.as_ref().unwrap().result.as_ref().unwrap();
+        assert_eq!(shown, &a.simulate(a.settings()).unwrap());
     }
 }

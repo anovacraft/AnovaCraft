@@ -101,7 +101,7 @@ impl GaussianProcessDialog {
             });
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.fix_nugget, "Fix the nugget at").on_hover_text(
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.fix_nugget, "Fix the nugget at")).on_hover_text(
                 "The noise variance as a fraction of the response's variance. A tiny value (10⁻⁶) makes the \
                      surface pass through every run, for a deterministic simulator; otherwise it is estimated",
             );

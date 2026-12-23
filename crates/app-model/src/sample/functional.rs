@@ -1,5 +1,6 @@
 //! The sample for functional data analysis.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, round_to, table, text};
 use crate::project::SavedReport;
 use crate::{FunctionalLandmark, FunctionalRequest, ProfilerOptions};
@@ -40,7 +41,7 @@ pub fn exotherm_profiles() -> DataTable {
                     for j in 0..READINGS {
                         let t = STEP * j as f64;
                         let width = if t < tau { 0.7 * w } else { 1.3 * w };
-                        let mut y = 25.0 + 0.03 * t + height * (-(t - tau).powi(2) / (2.0 * width * width)).exp();
+                        let mut y = 25.0 + 0.03 * t + height * (-(t - tau).powi(2) / (2.0 * width * width)).p_exp();
                         y += 0.4 * rng.normal();
                         batch.push(format!("B{b:02}"));
                         catalyst.push(c);

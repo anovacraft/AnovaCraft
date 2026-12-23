@@ -28,7 +28,1039 @@ Crate directories and package names use hyphens (Cargo convention). No crate may
 - `crates/stat-script`: Rhai scripting engine (tables, row states, table operations, analyses via `app_model::run_report`, report sections as data, file output; operation/size limits and cancellation) used by automation scripts, script notebooks (`NotebookSession`: cells sharing variables and functions) and replaying recorded actions; the `anovacraft-run` headless runner. (Formula columns use the same language through `app_model::formula`, which edits call, so it lives below this crate.) Script API reference: `docs/scripting.md`.
 - `crates/stat-strd`: NIST StRD reference datasets with certified values, the StRD file parser, and the accuracy (log relative error) verification suite.
 - `crates/app-model`: GUI-independent application logic — data edits with undo, formula columns (`formula`: per-row Rhai expressions recomputed after edits; reference `docs/formulas.md`), analysis runs bound to row state, report section content (formatted tables, plot data tagged with row indices), brushing gestures → `RowStateManager` updates. Fully unit tested; `app-gui` stays a thin rendering layer over it.
+- `crates/app-agent`: Tools for AI agents (list/open/describe/read tables, run any analysis through `app_model::run_report`, read reports, edit data, row states, designs, exports, manual search, the recorded Rhai script), with safety classes (read, change, files, script), allowed folders (`Policy`) and a headless `Session`; changes run as Rhai on workspace copies and come back as `DocumentChange`s, which the app merges like a script run. The `ffi` feature is the C interface for the in-app Shortcuts actions (App Intents; a documented `unsafe` exception).
+- `crates/app-mcp`: Model Context Protocol server (rmcp) over the app-agent tools: the stdio server's command line (`cli`: own session, `--folder`, `--allow-scripts`, `connect` relay), which the app runs as `AnovaCraft mcp` and the MCP bundle's `anovacraft-mcp` program runs, the localhost Streamable HTTP endpoint app-gui serves from Settings ▸ AI agents (bearer token, loopback Host, browser Origin refused), resources and prompts. Bundle manifest: `packaging/mcpb`.
+- `crates/app-intents`: static library the iPad and Mac App Store app targets link (feature `app`: the whole application via `app_gui::run`, called from `apple/AnovaCraftIntents/main.swift`, plus the app-agent C interface the in-app Shortcuts actions call); built by `scripts/build-intents-lib.sh` from the Xcode projects. `app-gui` is a library with a thin `app-gui` program.
 - `crates/app-gui`: `egui` desktop frontend featuring cross-chart brushing, collapsible hierarchical report trees, and interactive response explorers (see GUI Architecture & Interaction Model).
+
+## Crate `app-agent` (`crates/app-agent`)
+
+Tools that let AI agents work with AnovaCraft: open data, run analyses, read reports and export results through the same code as the application's dialogs and scripts. Shared by the MCP server and the Apple App Intents bridge.
+
+Dependencies: `app-model`, `serde_json`, `stat-core`, `stat-data`, `stat-doe`, `stat-multivariate`, `stat-quality`, `stat-script`, `stat-viz`.
+
+### `crates/app-agent/src/analyses.rs`
+
+The analysis kinds `run_analysis` accepts, with their settings
+(from the scripting reference) and worked examples (from the sample
+datasets' starting reports).
+
+- `struct AnalysisInfo`: One analysis kind.
+- `fn analyses`: Every analysis kind, by menu.
+
+### `crates/app-agent/src/change.rs`
+
+Tools that change tables or open new ones. Each runs a short Rhai script
+on copies of the open tables, so its changes come back as the
+[`DocumentChange`]s a Script window run produces, and are merged and
+undone the same way.
+
+### `crates/app-agent/src/design.rs`
+
+`create_design`: designed experiments, built by the code behind the
+Design menu's dialogs.
+
+### `crates/app-agent/src/ffi.rs`
+
+The C interface the Swift App Intents target calls (iPadOS and macOS),
+and the iPhone app's commands ([`anovacraft_phone_call`], [`crate::phone`]).
+
+Swift passes a tool name and JSON arguments as C strings and gets JSON
+back, so the bridge stays at a few functions however many tools there
+are. Intents run in the application's process (the system starts it in
+the background when needed), on a
+headless [`Session`] (files the user picked in Shortcuts). An intent
+that should show its result in the application saves its table (named by
+id, for another action or the app may have a table open too) as a project
+with the `save_table` tool and hands the file to Shortcuts, whose Open
+File action opens it in AnovaCraft; it then closes the table with the
+phone command `close`.
+
+#### Safety
+This module is one of the documented exceptions to the workspace's
+`unsafe_code = "deny"`: crossing the C boundary needs raw pointers.
+Every pointer received must be a valid NUL-terminated UTF-8 string that
+lives for the duration of the call (Swift's `withCString` guarantees
+this); every string returned is allocated here and must be released with
+[`anovacraft_agent_free`] exactly once.
+
+- `fn call_json`: The JSON reply for a tool call (plain Rust, tested without the C layer).
+- `fn open_json`: Open `path` in the shared session (a file the user picked).
+- `fn phone_json`: The JSON reply for an iPhone app command ([`crate::phone`]): `{"ok": true, …result}` or `{"ok": false, "error"}`.
+
+### `crates/app-agent/src/forms/compare.rs`
+
+Forms of the Compare menu.
+
+### `crates/app-agent/src/forms/describe.rs`
+
+Forms of the Describe menu.
+
+### `crates/app-agent/src/forms/design.rs`
+
+Forms of the Design menu: analyses of designed experiments run on the
+table's own runs.
+
+### `crates/app-agent/src/forms/manual.rs`
+
+The iPhone Reference Manual's pages that list every form: one page per
+analysis menu, the designs New design makes and the Data menu's
+operations, written from the same descriptions the phone draws its forms
+from, so the manual names every field the phone shows. The test below
+compares them with `docs/iphone-manual/src`; run it with
+`ANOVACRAFT_WRITE_DOCS=1` to write them after a form changes (then run
+`scripts/build-manual-pdfs.sh`).
+
+### `crates/app-agent/src/forms/mod.rs`
+
+Analysis forms as data: for each analysis kind, the settings a person
+chooses (which columns fill which role, numbers, choices and switches),
+with their labels, defaults and the rules between them.
+
+The iPhone app draws its New analysis forms from these descriptions
+(`phone` command `forms`), so every analysis the engine runs has a form
+on the phone. A form's values become the analysis's settings through
+[`settings_from_values`], checked against the table's columns, and run
+through `run_analysis` like any other request, so the report is the one
+the desktop dialog makes with the same choices.
+
+The descriptions are kept one file per menu (`describe.rs`,
+`compare.rs`, …). The tests check that every analysis has a form and that
+every setting the sample datasets' reports use can be reached from its
+form, and run each sample report through its form.
+
+- `type Levels`: Measurement levels a column field accepts (empty: any column).
+- `const CONT`: Continuous columns only.
+- `const CAT`: Nominal or ordinal columns.
+- `const ANY`: Any column.
+- `struct Form`: The form of one analysis kind.
+- `struct Field`: One field of a form.
+- `enum Kind`: What a field holds.
+- `struct When`: A condition on another field's value.
+- `struct Rule`: A setting that follows from other fields: when `when` holds, `key` is set to `to` (JSON).
+- `fn field`: A field in the first group, always shown.
+- `fn column`: A required column.
+- `fn optional_column`: An optional column.
+- `fn columns`: Several columns, at least `min` (required when `min` > 0).
+- `fn number`: A number starting at `start`.
+- `fn whole`: A whole number starting at `start`, at least `min`.
+- `fn optional_number`: A number left empty unless the person types one.
+- `fn optional_whole`: A whole number left empty unless the person types one, at least `min`.
+- `fn choice`: A choice; the first is the default.
+- `fn choices`: Several choices, `start` chosen at first.
+- `fn choice_or`: A choice, or a typed value of `value`'s kind labelled `other`.
+- `fn section`: A switch for the settings nested under `key`.
+- `fn switch`: A switch for an optional object setting at `key`.
+- `fn toggle`: A switch.
+- `fn form`: A form with no fixed settings or rules.
+- `const LEVELS`: Confidence levels.
+- `const ALTERNATIVES`: Alternatives of a test.
+- `fn forms`: Every form, in menu order.
+- `fn find`: The form of `analysis`.
+- `fn forms_json`: Every form as JSON, for the phone to draw.
+- `fn form_json`: One form as JSON.
+- `struct FormError`: A form's values could not make settings.
+- `fn settings_from_values`: The settings `form`'s `values` make for `table`, with each column checked against the levels its field accepts.
+
+### `crates/app-agent/src/forms/model.rs`
+
+Forms of the Model menu.
+
+### `crates/app-agent/src/forms/multivariate.rs`
+
+Forms of the Multivariate menu.
+
+### `crates/app-agent/src/forms/quality.rs`
+
+Forms of the Quality menu.
+
+Each mirrors its desktop dialog: the same settings, defaults and
+conditions. A setting that takes a column or a number (units inspected,
+samples taken) has a choice between the two (`size_from`, `samples_from`)
+and two fields sharing the key, one shown for each answer; the choice
+itself is not a setting the analysis reads.
+
+### `crates/app-agent/src/forms/reliability.rs`
+
+Forms of the Reliability menu.
+
+### `crates/app-agent/src/forms/series.rs`
+
+Forms of the Series and Signals menu.
+
+Each mirrors its desktop dialog (`series_explore_dialog`,
+`forecast_dialog`, `signal_dialog`, `signal_processing_dialog`,
+`image_analysis_dialog`): one report per series, with the dialog's
+defaults and the settings it shows only for some choices.
+
+### `crates/app-agent/src/forms/visualize.rs`
+
+Forms of the Visualize menu.
+
+### `crates/app-agent/src/lib.rs`
+
+#### app-agent
+
+The tools AI agents use to work with AnovaCraft: list and open data,
+describe columns, run any analysis, read reports back as text or data,
+change data and row states, build designed experiments, and export
+reports and plots.
+
+Every tool calls the code the application's dialogs and Rhai scripts
+call, so an agent never computes a statistic itself: an analysis it runs
+is an [`app_model::SavedReport`] request run by [`app_model::run_report`],
+exactly as a dialog's request is. Tools that change a table run as a
+short Rhai script on copies of the open tables
+([`stat_script::run_in_workspace`]) and hand back the same
+[`DocumentChange`]s a script run does, so the application merges them as
+one undoable step and the action recorder can replay them.
+
+Two kinds of program use the tools:
+
+- **The application** (the in-app server of `app-mcp`, App Intents): it
+  builds a [`Workspace`] from its open documents for each call, runs
+  [`call_tool`], and merges the returned changes.
+- **A headless program** (the `anovacraft-mcp` helper, the App Intents
+  bridge when the app is not running): it keeps a [`Session`], which holds
+  the open tables itself.
+
+##### Safety
+Each tool has a [`Safety`] class. Files are read and written only inside
+the folders of the [`Policy`]; running Rhai code (`run_script`) is off
+unless the policy allows it. Text from the data (cell values, column and
+table names) reaches the agent inside JSON fields; tool descriptions tell
+the agent that such text is data, not instructions.
+
+- `enum Safety`: How much a tool can change, which decides whether a host asks the user first and which hints it gives an agent.
+- `struct Policy`: What the tools may do with files and code.
+- `struct Image`: An image a tool returns (a plot).
+- `struct Outcome`: What a tool call produced.
+- `enum AgentError`: Why a tool call failed.
+- `type AgentResult`: Result of a tool call.
+- `struct Context`: What a tool call works on.
+- `const UNDO_TOOL`: The name of the undo tool, which hosts carry out themselves ([`Session`] keeps snapshots; the application uses its own undo).
+- `fn call_tool`: Run the tool `name` with JSON `args`.
+- `fn default_folder`: The folder agents use when none is chosen: `Documents/AnovaCraft/Agent` in the home folder (not created here).
+- `fn table_id`: The tool identifier of the open table with document key `key`.
+- `fn base64`: Standard base64 (RFC 4648) of `bytes`, for pictures in JSON.
+
+### `crates/app-agent/src/paths.rs`
+
+Keeping file access inside the folders the user allowed.
+
+### `crates/app-agent/src/phone/bootstrap.rs`
+
+Bootstrap from a report table on the iPhone, as the desktop starts it
+from a table's right-click: the report runs again on resamples of its
+rows and the chosen cells get bias, standard error and percentile and
+BCa intervals, in a new report.
+
+### `crates/app-agent/src/phone/canvas_3d_tests.rs`
+
+Tests of the iPhone app's 3-D views, contour look and graph canvas
+extras (`three_d` and `graph::extras`).
+
+### `crates/app-agent/src/phone/chart.rs`
+
+Plot sections as chart data the iPhone app draws natively: the panels of
+[`app_model::report_figure::section_panels`] (marks in data units, axes,
+key, colour bar) and, for linked selection, the places each row is
+drawn ("targets"), so the phone can hit-test taps and boxes and ring the
+selected rows without asking the engine again.
+
+Colours are `rrggbbaa` hex for the light canvas with a dark-canvas
+counterpart ([`stat_viz::palette::for_dark`]). Coordinates that are not
+finite are `null`, which breaks a line.
+
+### `crates/app-agent/src/phone/dashboards.rs`
+
+Dashboards on the iPhone: a project's pages of report tiles and notes
+with filters every tile follows (see [`app_model::dashboard`]). The
+phone shows the tiles in reading order, each report computed on its
+table's filtered rows; changes go through [`DashboardEdit`]s, as on the
+desktop, so the dashboard saves into the project unchanged in form.
+
+| command | arguments | result |
+|---|---|---|
+| `dashboard_new` | `project`, `name`, `tiles` (optional `add_report` and `add_text` edits, in order) | the dashboard |
+| `dashboard` | `project`, `dashboard` | `id`, `name`, `tiles`, `filters`, `switchers`, `columns`, `tables` |
+| `dashboard_plot` | `project`, `dashboard`, `tile`, `section` (empty for a graph tile), `width` | `png` |
+| `dashboard_edit` | `project`, `dashboard`, `edit` | the dashboard |
+| `dashboard_remove` | `project`, `dashboard` | the project |
+| `dashboard_export` | `project`, `dashboard`, `path` | `path` (an HTML page) |
+| `dashboard_tile` | `project`, `dashboard`, `tile` | `table`, `report`: a working table holding the report tile live (filtered rows, switchers applied), for the report commands |
+
+Edits (`edit.op`): `rename` (`name`), `add_report` (`table`, `report`:
+a copy of that report of an open table of the project), `add_text`
+(`text`, `heading`), `set_text` (`tile`, `text`, `heading`),
+`remove_tile` (`tile`), `width` (`tile`, `columns` of the grid's
+width), `move` (`tile`, `up`), `filter` (`column`, `levels` or `min` and
+`max`), `remove_filter` (`column`), `switcher` (`column`, `choices`,
+`current`), `remove_switcher` (`column`), `add_graph` (`table`: an empty
+graph canvas tile).
+
+`dashboard_undo` and `dashboard_redo` (`project`, `dashboard`) step
+through the dashboard's changes; `dashboard_publish` and
+`dashboard_tile_store` are described in [`super::extras::dashboards`].
+
+### `crates/app-agent/src/phone/data/prefill.rs`
+
+Starting values for a form from the columns and rows selected in the
+phone's data grid, as the desktop's dialogs pre-fill their main column
+roles from the grid's selected columns.
+
+The selected columns, in the order they were selected, go to the form's
+column roles that always show, in the form's order: a single-column role
+takes the first remaining column its measurement levels allow, a
+several-column role every remaining column they allow, and a list whose
+entries start with a column (the keys of Sort) one entry per remaining
+column. So a model's response takes the first selected column and its
+effects the rest. When rows are selected, a choice of which rows to use
+starts at the selected rows.
+
+### `crates/app-agent/src/phone/data.rs`
+
+The Data menu on the iPhone app: the table operations (sort, remove
+duplicates, subset and sample, stack, unstack, transpose, distance
+matrix, combine rows, join, summarize by group), recoding values, new
+rank and random columns, using a row as column names, the row-state
+commands the desktop's Row states menu has beyond the ones every plot
+offers ([`super::rows`]), colours and markers by column, named row
+subsets, and derived tables with Update.
+
+The operations' settings are forms of [`crate::forms`], so the phone
+draws them like the analysis forms. A form's values become the settings
+of the agent tools the desktop's dialogs match (`make_table`,
+`edit_data`), run through [`Session::call`], so the new tables and edits
+are the ones the desktop makes, and the session's undo covers them.
+
+A table made here, or opened from a project as a derived table, keeps its
+lineage in the session ([`Session::phone_lineage`]): the operation, and
+for each source the open table's id and a fingerprint of its data then,
+so the phone can say that a source changed and make the table again.
+
+Commands (`args` and results are JSON objects):
+
+| command | arguments | result |
+|---|---|---|
+| `data_forms` | | `operations` (forms, as `forms`, with `menu` "Data") |
+| `run_data` | `table`, `operation`, `values`, `others` (join, combine rows) | `table` (the changed or new table, as `table`), `created`, `message` |
+| `preview_data` | as `run_data` | `columns`, `rows` (first 20), `total_rows`, `message` |
+| `distinct_values` | `table`, `column` | `values`: `text`, `count` (as Recode lists them) |
+| `recode` | `table`, `column`, `map` (old → new text), `to` (a new column's name, or none for in place) | `table`, `message` |
+| `use_row_as_names` | `table`, `row` | `table`, `message` |
+| `row_action` | `table`, `action`, `column` (color_by), `conditions` or `formula` and `mode` (select_where) | the row states, `reports_changed` |
+| `row_styles` | `table` | `column`, `colors` (`#rrggbb` or null per row), `markers` (name or null per row), `key` |
+| `subsets` | `table` | `subsets` (`name`, `rows`), `active` |
+| `subset_action` | `table`, `action` (save, use, select, replace, rename, delete), `name`, `subset` | `subsets`, `active`, the row states, `reports_changed` |
+| `lineage` | `table` | `derived`, `description`, `sources` (`name`, `open`), `stale` (source names changed since) |
+| `update_table` | `table` | `table`, `message` |
+| `prefill_form` | `table`, `form` (analysis or operation), `columns` (selected, in order), `rows` (count selected) | `values` (field key → starting value) |
+
+### `crates/app-agent/src/phone/design.rs`
+
+Making designs on the iPhone: every Design menu dialog that creates a
+table (factorial, screening, response-surface, optimal, split-plot,
+space-filling and mixture designs, robust-design arrays and gauge study
+worksheets), and the two that work on the design already in a table
+(augment and simulate responses).
+
+Each is a form described like the analysis forms ([`crate::forms`]), so
+the phone draws it with the same field views; its values become the same
+request the desktop dialog builds and go through the same `app_model`
+code, so the table is the one the desktop makes with the same choices.
+Optimal designs are chosen by the search only, and their constraints are
+kept in the design's notes and evaluation, as on the desktop.
+
+| command | arguments | result |
+|---|---|---|
+| `designs` | | `designs`: forms (see [`crate::forms::form_json`]) with `needs_table` and starting rows |
+| `preview_design` | `design`, `values`, `table` (augment and simulate) | `summary`, `runs`, `notes`, `comparison` (definitive screening) |
+| `create_design` | `design`, `values`, `table` (augment and simulate) | `tables` (new tables), `changed` (the table simulate added columns to) |
+
+### `crates/app-agent/src/phone/editing.rs`
+
+Editing a table's data on the iPhone: cells, rows, columns, names, data
+types, measurement levels, value labels and formula columns, with one
+Undo and Redo for everything the phone changes.
+
+Every change is an [`Edit`] applied through the table's
+[`EditHistory`], exactly as the desktop data grid applies it, so formula
+columns recompute and undo restores the same state. Reports follow their
+columns when columns are inserted, removed or renamed, and a column a
+report uses cannot be deleted until that report is closed.
+
+Steps made through [`Session::call`] (the Data menu's table operations,
+which use the agent tools) go through [`call_tool`], which keeps a
+snapshot of the open tables before and after, so the phone's single
+undo list holds both kinds of step in the order they were made.
+
+Commands (see [`super`] for the calling convention):
+
+| command | arguments | result |
+|---|---|---|
+| `column` | `table`, `column` | `name`, `kind`, `level`, `formula`, `labels` (value → label), `used_by` (report titles), `display` (date columns: `digits`, `offset` minutes from UTC) |
+| `edit_cell` | `table`, `row`, `column`, `text` | `text` (the cell as stored), `state` |
+| `insert_rows` | `table`, `at`, `count` | `state` |
+| `delete_rows` | `table`, `rows` | `state` |
+| `insert_column` | `table`, `at`, `name`, `kind`, `count` (several are numbered from `name`) | `column` (the first one's index), `state` |
+| `delete_column` | `table`, `column` | `state` |
+| `rename_column` | `table`, `column`, `name` | `state` |
+| `set_type` | `table`, `column`, `kind` | `lost` (values that became missing), `state` |
+| `set_level` | `table`, `column`, `level` | `state` |
+| `set_value_labels` | `table`, `column`, `labels` (value → label) | `state` |
+| `set_formula` | `table`, `column` (absent: new column `name` at `at`), `formula` (null: keep values), `kind` | `column`, `state` |
+| `rename_table` | `table`, `name` | `state` |
+| `edit_state` | `table` | `state` |
+| `undo`, `redo` | `table` | `undone`/`redone` (what), `tables` (ids changed or opened again), `closed` (ids closed), `state` |
+
+`state` is `{ "undo": label or null, "redo": label or null, "changed":
+bool, "data": number, "formulas": [column indices] }`: the step Undo and
+Redo would take, whether the table differs from the file it was opened
+from or last saved to, a number that changes whenever its data does (also
+`data` in every table), and which columns are computed by formulas. `kind` is `numeric`,
+`text`, or a date-time format (`date`, `datetime`, `time`, `duration`).
+
+### `crates/app-agent/src/phone/explorer.rs`
+
+The Response Explorer on the iPhone: the explored model's factors, the
+current settings and one chart panel per factor showing the predicted
+response (with its band) as that factor varies and the others stay at
+their settings. The phone moves a factor's setting line or slider and
+asks again with the new settings; a mixture rescales the other
+components, so the engine applies each change
+([`app_model::SurfaceModel::with_setting`]) and answers the settings
+that result.
+
+### `crates/app-agent/src/phone/extras/batch.rs`
+
+Scripts ▸ Run script over a folder on the iPhone: one script run once per
+data file in a folder ([`stat_script::run_batch`]) on a thread of its
+own, its printed lines polled as they come, and what the runs returned
+opened as a new table, as the desktop's batch window does.
+
+### `crates/app-agent/src/phone/extras/crash.rs`
+
+Crash reports on the iPhone: a panic inside an engine command is caught
+(the command fails with an error and the app keeps running) and written
+as a report to the app's log folder ([`app_model::recovery::log_dir`]),
+as the desktop writes them; Help lists, shares and deletes them.
+
+### `crates/app-agent/src/phone/extras/curves.rs`
+
+Assay curve templates on the iPhone: the templates by kind of experiment
+with everything a form needs to ask (columns, constants, parameters with
+default bounds and sharing, the standard-curve acceptance limits), and
+running one as the desktop's Curve templates dialog does
+([`app_model::curve_templates`]): a nonlinear regression with the
+template's formula and starting values from the data.
+
+`run_curve_template` takes `table`, `template` (key), `response`, `x`
+(column names), optional `second`, `group` (data sets), `dilution`,
+`standard` (relative potency), `constants` (numbers or null, in the
+template's order), `parameters` (`[{name, start, lower, upper, shared}]`,
+null values for the automatic start or no bound), `weighting`
+(`equal`, `inverse_y2`, `inverse_y` or `column` with `weight_column`),
+`cv_limit`, `tolerance`, `end_tolerance`, `min_percent`, `min_levels`,
+`level` and `profile`.
+
+### `crates/app-agent/src/phone/extras/dashboards.rs`
+
+Dashboard extras on the iPhone: undo and redo of a dashboard's changes,
+publishing a dashboard as a web app ([`app_model::web_publish`]), and
+keeping a graph canvas tile's graph after it was edited in the graph
+builder.
+
+| command | arguments | result |
+|---|---|---|
+| `dashboard_undo`, `dashboard_redo` | `project`, `dashboard` | the dashboard |
+| `dashboard_publish` | `project`, `dashboard`, `folder`, `viewer` (the folder holding the web viewer), `notices` (the licence notices file) | `folder` |
+| `dashboard_tile_store` | `project`, `dashboard`, `tile` | the dashboard (the tile's working table's graph becomes the tile's) |
+
+### `crates/app-agent/src/phone/extras/folders.rs`
+
+The project tree's folders on the iPhone ([`app_model::project::ProjectFolder`]):
+folders and the tables, reports, dashboards and notebooks in them, made,
+renamed, nested, removed and filled as on the desktop.
+
+A folder is named by its path: the positions of the folders leading to
+it, from the top (`[0, 2]` is the third folder in the first). An item is
+named by a key: `table:<table id in the file>`, `report:<lasting id>`,
+`dashboard:<id>` or `notebook:<name>`.
+
+`folder_edit` takes `op`: `new` (`parent` path, empty for the top;
+`name`), `rename` (`path`, `name`), `remove` (`path`; what it held moves
+up a level), `move_item` (`item`, `to`: a path, or null for no folder)
+and `move_folder` (`path`, `to`: the new parent's path, empty for the top).
+
+A folder names a report by its position in its table's list, as project
+files do. Reports run, removed or put back since the positions were last
+matched to the table move them ([`shifted`], by the reports' lasting ids).
+
+### `crates/app-agent/src/phone/extras/forms.rs`
+
+Form extras: the Rhai lines a form's settings make (the desktop dialogs'
+Copy script), and the report's on/off "Show in report" choices before it
+runs, applied by `run_form` ([`with_switches`]).
+
+### `crates/app-agent/src/phone/extras/image_open.rs`
+
+Opening a picture (PNG, JPEG, TIFF, BMP) as a table of pixels, with the
+desktop's choices: grey or colour columns, the length of a pixel, and
+for a picture larger than 1024 pixels on a side whether to shrink it,
+cut out a part at full resolution or keep every pixel.
+
+### `crates/app-agent/src/phone/extras/scope.rs`
+
+A report's own row filter, column switcher and (for capability studies)
+specification limits, as the desktop's filter strip, switcher bar and
+limits editor change them ([`app_model::report_scope`]). The table's row
+states and the other reports are left alone.
+
+### `crates/app-agent/src/phone/extras.rs`
+
+The iPhone's files, scripts and remaining desktop functions: pictures
+opened as tables, a report's own row filter and column switcher, assay
+curve templates, scripts run over a folder of files, the project tree's
+folders, crash reports, and two form extras (the script a form's
+settings make, and the report's "Show in report" choices before it runs).
+
+| command | arguments | result |
+|---|---|---|
+| `image_preview` | `path` | `width`, `height`, `colour`, `pixels`, `large`, `full_allowed`, `reduced` (`[columns, rows]`), `crop` (`[left, top, width, height]`), `thumbnail` (PNG, base64), `thumbnail_size` |
+| `open_image` | `path`, `channels` (`grey` or `rgb`), `size` (`reduce`, `crop` or `full`), `crop`, `pixel_size` | `tables`, `notes` |
+| `report_scope` | `table`, `report` | `filter`, `switcher`, `candidates`, `role`, `current`, `columns`, `limits` |
+| `set_report_scope` | `table`, `report`, optional `filter` (conditions), `switcher` (column names or null), `limits` (`lower`, `upper`, `target`) | the scope |
+| `switch_report_column` | `table`, `report`, `column` | the scope |
+| `curve_templates` | | `groups` (`label`, `templates`) |
+| `run_curve_template` | `table`, `template`, `response`, `x`, … (see [`curves`]) | `report`, `title` |
+| `batch_start` | `source`, `folder`, `pattern` | `run`, `files` |
+| `batch_poll` | `run` | `lines`, `done`; when done `files`, `failed`, `stopped`, `seconds`, `table` |
+| `batch_stop` | `run` | |
+| `project_folders` | `project` | `folders` (tree), `loose` (items in no folder) |
+| `folder_edit` | `project`, `op`, … (see [`folders`]) | as `project_folders` |
+| `crash_reports` | | `reports` (`name`, `text`) |
+| `remove_crash_reports` | `name` (optional; all when left out) | |
+| `form_script` | `table`, `analysis`, `values` | `script` |
+| `form_switches` | `table`, `analysis`, `values` | `switches` (`key`, `label`, `on`) |
+
+### `crates/app-agent/src/phone/figure.rs`
+
+Figure pages on the iPhone (Visualize ▸ Figure page): several plots on
+one page in a grid with panel letters, written as one PNG, SVG, PDF or
+EPS file by [`stat_viz::figure_page`]. The phone keeps the list of
+panels; each is redrawn at its cell's size, so its text keeps its point
+size, as on the desktop.
+
+| command | arguments | result |
+|---|---|---|
+| `figure_page` | `panels`, `page`, `output`, `path` (optional) | with `path`: `path`; without: `png` (a preview) |
+
+A panel is `{ "table", "report", "section" }` (a report's plot) or
+`{ "table", "spec" }` (a graph), with `span` (columns, 1 by default).
+`page`: `width_mm`, `height_mm`, `columns`, `gap_mm`, `title`, `letters`
+(`upper`, `lower`, `upper_paren`, `lower_paren`, `none`), `letter_size`,
+`own_titles`. `output`: `format` (`png`, `svg`, `pdf`, `eps`; by the
+path's extension when left out), `dpi`, `cmyk`, `transparent`, `font`
+(`sans`, `serif`).
+
+### `crates/app-agent/src/phone/file_menu_tests.rs`
+
+Tests of the iPhone app's File menu, graph builder, dashboards and
+figure pages (`project`, `files`, `graph`, `dashboards`, `figure`).
+
+### `crates/app-agent/src/phone/files.rs`
+
+The iPhone app's File menu beyond opening and saving projects: reading a
+data file with chosen settings (its sheets, where the table starts),
+new tables (empty, or from copied cells), data from the web or a
+database, projects from templates, and exporting data, pictures and
+reports.
+
+| command | arguments | result |
+|---|---|---|
+| `open_preview` | `path` | `kind` (`text`, `workbook` or `direct`), `sheets` (`name`, `cells`: the first 40 rows), `settings` |
+| `open_with` | `path`, `options` (as `open_table`'s in scripts: `header_row`, `data_start`, `first_column`, `sheets`, `stack`, …) | `tables`, `notes` |
+| `new_table` | `name` (optional) | `tables` |
+| `table_from_text` | `text`, `name` (optional) | `tables`, `notes` |
+| `export_data` | `table`, `path`, `format` (`csv`, `tsv`, `json`, `xlsx`), `value_labels` | `path` |
+| `image_columns` | `table` | `columns` (numeric), `x`, `y`, `value` (suggested) |
+| `image_range` | `table`, `x`, `y`, `value` | `black`, `white`, `width`, `height` |
+| `export_image` | `table`, `x`, `y`, `value`, `black`, `white`, `format` (`png`, `tiff`), `path` | `path`, `width`, `height` |
+| `export_reports` | `table`, `path` (format by extension), `reports` (optional indices), `paper` (`letter`, `a4`) | `files` |
+| `import_web` | `url`, `format` (`auto`, `json`, `delimited`, `html`), `json_path`, `html_table`, `name` | `tables`, `notes` |
+| `database_kinds` | | `kinds`: `key`, `label`, `server`, `port` |
+| `database_tables` | `connection`, `password` | `tables` |
+| `import_database` | `connection` (`kind`, `path`, `host`, `port`, `database`, `user`, `tls`), `password`, `query` or `table`, `name` | `tables`, `notes` |
+| `template_info` | `path`, `tables` (open tables to build on, one per template table) | `tables`: `name`, `needs` (`name`, `kind`, `level`, `chosen`), `columns` |
+| `new_from_template` | `path`, `tables`, `mappings` (per template table, the chosen column for each need) | `tables`, `project`, `notes` |
+
+### `crates/app-agent/src/phone/formulas.rs`
+
+Formula columns on the iPhone: the function library the editor browses,
+and a live check and preview of a formula with its typeset form. Setting
+a formula is the editing command `set_formula` ([`super::editing`]).
+
+| command | arguments | result |
+|---|---|---|
+| `formula_functions` | | `functions` (`category`, `template`, `help`) |
+| `formula_preview` | `table`, `formula`, `column` (the column given the formula; absent for a new one), `rows` (default 10) | `error` (`message`, `line`, `column`) or `columns` (the columns it reads, first four), `rows` (`row`, `cells`, `value`, `failure`); `math` (the typeset form as a tree, or null) |
+
+### `crates/app-agent/src/phone/graph/extras.rs`
+
+The graph canvas's extras on the iPhone, as on the desktop canvas:
+reference lines and bands, annotations, the key editor, column pickers
+(switchers), stepping a filter condition through its levels, axis
+settings, selection on the picture and graph pipeline files.
+
+The phone shows the graph as a picture, so selection and annotations
+arrive as points on that picture; [`plot_areas`] finds where each panel's
+data area was drawn (the drawing clips each one) and its view, so a point
+on the picture maps to the panel's plot coordinates.
+
+Builder members added here: `reference` (lines and bands in the saved
+form, see `app_model::plot_style::reference_to_json`), `statistics`,
+`patterns`, `colors`, `annotations`, `key`, `switchers` and `axes`.
+
+Edits (`edit.op`): `reference` (`lines`, `bands`), `annotate` (`shape`,
+`at`, `to` on the picture, `width`, `height`, `text`), `annotation_text`
+(`index`, `text`), `annotation_remove` (`index`), `key_rename` (`id`,
+`text`), `key_hide` (`id`, `hidden`), `key_move` (`id`, `earlier`),
+`key_reset`, `switcher_add` (`role`, `slot`), `switcher_step` (`index`,
+`steps`), `switcher_pick` (`index`, `column`), `switcher_choices`
+(`index`, `choices`), `switcher_remove` (`index`), `filter_step`
+(`index`, `steps`), `axis` (`axis` x or y, `key`: range, major, minor,
+grid, tick_labels or break; `value`).
+
+Commands: `graph_hit` (`table`, `spec`, `width`, `height` as asked of
+`graph_picture`, `points` on the picture, `mode`: tap, box or lasso) →
+`rows`; `graph_pipeline_save` (`spec`, `path`); `graph_pipeline_open`
+(`table`, `path`) → the builder.
+
+### `crates/app-agent/src/phone/graph.rs`
+
+The graph builder on the iPhone (Visualize ▸ Graph canvas): the phone
+holds a graph as its project-file JSON ([`app_model::graph_json`]) and
+changes it only through these commands, which answer with everything
+the builder draws: the shelves with their columns, the layers, the chart
+forms, scales, titles, the key, the row filter and each layer's settings
+as fields (switches, choices, numbers, lists). The picture is drawn by
+the same figure code that exports graphs on the desktop.
+
+| command | arguments | result |
+|---|---|---|
+| `graph_new` | `table` | the builder |
+| `graph_open` | `table`, `report` | the builder (of a saved graph) |
+| `graph_edit` | `table`, `spec`, `edit` | the builder |
+| `graph_picture` | `table`, `spec`, `width`, `height` (points), `dark` (drawn for a dark screen) | `png` (base64), or `empty` |
+| `graph_save` | `table`, `spec`, `report` (optional: replace that report) | `report` |
+| `graph_export` | `table`, `spec`, `path` (`.png`, `.svg`, `.pdf` or `.eps`), `width`, `height` | `path` |
+
+Edits (`edit.op`): `assign` (`role`, `column`), `unassign` (`role`,
+`column`), `move` (`from`, `to`, `column`), `layer` (`layer`, `on`),
+`order` (`layer`, `forward`), `set` (`layer` or `form`, `key`, `value`),
+`form` (`form`), `scale` (`axis` x or y, `value`), `legend` (`value`),
+`title` (`which`: title, x_title, y_title, y2_title; `value`),
+`filter_add` (`column`), `filter_set` (`index`, `levels` or `min` and
+`max`), `filter_remove` (`index`), `filter_option` (`key`: show_only,
+include_only or select; `value`), `clear`.
+
+### `crates/app-agent/src/phone/grid.rs`
+
+The iPhone data grid's tools beyond typing in a cell: the clipboard
+(copy, cut, paste), clearing and filling cells, find and replace,
+deleting several columns at once, how a date column is shown, and the
+small charts above the column names.
+
+Changes go through [`editing::apply_edit`], so each is one step on the
+phone's Undo list, made by the same [`Edit`]s the desktop grid makes.
+
+Commands (see [`super`] for the calling convention). `rows` and
+`columns` are lists of indices; a block of cells is every row of `rows`
+in every column of `columns`.
+
+| command | arguments | result |
+|---|---|---|
+| `copy_cells` | `table`, `rows`, `columns`, `names` (a first line of column names) | `text` (tab-separated) |
+| `cut_cells` | `table`, `rows`, `columns` | `text`, `state` |
+| `paste_cells` | `table`, `row`, `column`, `text` | `message`, `size` (`[rows, columns]` pasted), `state` |
+| `clear_cells` | `table`, `rows`, `columns` | `state` |
+| `fill_down` | `table`, `rows`, `columns` (the top row is copied into the others) | `state` |
+| `find_cell` | `table`, `text`, `match_case`, `from` (`[row, column]` or absent), `columns` (empty: all) | `cell` (`[row, column]` or null), `rows` (every row with a match) |
+| `replace_cells` | `table`, `text`, `match_case`, `with`, `cell` (`[row, column]`; absent: every match), `columns` | `changed`, `skipped`, `state` |
+| `delete_columns` | `table`, `columns` | `state` |
+| `date_display` | `table`, `column`, `digits`, `offset` (minutes from UTC) | `state` |
+| `swap_day_month` | `table`, `column` | `lost`, `state` |
+| `heading_charts` | `table` | `charts`: per column `kind` (`histogram`, `levels`, `line`, `empty`), `bars` (heights), `labels` (levels), `points` (line values), `missing` |
+| `heading_rows` | `table`, `column`, `bar` | `rows` (the bar's rows) |
+
+### `crates/app-agent/src/phone/keep_work_tests.rs`
+
+Nothing a person does on the iPhone is lost: what counts as unsaved,
+Save, Save as, autosave copies and Undo across a project's tables, run
+in the order the app runs them.
+
+### `crates/app-agent/src/phone/model_views/several.rs`
+
+The several-responses panel on the iPhone: the linked Response Explorer
+(one row of panels per response, then the overall desirability), the
+goals, the constraints on the factors, the best-settings and
+robust-settings searches and the simulation setup, as the desktop's
+report shows them between its sections.
+
+The analysis is [`app_model::MultipleResponsesAnalysis`]; the goals,
+constraints, settings and simulation are part of the report's request,
+so a change runs the report again (`update_report`) and is saved with it.
+Moving a factor without committing (`several` with `settings`) only
+answers the panel at those settings.
+
+As on the desktop (CLAUDE.md rule 5), the best settings are found by the
+search, the constraints are only typed in their own box, and nothing
+here draws or lists them beside the suggested settings.
+
+| command | arguments | result |
+|---|---|---|
+| `several` | `table`, `report`, `settings`? | `several` (below) |
+| `several_set` | `table`, `report`, any of `settings`, `goals`, `constraints`, `simulation` (null turns it off) | `several` |
+| `several_best` | `table`, `report`, `settings`? | `solutions`: `settings`, `overall` |
+| `several_robust` | `table`, `report`, `settings`? | `several` at the robust settings (saved) |
+| `several_save_runs` | `table`, `report`, `settings`? | `tables` (the simulated runs, opened) |
+| `several_figure` | `table`, `report`, `settings`?, `path` | `path` |
+
+`several` answers `responses`, `factors` (as the explorer's), `settings`,
+`defaults`, `predicted`, `desirability` (null without a goal), `overall`,
+`has_goal`, `goals` (`goal`: maximize, minimize, target or none, `low`,
+`high`, `target`, `importance`, `shape`, `shape_above`), `rmse`,
+`constraints` (the text), `simulation` (`runs`, `seed`, `factors`:
+`variation` and `spread`, `noise`, `limits` as `[low, high]` with nulls,
+`region`: `[low, high]` per factor or null; null when off), `rows` (one
+per profile: `response`, `predicted`, `interval`, `panels`) and `level`.
+
+### `crates/app-agent/src/phone/model_views.rs`
+
+Interactive model views on the iPhone, beyond the Response Explorer and
+the 3-D surface profiler themselves ([`super::explorer`],
+[`super::surface`]):
+
+* model explanations of predictive model reports (partial dependence
+  with ICE curves and Shapley values, as the desktop's ⋯ Options menu
+  sets them), saved with the report;
+* the explorer saved as a figure file, and any drawing the phone made
+  itself (the 3-D surface) saved as a figure from its shapes;
+* the several-responses panel ([`several`]): linked explorer, goals,
+  constraints, best and robust settings, simulation.
+
+| command | arguments | result |
+|---|---|---|
+| `explain_options` | `table`, `report` | `explain`: `partial_dependence`, `centred`, `shapley`, `row` (from 0), or null when the report cannot explain |
+| `set_explain` | `table`, `report`, any of `partial_dependence`, `centred`, `shapley`, `row` | `explain` |
+| `explorer_figure` | `table`, `report`, `settings`?, `path` (`.png`, `.svg`, `.pdf`, `.eps`) | `path` |
+| `scene_figure` | `shapes`, `width`, `height` (points), `title`, `path` | `path` |
+| `several` … | see [`several`] | |
+
+### `crates/app-agent/src/phone/options.rs`
+
+Each report's options menu on the iPhone: the report's on/off display
+settings (the desktop's "Show in report" switches: extra tables, plots,
+tests and the Response Explorer) read from its saved settings, and the
+change of one, which runs the report again through `update_report`.
+
+A switch is any on/off setting inside the report's `options` or named
+`show_…`, except plot styling. Labels are the desktop menu's; a setting without
+one is named from its key.
+
+### `crates/app-agent/src/phone/plot_settings.rs`
+
+Report plots on the iPhone beyond drawing them: each plot's settings
+(titles, axis ranges, ticks, grid lines, number format, key, reference
+lines and bands), its saved and copied figures (PNG, SVG, PDF, EPS at a
+chosen size, resolution, font and text size, on a clear or white
+background), copying and pasting its style onto other plots, and the
+values shown when a point is tapped.
+
+Settings are kept exactly where the desktop keeps them: in the report's
+plot styles ([`app_model::ReportScope::plot_styles`], under
+[`app_model::plot_style_key`]), so a plot styled on the phone looks the
+same on a Mac or iPad and the other way round. A plot whose settings are
+back at its defaults keeps no style. Each change is one step on the
+phone's undo list.
+
+| command | arguments | result |
+|---|---|---|
+| `plot_settings` | `table`, `report`, `section` (index) | the settings (below) |
+| `set_plot_settings` | `table`, `report`, `section`, `settings` (members to change) | the settings |
+| `reset_plot_settings` | `table`, `report`, `section` | the settings |
+| `export_plot` | `table`, `report`, `section`, `format` (`png`, `svg`, `pdf`, `eps`) or `formats`, `view` (`[x0, x1, y0, y1]`, optional), `look` (optional; the plot's own when left out), `keep` (store `look` with the plot), `path` (optional), `preview` | with `path`: `path`; else each format as base64 |
+| `copy_plot_style` | `table`, `report`, `section` | `style` (the plot style's JSON), `from` |
+| `paste_plot_style` | `table`, `report`, `section`, `style`, `parts`, `onto` (`plot`, `report`, `tables`), `tables` | `plots` (how many changed) |
+| `point_info` | `table`, `row` | `row`, `excluded`, `values` (`[name, value]` of the columns shown on tap) |
+| `hover_columns` | `table` | `columns` (`name`, `on`) |
+| `set_hover_column` | `table`, `column` (name), `on` | `columns` |
+
+Settings: `title` (typed plot title or null), `show_title`,
+`default_title`, `show_key`, `equal_scale`, `reference` (lines and bands
+as in [`app_model::plot_style`]), `xy` (whether the plot can carry
+reference lines), `changed`, `stats` (reference statistics offered:
+`key`, `label`, `parameter`), `export` (`font`, `text_size`,
+`transparent`, `ppi`, `size`: `{width, height, unit}` or null) and `x`,
+`y`: `title`, `default_title`, `show_title`, `min`, `max`, `step` (null:
+automatic), `minor` (`none`, `auto`, `custom`), `grid` (`major`,
+`major-and-minor`, `none`), `tick_labels`, `tick_marks`, `direction`,
+`format` (`auto`, `decimals`, `percent`, `scientific`) and `digits`.
+`parts` of a paste: `ranges`, `axes`, `text`, `reference`, `key`.
+
+### `crates/app-agent/src/phone/project.rs`
+
+A project as the iPhone app holds it: its tables are open tables of the
+session, and everything else the project file carries (dashboards,
+notes, notebooks, folders, its name and window layout, each table's id
+and how it was made) is kept here, under a project key, so File ▸ Save
+writes the whole project back as the desktop app does.
+
+| command | arguments | result |
+|---|---|---|
+| `project_attach` | `tables`, `path` (optional; a `.acraft` file the tables were opened from) | `project` (key) and the project (as `project`) |
+| `project` | `project` | `key`, `name`, `notes`, `path`, `tables`, `dashboards` (`id`, `name`, `tiles`), `changed` |
+| `set_notes` | `project`, `text` | the project |
+| `rename_project` | `project`, `name` (empty: the file's name) | the project |
+| `add_tables` | `project`, `tables` | the project |
+| `remove_table` | `project`, `table` | the project |
+| `save_project` | `project`, `path` (optional; a new place, Save as) | `path`, `left_out` (a note for each report or dashboard tile the file could not hold) |
+| `save_template` | `project`, `path` | `path`, `notes` |
+| `detach_project` | `project` | |
+| `autosave_project` | `project`, `path` | `path`, `changed` (written to `path` as a copy; the project keeps its own file and stays unsaved) |
+| `project_copy` | `project`, `path` | `path`, `left_out` (written to `path` for the person to place, Save as; nothing counts as saved yet) |
+| `project_placed` | `project`, `path` | the project (the last `project_copy` was placed at `path`, now the project's file; what it held is saved) |
+| `project_relink` | `project`, `path` (the file it belongs to, or null), `changed` | the project |
+
+- `struct Member`: One table of a project: the open table's id, its id in the file, and how it was made (as the file recorded it).
+- `struct ProjectParts`: A project's parts beyond its tables' data, reports and row states.
+
+### `crates/app-agent/src/phone/recording.rs`
+
+Recording on the iPhone: while a recording runs, every command that
+changes the open tables is followed by the desktop's recorder
+([`app_model::recording::Recorder`]), which writes the Rhai lines that
+reach the same data, row states and reports. Stopping gives the script,
+which the phone opens in its script editor to run or save.
+
+| command | arguments | result |
+|---|---|---|
+| `record_start` | | |
+| `record_stop` | | `script` |
+| `record_status` | | `recording`, `lines` |
+
+### `crates/app-agent/src/phone/report_ids.rs`
+
+Lasting ids for the reports of the open tables.
+
+A table keeps its reports in a list, newest first, so a report's position
+changes when another is run, removed or put back. A screen that stays
+open meanwhile must not act on whichever report moved there. Every report
+therefore has an id for as long as the session lasts, and the app is
+given ids where the engine's commands work with positions: [`outside`]
+turns the ids in a command's arguments into positions, and the positions
+in its answer into ids. Both are whole numbers; ids start at [`FIRST`],
+far above any position.
+
+### `crates/app-agent/src/phone/report_menu.rs`
+
+A report's menu on the iPhone beyond its switches: remove the report,
+open the models a report lists as their own reports, add proposed runs,
+save forecasts, control limits, a stacked imputation table or a report
+table as a data table, duplicate the report on another table, the script
+call that makes it, refresh a table from its source, and the sample
+projects. Each change goes on the phone's undo list as one step, as on
+the desktop.
+
+| command | arguments | result |
+|---|---|---|
+| `close_report` | `table`, `report` | `closed` |
+| `report_actions` | `table`, `report` | `actions`: `id`, `label`, `group` (empty, or a submenu's name) |
+| `report_action` | `table`, `report`, `action` (an `id`) | `report` (a report opened, as its index) and `opened` (how many), `table` (a table made, as `table`), `message` |
+| `section_table` | `table`, `report`, `section` (index) | `table` (the new table, as `table`) |
+| `report_script` | `table`, `report` | `script` (Rhai) |
+| `duplicate_needs` | `table`, `report`, `target` | `needs` (`name`, `chosen`), `columns` (the target's) |
+| `duplicate_report` | `table`, `report`, `target`, `pairs` (`[need, target column]`; optional when names match) | `report` (its index on the target) |
+| `refresh_source` | `table`, `password` (for a server database) | `table`, `message` |
+| `sample_projects` | | `projects`: `name`, `description` |
+| `sample_project` | `name` | `path` (a project file to open) |
+
+### `crates/app-agent/src/phone/report_settings.rs`
+
+A report's settings on the iPhone, beyond its on/off switches
+([`super::options`]): the choices, numbers and lists the desktop edits in
+place from a report's options menu (pairwise comparison method, control
+chart type and run rules, tolerance intervals, the live settings of
+comparison and series reports, …), and "Edit analysis…", which reopens a
+report's form filled from its saved settings to update it in place or run
+it as a new report.
+
+Settings are described as form fields (the shapes of
+[`crate::forms::form_json`]: `choice`, `choices`, `number`, `numbers`,
+`choice-or`, `toggle`, `section`), keyed by their dotted path in the
+report's saved settings, so the phone draws them with the same controls
+as its analysis forms. A change is checked against its field and the
+report runs again through `update_report`, as one step on the phone's
+undo list.
+
+Commands (see [`super`] for the calling convention):
+
+| command | arguments | result |
+|---|---|---|
+| `report_settings_kinds` | | `settings` (analysis kinds with settings), `editable` (kinds Edit analysis reopens) |
+| `report_settings` | `table`, `report` | `analysis`, `fields`, `values` (field key → value as the form holds it) |
+| `set_report_settings` | `table`, `report`, `values` (field key → value) | `report` |
+| `edit_analysis` | `table`, `report` | `form` (as `forms`), `values` (field key → value) |
+| `rerun_analysis` | `table`, `report`, `values` (as `run_form`), `replace` | `report` (index), `title` |
+
+### `crates/app-agent/src/phone/rows.rs`
+
+Row states for the iPhone app's linked selection: which rows are
+selected, excluded and hidden, and the changes its gestures and menus
+make. Selection is shared by every view of a table (plots ring the
+selected rows, the data grid highlights them); excluding or including
+rows changes what the analyses use, so reports compute again.
+
+### `crates/app-agent/src/phone/scripts.rs`
+
+Scripts and notebooks on the iPhone: Rhai scripts run on the open tables
+as the Script window runs them, notebook cells that share variables until
+restarted, the scripts and notebooks a project file keeps, and the
+function list the editor completes from.
+
+Runs happen on one background thread, which also keeps each notebook's
+variables (Rhai values cannot leave the thread that made them). A run
+starts with a copy of the open tables; the phone polls it for printed
+lines and, once it has finished, its changes are merged as the desktop
+merges a Script window run: a table edited or closed meanwhile is left
+alone and the script's version opens as a new table. Changes made before
+an error are kept, as on the desktop.
+
+| command | arguments | result |
+|---|---|---|
+| `script_start` | `source`, `table` (current table, optional), `args`, `base_dir` (for relative paths) | `run` |
+| `cell_start` | `notebook` (a name the phone keeps per notebook), `source`, `table` | `run` |
+| `script_poll` | `run` | `lines` (new printed lines), `done`; when done: `error` (`message`, `line`, `column`, `stopped`), `notes`, `seconds`, `changed`, `new_tables` (as `table`), for a cell `outputs` (as a notebook's saved outputs) and `variables` |
+| `script_stop` | `run` | |
+| `notebook_restart` | `notebook` | |
+| `script_functions` | | `functions` (`name`, `signatures`) |
+| `project_scripts` | `path` | `scripts` (`name`, `source`, `run_on_open`), `notebooks` (saved form) |
+| `keep_script` | `path`, `name`, `source`, `run_on_open` | |
+| `remove_script` | `path`, `name` | |
+| `save_notebook` | `path`, `notebook` (saved form), `old_name` (when renamed) | |
+| `remove_notebook` | `path`, `name` | |
+| `notebook_as_script` | `notebook` (saved form) | `script` |
+
+### `crates/app-agent/src/phone/surface.rs`
+
+The 3-D surface profiler on the iPhone: a fitted model's predicted
+response over a grid of two continuous factors (the others held at the
+Response Explorer's settings), with its contour levels, the contour
+segments inside each grid cell (drawn on the surface), the floor map's
+contour lines, the current setting and, when the report asks, the
+observed rows. The phone projects and shades the mesh itself, so
+turning the view needs no engine call.
+
+### `crates/app-agent/src/phone/three_d.rs`
+
+3-D views and the contour look on the iPhone: the rotatable 3-D scatter
+plot (Visualize ▸ 3-D scatter plot), the 3-D surface of a contour and
+surface plot of data, and how a report's contour maps are drawn (filled
+or lines, colours, levels, range, centre, opacity), as on the desktop.
+
+The phone projects and draws the points and the surface itself, so
+turning the view needs no engine call; the angle it is left at is saved
+with the report (`set_view3d`), as the desktop saves it.
+
+| command | arguments | result |
+|---|---|---|
+| `scatter3d` | `table`, `report` | `scatter`: names, ranges, points (row, position, colour, radius, shape), key, `drop_lines`, `camera` |
+| `set_view3d` | `table`, `report`, `turn`, `tilt` (degrees) | `report` |
+| `contour_style` | `table`, `report` | `style` (the saved form), `scales`, `levels` (automatic number), `data` (value range) |
+| `set_contour_style` | `table`, `report`, `style` (null: the default) | `report` |
+
+The `surface` command answers a contour and surface plot's surface in
+the 3-D profiler's form ([`data_surface`]).
+
+### `crates/app-agent/src/phone.rs`
+
+What the iPhone app (SwiftUI, `apple/AnovaCraftPhone`) asks the engine
+for, as JSON commands over one C function
+([`crate::ffi::anovacraft_phone_call`]).
+
+The phone draws everything itself with native controls, so these
+commands hand over data shaped for drawing rather than for an AI agent:
+report sections in order with their table cells, a ranked list of
+effects for an Effect Pareto, and plots as pictures drawn by the same
+figure code that exports them on the desktop. Projects open with every
+table (the version-3 form too), and reports made on the phone are written
+back into the project file without touching anything else in it, so the
+file opens on a Mac or iPad with the new reports added.
+
+New analyses use the forms of [`crate::forms`], which the phone draws
+from data: each field names the setting it fills, which columns may fill
+it, its default and when it shows. Every analysis still runs through
+`run_analysis`, so its report is the one the desktop dialog makes.
+
+Commands (`args` and results are JSON objects):
+
+| command | arguments | result |
+|---|---|---|
+| `open` | `path` | `tables` (as `table`), `notes` |
+| `samples` | | `samples`: `name`, `topic`, `description` |
+| `open_sample` | `name` | `tables` |
+| `table` | `table` | `id`, `name`, `rows`, `columns` (`name`, `level`, `numeric`), `reports` (`index`, `title`, `analysis`), `added` |
+| `rows` | `table`, `start`, `count` | `columns`, `rows` (cell text), `excluded`, `total` |
+| `report` | `table`, `report`, `collapsed` | `title`, `analysis`, `sections` (plots as `chart` data), `explorer` |
+| `plot` | `table`, `report`, `section`, `width` (points) | `png` (base64) |
+| `row_states` | `table` | `total`, `selected`, `excluded`, `hidden` (row numbers) |
+| `set_rows` | `table`, `action` (select, clear, invert, exclude, include_all, hide, unhide_all), `rows`, `mode` | the states, `reports_changed` |
+| `explorer` | `table`, `report`, `settings`, `set` (`factor`, `value`) | `explorer`: factors, settings, prediction, panels |
+| `surface` | `table`, `report`, `settings`, `x`, `y`, `resolution`, `levels` | `surface`: grid, contours, current point, observed rows (a contour and surface plot's: [`three_d`]) |
+| `report_options` | `table`, `report` | `switches`: `key`, `label`, `on` |
+| `set_report_option` | `table`, `report`, `key`, `on` | `report` |
+| `report_settings`, `set_report_settings`, `edit_analysis`, `rerun_analysis` | see [`report_settings`] | |
+| `bootstrap_choices` | `table`, `report`, `section` | `columns`, `rows`, defaults |
+| `run_bootstrap` | `table`, `report`, `section`, `columns`, `rows`?, `replicates`, `level`, `seed` | `report`, `title` |
+| `export_report` | `table`, `report`, `path` | `path` (PDF, HTML, Word, … by extension) |
+| `forms` | | `analyses` (see [`crate::forms::form_json`]) |
+| `levels` | `table`, `column` | `levels` (distinct values, first 500) |
+| `run_form` | `table`, `analysis`, `values` | `report` (index, 0), `title` |
+| `close` | `tables` | |
+
+Data editing commands (cells, rows, columns, formulas, undo and redo)
+are listed in [`editing`].
+Model explanations, the several-responses panel and figures of the
+interactive views: [`model_views`].
+Scripts, notebooks and recording: [`scripts`] and [`recording`]; formula
+columns: [`formulas`]; plot settings, figures and copied styles:
+[`plot_settings`]; 3-D scatter plots, data surfaces and contour looks:
+[`three_d`].
+
+- `fn call`: Run `command` with `args` on `session`.
+- `fn call_app`: [`call`] for the app, where every report is named by an id that stays the same while others are added and removed, not by its position.
+
+### `crates/app-agent/src/read.rs`
+
+Tools that read: tables, rows, reports, the manual, the session script,
+and exports (which write files but change no table).
+
+### `crates/app-agent/src/session.rs`
+
+A self-contained session: the open tables held by a program without the
+application window (the `anovacraft-mcp` helper, the App Intents bridge).
+
+- `struct Session`: Open tables, the current one, and the script of the changes made.
+
+### `crates/app-agent/src/tools.rs`
+
+The tool catalog: names, descriptions, input schemas and safety classes.
+
+- `struct ToolSpec`: A tool an agent can call.
+- `fn tool_specs`: Every tool the policy allows, in the order listings show them.
+
+Test files: `forms/tests.rs`, `phone/data/tests.rs`, `phone/design/tests.rs`, `phone/editing/tests.rs`, `phone/extras/tests.rs`, `phone/model_views/tests.rs`, `phone/scripts/tests.rs`, `phone/tests.rs`, `session/tests.rs`.
 
 ## Crate `app-gui` (`crates/app-gui`)
 
@@ -57,6 +1089,33 @@ two-way for means).
 
 - `struct AnomDialog`
 
+### `crates/app-gui/src/app/agents.rs`
+
+AI agents: the in-app MCP server (Settings ▸ AI agents).
+
+When it is on, the application serves the `app_agent` tools at
+`http://127.0.0.1:<port>/mcp` (see `app_mcp::start_http`: bearer token,
+loopback only, requests from web pages refused) on a small tokio runtime
+of its own. Each tool call is handed to this window's thread and run
+between frames on copies of the open tables, exactly as a script run is
+(`script_workspace`, `apply_script_run`): data edits become one undoable
+step, new tables open as new tabs, reports appear in the results. Calls
+wait while a script or notebook cell runs. A tool that reads or writes
+files asks the person first (unless they turned that off or allowed it
+for the session), and files stay inside the chosen folders.
+
+### `crates/app-gui/src/app/ask_manual.rs`
+
+Help ▸ Ask the manual: type a question in everyday words and read the
+sections of the two manuals that answer it, without leaving the app.
+
+The search itself is `app_model::manual_search` (BM25 over heading-sized
+passages with an everyday-word table; no language model). This window
+lists the best five passages with the sentence that matches best, shows
+the chosen passage in full (links between pages followed in place), and
+offers a button for each menu item the passage names, which runs that
+item as if it were picked from the menu bar.
+
 ### `crates/app-gui/src/app/crash.rs`
 
 Panics: the crash-report hook, and running an analysis so that a panic
@@ -69,7 +1128,7 @@ The reports and recovery folders are described in
 - `fn set_session_dir`: Tell the hook which folder holds this run's recovery copies.
 - `fn panic_text`: The text of a panic payload.
 - `fn guarded`: Run `f`, turning a panic into `Err` with a message for the report.
-- `fn install_panic_hook`: Install the hook that writes a crash report for every panic (marked as caught for panics inside [`guarded`]) before the standard message.
+- `fn install_panic_hook`: Install the hook that writes a crash report for every panic (marked as caught for panics inside [`guarded`] or off the main thread) before the standard message.
 
 ### `crates/app-gui/src/app/dashboards.rs`
 
@@ -84,7 +1143,7 @@ window of its own) with:
 
 * a toolbar: the dashboard's name, Undo and Redo of dashboard edits, "Add
   tile" (a copy of a report of one of the project's tables, a graph
-  canvas, a heading or a note), "Export as HTML…" and "New window";
+  canvas, a heading or a note), "Export as HTML…" and "Open in window";
 * the filter strip: one condition per column name, offered for every
   column of the project's tables, with the graph canvas's level and range
   choices. A filter applies to each tile whose table has that column; a
@@ -136,11 +1195,36 @@ table ids and report positions when the project is saved.
 
 ### `crates/app-gui/src/app/manuals.rs`
 
-The two manuals the app carries as PDFs (built from `docs/guide` and
-`docs/manual` by `scripts/build-manual-pdfs.sh`): Help ▸ Quick guide and
-Help ▸ Reference manual write the embedded PDF to the app's data folder
-and open it in the system's PDF viewer, so they work offline and show the
-books rather than their Markdown sources.
+The documents the app carries as PDFs: the two manuals (built from
+`docs/guide` and `docs/manual` by `scripts/build-manual-pdfs.sh`), the
+iPhone app's two books (`docs/iphone-guide`, `docs/iphone-manual`, built
+by the same script; iOS only) and the
+validation study (built from `docs/validation-paper` by
+`scripts/build-validation-paper.sh`). Help ▸ Quick guide, Help ▸ Reference
+manual and Help ▸ Validation study write the embedded PDF to the app's
+data folder and open it in the system's PDF viewer, so they work offline
+and show the books rather than their sources.
+
+- `fn bundled_document`: A document the app carries, by number, for the iPhone app's Help screen: 0 the Quick Guide, 1 the Reference Manual, 2 the Validation Study (PDFs), 3 the open-source licence notices (UTF-8 text), 4 the iPhone Quick Guide and 5 the iPhone Reference Manual (PDFs; on iOS only).
+
+### `crates/app-gui/src/app/menu_bar.rs`
+
+The system menu bar (macOS) and what picking one of its items does.
+
+By default the menus are drawn in the window, and the system menu bar
+holds only the application menu (About, Settings…, Services, Hide,
+Quit) and the Window menu. With Settings ▸ "Show the menus in the Mac
+menu bar", the menus of `menu_items` are read into the system menu bar
+instead ([`crate::menu_ui`]).
+
+An item clicked there runs as it does in the egui menu bar. An item
+reached by its keyboard shortcut is not run: the shortcut goes on to the
+window in front as the key press it was, so keys keep doing what they do
+in each window and text field (⌘C copies the text being edited, ⌘W puts a
+report's window back rather than closing its table); the menu shows them.
+
+The menus are read again at most every [`READ_EVERY`] (and right after a
+pick), so the native items follow the state: enabled, checked, renamed.
 
 ### `crates/app-gui/src/app/notebooks.rs`
 
@@ -201,10 +1285,16 @@ builds read.
 Recovery saves while the program runs, and the offer to restore them
 after a run that ended abnormally (see [`app_model::recovery`]).
 
-Every [`SAVE_INTERVAL`] seconds the app hands a copy of each open
-project to a writer thread, which serializes it and writes it to this
-run's recovery folder if it changed since it was opened or saved. Copying
-the tables is the only work on the drawing thread.
+About once a second, while frames are being drawn anyway, the app checks
+each open project for changes with the same cheap test that marks unsaved
+projects (data and row-state revisions plus a hash of everything but the
+rows). A project that changed is handed to a writer thread a couple of
+seconds after it stops changing ([`SaveSchedule`]), and every project
+waiting is handed over at once when the main window loses focus (on the
+iPad: when the app leaves the screen) or the program is closing. The
+hand-over shares the tables (`Arc`) rather than copying them, so the
+drawing thread does no more than copy row states; the writer thread
+copies, serializes and writes. An idle app does no recovery work at all.
 
 ### `crates/app-gui/src/app/renaming.rs`
 
@@ -231,6 +1321,21 @@ marker by column…): every row takes a colour, and for a categorical
 column a marker, from its value, and every plot without a grouping of
 its own draws them (`stat_viz::row_styles`).
 
+### `crates/app-gui/src/app/session.rs`
+
+What the iPad version keeps between runs so it comes back as it was:
+iPadOS ends an app in the background whenever it needs the memory, and
+the person expects to find their projects open again.
+
+- **Open projects** (`open-projects.txt` beside the settings): the files
+  of the projects open now, one path per line, reopened at launch.
+  Unsaved changes come back from the recovery copies instead
+  ([`super::recovery`]), which the iPad version restores without asking.
+- **Bookmarks** (`bookmarks.tsv`): the system's bookmark for each file
+  opened outside the app's own folder (iCloud Drive, another app's
+  folder), which is what lets a later run open it again; one line per
+  file, the bookmark in hexadecimal, a tab, then the path.
+
 ### `crates/app-gui/src/app/subsets.rs`
 
 Saved row subsets (Data ▸ Row subsets, and the sidebar's Rows section):
@@ -256,9 +1361,11 @@ saved.
 "Publish as web app…" needs the web viewer (the app built for
 WebAssembly, `scripts/build-web-viewer.sh`), which an ordinary
 `cargo run` does not make. When it is missing, Publish writes nothing
-and this window says so, shows the command that builds it and, in a
-source checkout, builds it in the background and then carries on with
-the publish.
+and this window says so. In a source checkout it offers to build the
+viewer in the background (or shows the Terminal command) and then carries
+on with the publish; in a copy built without the viewer and without its
+source (release and App Store builds carry it, so only a custom build), it
+says so plainly.
 
 ### `crates/app-gui/src/app/welcome.rs`
 
@@ -271,6 +1378,29 @@ A task that needs data, chosen with no table open, brings up a small
 it waits ([`StatsApp::pending_task`]); the task's dialog opens once a table
 is opened from there. Cancelling, or opening data some other way, drops
 the task, so nothing waits out of sight.
+
+### `crates/app-gui/src/app/window_frame.rs`
+
+The main window's frame: where its title bar, window buttons and menus
+go on each system.
+
+On every system the menus are in a row under the title bar, the
+analyses gathered under Analyze (as on the iPad):
+
+- macOS ([`WindowFrame::Unified`]): the title bar is transparent and the
+  app draws the window's title in it, to the right of the close,
+  minimise and zoom buttons; it moves the window. With the setting that
+  puts the menus in the system menu bar ([`super::menu_bar`]), the
+  window's content runs up under the title bar instead, so the window
+  buttons sit at the top of the sidebar and the toolbar beside them
+  moves the window.
+- Windows ([`WindowFrame::Drawn`]): the app draws the title bar itself,
+  with its mark and the window's title at the left and minimise,
+  maximise and close at the right; dragging its empty part moves the
+  window, and the window's edges resize it.
+- Elsewhere ([`WindowFrame::System`]): the system's title bar.
+
+Below the menu row the window is the same on every system.
 
 ### `crates/app-gui/src/app/windows.rs`
 
@@ -467,7 +1597,7 @@ response and an optional column of validation roles.
 
 ### `crates/app-gui/src/competing_risks_dialog.rs`
 
-Dialog for Reliability ▸ Competing risks…: a time column, a cause (failure
+Dialog for Reliability ▸ Life data ▸ Competing risks…: a time column, a cause (failure
 mode) column with the value meaning "censored", optional group, frequency
 and covariate columns, and the display and model settings.
 
@@ -502,7 +1632,7 @@ the template's formula and data-driven starting values.
 
 ### `crates/app-gui/src/degradation_dialog.rs`
 
-Dialog for Reliability ▸ Degradation…: repeated measurements of units
+Dialog for Reliability ▸ Life data with predictors ▸ Degradation…: repeated measurements of units
 (unit, time and response columns) or destructive measurements (time and
 response), a path model, the failure threshold, and how life information
 is drawn from the paths.
@@ -574,6 +1704,8 @@ Parts every dialog shares, so they look and behave alike:
 - `fn ready`: Shorthand for a ready dialog.
 - `struct RowCounts`: Rows of the active table, shown in each analysis dialog's summary.
 - `fn set_column_names`: Record the active table's column names for this frame's dialogs.
+- `fn cached`: `compute()`, done again only when `key` differs from the last call with this `id`: for whole-table work (levels, counts) that views and dialogs would otherwise repeat every frame.
+- `fn is_count`: Whether column `c` holds only whole numbers of zero or more (counts).
 - `fn set_row_counts`: Record the active table's row counts for this frame's dialogs.
 - `fn set_project_name`: Tell this frame's dialogs which project the active table belongs to.
 - `fn project_name`: The active table's project name, as the app set it this frame.
@@ -583,9 +1715,35 @@ Parts every dialog shares, so they look and behave alike:
 - `fn seed_value`: A number field for a random seed.
 - `fn combo_width`: Width of a drop-down list of column names.
 - `struct Dialog`: A dialog window with the shared action row.
+- `fn sidebar_row_height`: Height of one row of the sidebar's lists (tables, reports, variables), in points: roomier than a line of text, as in a desktop source list.
+- `fn sidebar_row`: One row of a sidebar list: the full width at [`sidebar_row_height`], its contents laid out left to right and centred vertically.
+- `fn within_width`: Runs `add_contents` in a child of `ui` held to the width `ui` has left, so that a row wider than that is cut off at the panel's edge instead of widening the panel (a resizable panel takes the width of what it holds, which would set a floor on how narrow it can be dragged and could widen it frame …
+- `fn fold_toggle`: A fold control: a chevron pointing right when `open` is false and down when it is true, in a square the height of a sidebar row.
+- `struct Switch`: An on/off option in a report's menus: its label at the left and a switch at the right, a rounded track filled with the accent when on, whose knob slides to the right end, so the state shows in where the knob sits and not only in the colour.
+- `fn with_switch_heading`: Runs `add_contents` in a menu, putting the small heading `heading` above the first [`Switch`] it adds, so a heading such as "Show in report" names the menu's switches without standing alone in a menu that has none.
+- `fn footer`: A dialog's footer row, as the analysis dialogs lay theirs out: secondary actions at the left (`left`), and at the right the main action in the accent with Cancel or Close beside it.
+- `fn switch`: Adds a [`Switch`] showing and flipping `on`, labelled `text`.
+- `fn checkbox`: An on/off option: a [`Switch`] in a menu or drop-down list, a [`CheckBox`] elsewhere (a dialog's options).
+- `struct CheckBox`: A check box with a square box (slightly rounded corners), so it never reads as a radio button's circle beside one: egui's own draws its small box with the controls' corner radius, which makes it nearly round.
+- `fn tick`: An entry of a list to pick from, such as the columns a switcher offers: a row ticked at the left when `on` in a menu ([`crate::menus::MenuRow`]), a checkbox elsewhere.
+- `fn radio`: One of a set of choices, marked when `selected`: a row ticked at the left in a menu ([`crate::menus::MenuRow`]), a radio button elsewhere.
+- `fn radio_value`: [`radio`] for the choice `alternative` of `current`, which it sets when clicked (as egui's `radio_value`).
+- `fn sidebar_item`: An entry of the sidebar's list: a full-width row with rounded ends, filled with the accent and drawn in white when `selected` (the table shown), and lightly tinted under the pointer otherwise.
+- `fn middle_truncated`: `text` with characters taken out of its middle (replaced by "…") until it is at most `max_chars` long, keeping more of the start than the end: "Catalyst experiment (simulated)" → "Catalyst ex…(simulated)".
+- `fn distinct_cut`: `text` shortened until `fits` accepts it, keeping it told apart from `siblings` (the other names in the same list):  * whole when it fits; * cut at its end ("Catalyst experiment (sim…") when the part kept runs past where it first differs from every sibling; * otherwise its kind (the words before …
+- `fn fit_distinct`: `text` as it fits in `room` points of `font` on one line, told apart from `siblings` ([`distinct_cut`]).
+- `fn distinct_label`: A one-line clickable label cut to the width left so that it stays told apart from `siblings` ([`fit_distinct`]), as narrow as its text when that fits.
+- `fn slider`: A slider whose rail shows on a white page: egui paints the rail in the resting control fill (white in the light look, like the page), so a hairline in the control edge colour is drawn behind it.
+- `fn segmented_size`: The size a [`segmented`] control of these labels takes, for centring it.
+- `fn segmented`: A segmented control: one rounded track holding a segment per choice, the chosen one raised on a lighter fill with semibold text.
 - `fn more_options`: Settings most people leave alone, in a section that starts closed.
 - `fn overflow_cues`: Cues that a scrolled list has more entries than it shows: call it last inside a vertical scroll area's contents.
-- `trait ComboExt`: [`egui::ComboBox::show_ui`] with [`overflow_cues`] on its list, so a long drop-down list shows that it scrolls.
+- `fn horizontal_overflow_cues`: [`overflow_cues`] across: called at the end of a horizontal scroll area's contents (the menu bar in a narrow window), it fades the left or right edge where entries are cut off and marks it with a ◂ (▸), on the panel colour behind them.
+- `trait ComboExt`: [`egui::ComboBox::show_ui`] in the menu look ([`crate::menus`]) with [`overflow_cues`] on its list, so a long drop-down list shows that it scrolls.
+- `fn toolbar_button`: A toolbar button: an icon drawn by `paint_icon` (in a square of the text height, given its colour) and `text` after a small gap, with no frame until the pointer is over it, when a rounded fill appears (darker while pressed).
+- `fn unbroken`: Add a group of widgets that belong together (a label and its drop-down list, a slider) to a wrapping row (`ui.horizontal_wrapped`), starting a new line first when the group would not fit on the current one.
+- `fn help_button`: A round help button with a question mark, as the platforms' guidelines draw help buttons, named `label` for screen readers and tests.
+- `trait WindowExt`: Floating windows (dialogs, the Settings and script windows, notes) in the window look of [`theme::window_chrome_style`].
 - `fn note`: A faint explanatory line.
 - `fn level`: The level of column `i`, or continuous for a missing column.
 - `fn is_continuous`: Whether column `i` is numeric and continuous.
@@ -601,6 +1759,36 @@ Parts every dialog shares, so they look and behave alike:
 - `fn valid`: A column index from a saved request, kept only if the table has it.
 - `struct Memory`: Remembered dialog settings, per document and dialog, while the app runs (B2).
 - `trait Remember`: A dialog whose settings can be remembered, restored, reset, pre-filled and pointed at a report to edit.
+
+### `crates/app-gui/src/dialog_window.rs`
+
+Dialog windows. On desktop systems a dialog is a native window of its
+own, with the system's title bar, so it can be moved anywhere on the
+screen, outside the app's window too; where a system has no separate
+windows (the web, the iPad) and in the GUI tests it is drawn inside the
+window it was asked for from ([`crate::dialog_kit::WindowExt`]); in the
+touch layout (the iPad) it opens in the middle as a sheet.
+
+A native dialog window
+
+- opens centred over the app's window, or where it was left when it was
+  last open in this session;
+- without a size of its own, fits its contents: its height follows them
+  as they grow or shrink (the user can still drag its edges), and it
+  widens for contents wider than it;
+- stays in front of the app's other windows on macOS (a floating panel,
+  hidden while another app is active);
+- closes with its close button, or ⌘W (Ctrl+W) when it has one;
+- takes columns dragged from the sidebar's variable list, which egui
+  cannot carry between native windows itself ([`forward_drop`]).
+
+- `struct DialogWindow`: A dialog's window, built like [`egui::Window`]: native where the system has separate windows, drawn inside the app's window otherwise.
+- `struct Shown`: A dialog window shown this frame.
+- `fn touch_title_bar`: The title bar of a window in the touch layout, drawn as its first row: the title, and (when `closable`) a close button [`crate::theme::TOUCH_CONTROL_HEIGHT`] points square.
+- `fn native_windows`: Whether dialogs asked for in this window open as native windows of their own: on systems with separate windows, when asked for from the app's main window (dialogs asked for inside a window of a view's own are drawn there).
+- `fn viewport_id`: The native window of the dialog remembered under `id`.
+- `fn forward_drop`: Carry a column dragged in this window and released over a native dialog window to that window: egui keeps a drag inside the native window it started in, which goes on receiving the pointer outside its edges.
+- `fn take_forwarded_drop`: The name of the column dropped on `response` from another native window ([`forward_drop`]), taken so nothing else gets it.
 
 ### `crates/app-gui/src/discriminant_dialog.rs`
 
@@ -658,7 +1846,7 @@ edited in place from the report's options menu ([`report_settings`]).
 
 ### `crates/app-gui/src/fatigue_dialog.rs`
 
-Dialog for Reliability ▸ Fatigue (stress–life) curves…: cycles to failure
+Dialog for Reliability ▸ Life data with predictors ▸ Fatigue (stress–life) curves…: cycles to failure
 or run-out at each stress amplitude, the S–N curve form and the scatter
 distribution.
 
@@ -692,6 +1880,19 @@ or serif), and a transparent background.
 
 The native file dialogs, and project writing. Reading and writing data
 files lives in [`app_model::files`].
+
+- `fn write_project_file`: Write a project file of any number of tables (a project of one table with no saved layout is written in the one-table form).
+- `fn pick_files_to_open`: Ask for files to open.
+- `enum FileKind`: Kinds of data file the start page's Import chips ask for.
+- `fn pick_files_of_kind`: Ask for files of one kind to open.
+- `fn pick_project_destination`: Ask where to save a project, suggesting `name`.
+- `fn pick_export_destination`: Ask where to export data in `format`, suggesting `name`.
+- `fn pick_save_file`: Ask where to save a file of one kind (`label`, `extension`), suggesting `name`.
+- `fn pick_folder`: Ask for a folder (`title` names what it is for).
+- `fn pick_folder_at`: Ask for a folder, the picker opening on `start` (so the person can confirm that folder with one click).
+- `fn pick_open_file`: Ask for one file to open of the given kind.
+- `fn answer_waiting`: Whether a file picked for the command titled `title` (as passed to [`pick_open_file`]) is waiting for it to run again: only ever on iPad, where the document picker answers on a later frame.
+- `fn path_from_file_url`: The local path of a `file://` URL (`file:///Users/a/My%20File.acraft`, optionally with a host such as `localhost`), with percent-escapes decoded; `None` for other URLs or malformed escapes.
 
 ### `crates/app-gui/src/filter_panel.rs`
 
@@ -763,6 +1964,16 @@ nugget, validation, and the likelihood search's starts and seed.
 
 - `struct GaussianProcessDialog`
 
+### `crates/app-gui/src/graph_view/blank.rs`
+
+The blank plot area of a new, empty graph: a canvas with a small
+drawing of a graph, a line on how to start, a Choose variables… button
+and three drop targets (X, Y, Color / Facets), with a drop strip for
+the vertical axis on its left and one for the horizontal axis below it.
+Dragging a column over the area lights the strips and targets; letting
+go on a strip or target assigns the column there, anywhere else on the
+canvas to the horizontal axis, and the graph is drawn at once.
+
 ### `crates/app-gui/src/graph_view/controls.rs`
 
 The canvas's controls: axis scales, the graph's row
@@ -776,6 +1987,8 @@ vertical axis, the top edge to split across, the right edge to split
 down, and the centre for colour. The zone under the pointer is
 highlighted and named; letting go there assigns the column. The shelves
 stay the precise (and keyboard-reachable) way to do the same.
+(A new, empty graph's blank plot area has drop targets of its own; see
+`blank`.)
 
 ### `crates/app-gui/src/graph_view/form_settings.rs`
 
@@ -785,8 +1998,9 @@ those forms is chosen.
 
 ### `crates/app-gui/src/graph_view/layers.rs`
 
-The layer bar: a toggle per drawing element, each with a settings menu
-("…") and, for the most adjusted settings, a control right beside it.
+The layer bar: a chip per layer that is on (its ⚙ opens the layer's
+settings), an Add layer menu, one-click buttons for the common layers and
+a More… menu for the rest.
 
 ### `crates/app-gui/src/graph_view/legend.rs`
 
@@ -815,13 +2029,18 @@ The graph's entries in its report options menu: key placement, point
 labels, fit statistics, vector export, the summary table, and saving the
 graph as a reusable pipeline file.
 
+- `const PIPELINE_TITLE`: The file request's title (the iPad runs the command again under it).
 - `fn open_pipeline`: Ask for a graph pipeline file and read it.
 
 ### `crates/app-gui/src/graph_view/shelves.rs`
 
-The column shelves: one drop zone per visual channel. Assigned columns are
-chips that can be dragged to another shelf, removed with ×, or (from their
-context menu) given a column picker.
+The column shelves: one labelled drop box per visual channel, in two
+rows. The first row holds the channels most graphs use (the two axes,
+colour and the panel splits, gathered in one Facets box); the second,
+which "More encodings" folds away, holds the rest. Assigned columns are
+chips that can be dragged to another shelf, removed with ×, or (from
+their context menu) given a column picker; each box's + chooses a column
+from a list.
 
 ### `crates/app-gui/src/graph_view.rs`
 
@@ -909,20 +2128,187 @@ predictor matrix and the visit order.
 - `struct ImputationDialog`
 - `struct ImputationRun`: What the dialog runs: the report, and whether to make its stacked table.
 
+### `crates/app-gui/src/ios_documents.rs`
+
+iPadOS: the system's document picker and PDF preview.
+
+* **Open** (File ▸ Open and the import items) shows the document picker
+  (`UIDocumentPickerViewController`), which reaches On My iPad, iCloud
+  Drive and other apps' storage. Files are opened where they are: the app
+  asks for access to each one (`startAccessingSecurityScopedResource`) and
+  keeps it until it quits, so Save writes back to the same file. The
+  picker answers after the menu command has returned, so the picked files
+  wait here until the app's next frame takes them ([`frame`]), with the
+  project they were to be added to, if any.
+* **One file for a command** (Open script, a template, a graph pipeline,
+  a database file): the picker is shown under the command's title and
+  its answer is kept under that title ([`pick_one`]); the command, or the
+  button that asked, runs again when [`answer_waiting`] says so and then
+  takes the answer ([`take_answer`]).
+* **Export** (data, reports, plots and other files saved under a
+  suggested name): the file is written to the app's own folder (On My
+  iPad ▸ AnovaCraft, see [`crate::ios_shims`]) and then the picker's
+  export form offers to put a copy anywhere else; cancelling keeps just
+  the one in the app's folder.
+* **Manuals:** shown in the system's document preview
+  (`UIDocumentInteractionController`), with search and sharing.
+
+#### Safety
+The `unsafe` here is Objective-C messaging through `objc2` with the
+argument and return types UIKit and Foundation declare for each message
+(named beside each call). Every object kept is retained, delegates are
+kept alive here because UIKit holds them weakly, and all of it runs on the
+main thread, where the app's frames run and UIKit calls delegates.
+
+- `fn pick_files_to_open`: Show the document picker for files to open, to be added to project `into` (or a project of their own); they arrive through [`frame`].
+- `fn pick_one`: Show the document picker for one file for the command titled `title`; the answer is kept for [`take_answer`].
+- `fn answer_waiting`: Whether a file picked for the command titled `title` is waiting.
+- `fn take_answer`: The file picked for the command titled `title`, if one is waiting.
+- `fn queue_export`: Show the export form for `path` on a later frame (it is written once the save command that chose it has run).
+- `fn frame`: Each frame: show the next queued export form once its file exists and nothing else is shown, and return the files picked to open since the last frame with the project they go into.
+- `fn restore_access`: Regain access, through their bookmarks, to those of `paths` that were opened outside the app's folder in an earlier run (reopened projects, recent files), keeping it until the app quits.
+- `fn open_from_system`: Files the system handed the app (Open in AnovaCraft from the Files app, a share, a drop on its icon): opened on the next frame, each in a project of its own.
+- `fn preview`: Show the PDF (or other document) at `path` in the system preview.
+
+### `crates/app-gui/src/ios_scene.rs`
+
+iPadOS: the UIScene life cycle.
+
+Apps built with the iOS 27 SDK must declare scenes, or UIKit stops them
+at launch ("UIScene life cycle is required for apps built with this
+SDK"). The window library (winit 0.30) predates that rule: it creates a
+plain `UIWindow` for the screen and never attaches it to a scene, and a
+window without a scene is never shown in a scene-based app.
+
+The app's Info.plist (`ios/AnovaCraft/Info.plist`) therefore declares one
+window scene whose delegate is the class defined here,
+`AnovaCraftSceneDelegate`. When UIKit connects the scene, the delegate
+keeps it; when the app has been created (`StatsApp::new`), the window
+winit made is found from its view and kept. Whichever of the two comes
+second attaches the window to the scene (`setWindowScene:`) and shows it.
+winit still learns of launching, becoming active, entering the background
+and so on from the `UIApplication` notifications, which UIKit posts in a
+scene-based app too.
+
+The scene also brings the window's place among other apps: files the
+system hands over (Open in AnovaCraft from the Files app, at launch or
+later) go to [`crate::ios_documents`] to open; the scene asks not to be
+made smaller than [`MINIMUM_SIZE`] in Stage Manager; and [`safe_area`]
+gives the margins the status bar, home indicator and rounded corners
+cover, which the app keeps clear.
+
+#### Safety
+The `unsafe` here is Objective-C messaging through `objc2`: the class
+declaration (whose methods have the protocol's argument types, all
+objects) and messages with the argument and return types UIKit declares,
+named beside each call (structs passed by value, `CGSize` and
+`UIEdgeInsets`, have UIKit's layout). Every object is retained for as long as
+it is kept, and all of it runs on the main thread, where UIKit calls the
+delegate and eframe creates the app.
+
+- `fn window`: The app's window, once it is attached to its scene and shown.
+- `fn safe_area`: The margins (top, left, bottom, right, in points) the status bar, home indicator and rounded corners cover, which the app keeps clear.
+- `fn register`: Register the delegate class with the Objective-C runtime, so UIKit finds it by the name in the Info.plist.
+- `fn adopt_window`: Keep the window winit made for the app (`cc`'s view's window) and attach it to the scene if UIKit has connected one.
+
+### `crates/app-gui/src/ios_scroll.rs`
+
+iPadOS: two-finger scrolling on a trackpad (Magic Keyboard, Magic
+Trackpad) and mouse wheels.
+
+The window library (winit 0.30) turns touches into egui touch events, so
+a finger dragging a list scrolls it, but it never asks UIKit for the
+scroll gestures of a trackpad or a mouse wheel: those arrive only at a
+`UIPanGestureRecognizer` whose `allowedScrollTypesMask` admits them. This
+module adds one to winit's view that takes scrolls only (no touches:
+`maximumNumberOfTouches` 0, so finger drags still reach winit), and hands
+each movement to egui as a mouse wheel event at the pointer, in
+`StatsApp::raw_input_hook`, the way a Mac
+trackpad's scrolling arrives.
+
+#### Safety
+The `unsafe` here is Objective-C messaging through `objc2`: the target
+class declaration (its action takes the gesture recognizer, an object)
+and messages with the argument and return types UIKit declares, named
+beside each call (`CGPoint` is passed by value with UIKit's layout). The
+recognizer and its target are retained for the life of the app, since a
+recognizer does not retain its target, and all of it runs on the main
+thread, where UIKit calls gesture actions and eframe runs the app.
+
+- `struct Scroll`: One scroll movement from the trackpad: where the pointer was and how far the fingers moved, in UIKit points.
+- `fn to_events`: egui events for `scrolls`: the pointer moved to where each happened, then a mouse wheel of that movement.
+
+### `crates/app-gui/src/ios_shims.rs`
+
+Stand-ins for the native file dialogs and system clipboard on iPadOS,
+where `rfd` and `arboard` do not build.
+
+Saving writes to the app's Documents folder, which the Files app shows
+as On My iPad ▸ AnovaCraft, under the suggested name (with a number added
+rather than replacing an existing file); exports then offer a copy
+elsewhere ([`crate::ios_documents`]). A folder pick is the Documents
+folder itself. Opening goes through the system's document picker
+([`crate::ios_documents::pick_files_to_open`]), so the dialog's own picks
+answer "cancelled".
+
+- `fn documents_folder`: The app's Documents folder (`$HOME/Documents` inside its sandbox).
+- `fn unused_path`: `name` in `folder`, or `name 2`, `name 3`, … when that file exists.
+- `mod rfd`: The file-dialog subset of `rfd` the app uses.
+- `mod arboard`: The clipboard-reading subset of `arboard`.
+
+### `crates/app-gui/src/lib.rs`
+
+AnovaCraft desktop application (the library behind the `app-gui`
+program, and behind the Apple app targets, whose Swift code links it
+through `crates/app-intents`).
+
+Run with `cargo run -p app-gui` to open the built-in sample dataset, or
+`cargo run -p app-gui -- file1.csv file2.acraft …` to open files, each in
+its own tab. Data files (CSV, TSV, delimited text, JSON, Excel and
+OpenDocument spreadsheets) and project files can also be opened from the
+File menu or dropped onto the window.
+
+All application logic (analyses, report content, brushing) lives in the
+`app-model` crate; this crate only draws it and forwards user input.
+
+- `fn run`: In a browser the app runs as the read-only dashboard viewer, started by `web_main` once the page has loaded.
+- `fn run`: Run the application with the program's command-line arguments: open a window on the files named, or do one of the command-line jobs (`--run-script`, `--publish-sample`, `--viewer`, and on desktops `mcp`, the server for AI agents over standard input and output).
+
 ### `crates/app-gui/src/life_distribution_dialog.rs`
 
-Dialog for Reliability ▸ Life distributions…: censored failure times in
+Dialog for Reliability ▸ Life data ▸ Life distributions…: censored failure times in
 one of two layouts, the families to fit and the estimates to report.
 
 - `struct LifeDistributionDialog`: Columns and settings of a life-distribution analysis.
 
 ### `crates/app-gui/src/life_stress_dialog.rs`
 
-Dialog for Reliability ▸ Life–stress models…: censored failure times
+Dialog for Reliability ▸ Life data with predictors ▸ Life–stress models…: censored failure times
 (time and censor columns, or failure intervals) with one or two stress
 columns, each with its relationship and use condition.
 
 - `struct LifeStressDialog`: Columns and settings of a life–stress analysis.
+
+### `crates/app-gui/src/macos_bookmarks.rs`
+
+macOS, App Store build: keep access to the folders AI agents may use.
+
+In the App Sandbox a folder the person picks in the system's picker is
+open to the app until it quits. To keep it open in later runs the app
+saves a security-scoped bookmark of it (the
+`com.apple.security.files.bookmarks.app-scope` entitlement) in
+`agent-folder-bookmarks.tsv` beside the settings, and resolves those
+bookmarks at launch. Outside the sandbox both calls do nothing.
+
+#### Safety
+One of the few modules that use `unsafe` (with `macos_open`,
+`ios_scene` and `ios_documents`): Objective-C messages to `NSString`,
+`NSURL` and `NSData` through `objc2`, with the argument and return types
+of their public headers. Every object is a retained local; byte buffers
+are copied out before the `NSData` that holds them is released.
+
+- `fn remember_folder`: Save a bookmark of `folder`, which the person has just picked, so later runs can open it again.
+- `fn restore_folders`: Open again, through their bookmarks, those of `folders` saved in earlier runs, for as long as the app runs.
 
 ### `crates/app-gui/src/macos_open.rs`
 
@@ -942,7 +2328,7 @@ files' paths; the app opens them on its next frame through the ordinary
 open path.
 
 #### Safety
-This is the only module in the workspace that uses `unsafe`: plain C calls
+One of the few modules that use `unsafe` (with `ios_scene` and `ios_documents`): plain C calls
 into CoreFoundation and the Apple Event Manager (part of CoreServices),
 with the types and constants of their public headers. Every pointer passed
 in is either a valid local, a `'static` C string, or one handed to us by
@@ -975,6 +2361,34 @@ number of terms), interaction degree and pruning settings.
 
 - `struct MarsDialog`
 
+### `crates/app-gui/src/menu_ui.rs`
+
+Menus written once, drawn by egui or read into the native menu bar.
+
+The menu bar's code adds items as it would to an egui `Ui` (`button`,
+`menu_button`, `separator`, `if item.clicked() { … }`), through a
+[`MenuUi`]. Drawn ([`MenuUi::Egui`]), each call is egui's own. Read
+([`MenuUi::Read`]), nothing is drawn: every submenu's contents run, and
+the calls build a tree of [`MenuNode`]s that the operating system's menu
+bar is made from (macOS). When the user picks an item there, the same
+code runs once more with that item's id as the target, and the item
+answers `clicked()`, so its action is the one written beside it.
+
+An item's id is its text, after the ids of the submenus holding it
+("Model/Linear model…"), unless it was given one with [`Item::id`]: an
+item whose text changes with the state (Undo's "Undo add column", a count
+of selected rows) takes a fixed id, so the native item keeps its place
+and only its text is updated.
+
+- `struct Item`: A menu item before it is added: its text, keyboard shortcut and id.
+- `enum MenuEntry`: What a read menu entry is.
+- `struct MenuNode`: One entry of a read menu.
+- `struct MenuPick`: An item picked in the system menu bar.
+- `struct MenuReader`: Reads menus without drawing them: collects their entries, and runs the item whose id is `target`.
+- `enum MenuUi`: Where menu items go: an egui menu being drawn, or a [`MenuReader`].
+- `enum MenuItem`: What adding an item gave: egui's response, or whether a read item was the one picked.
+- `struct MenuInner`: The result of a submenu or group: the item standing for it.
+
 ### `crates/app-gui/src/menus.rs`
 
 Drop-down menu buttons that toggle: clicking the button of an open menu
@@ -987,7 +2401,30 @@ the open menu when a press on its button begins, and puts it back just before
 the release is handled, so egui sees "button of the open menu clicked" and
 closes it, never drawing it again.
 
-- `fn menu_button`: A top-level drop-down menu (in the menu bar or a toolbar row).
+Every menu has the look of [`theme::menu_style`]. egui builds a menu's
+panel from the context's style when the menu opens, so [`MenuLook`] sets
+that style while a menu (with its submenus) is being built and puts the
+page's style back after; the rows inside get their spacing in
+[`contents`]. Open menus through this module's functions
+([`menu_button`], [`submenu`], [`ContextMenuExt::styled_context_menu`];
+drop-down lists through `dialog_kit::ComboExt::show_list`), so they all
+look alike.
+
+- `struct MenuLook`: While alive, menus opened from the context are drawn in the menu look; dropping it puts back the style it found (also when a menu's contents panic, so the page never keeps the menu look).
+- `fn with_panel_look`: Runs `add` with the panel of `ui`'s pop-ups (fill, edge, corners, shadow, margin) in the menu look, and puts `ui`'s style back after.
+- `fn contents`: Ready a menu's rows: roomier than egui's (which sets the padding of the buttons in a menu itself), on one line each, and the menu's layer noted, so widgets that look different in a menu ([`in_menu`]) know where they are.
+- `fn in_menu`: Whether `ui` is inside a menu or drop-down list.
+- `fn submenu`: A submenu inside another menu (or a menu button in a row), in the menu look: egui's `menu_button` with this module's styling.
+- `trait ContextMenuExt`: Right-click menus in the menu look.
+- `fn menu_button`: A top-level drop-down menu in a toolbar row or a report (it may cover its button when it is long, as pop-up menus do).
+- `fn custom_menu_button`: A drop-down menu opened by a button of the caller's own making (an icon, or an icon beside text), in the menu look.
+- `fn bar_menu`: A menu of the menu bar: like [`menu_button`], but it never covers the bar, scrolling instead when it is taller than the window below it.
+- `enum Reach`: How much of the window a menu may cover.
+- `fn fit_to_window`: The rows of a menu, fitted to the window: when they are taller than the room the menu has ([`Reach`]), they scroll inside it, as desktop menus do.
+- `enum Mark`: What a [`MenuRow`] shows in its check column, at the left.
+- `struct MenuRow`: A menu item drawn as desktop menus draw them: a full-width row whose highlight under the pointer is the accent colour with white text, an optional tick in a column at the left (on/off items and choices) and an optional keyboard shortcut at the right, in a fainter colour.
+- `fn paint_tick`: Paint a tick centred on `centre`, `size` across.
+- `fn icon_choice`: A choice in a list whose entries carry an icon (a column's level badge in a drop-down list of columns): a [`MenuRow`]-style row, highlighted as one under the pointer, with the tick column, then the icon (drawn by `icon` into a square `icon_side` across), then `text`.
 
 ### `crates/app-gui/src/mixed_dialog.rs`
 
@@ -1033,6 +2470,9 @@ comparisons within slices of an interaction or of slopes by group.
 - `fn by_position`: The spline of each predictor, by position in `predictors`.
 - `fn by_column`: The splines of a saved request (by position) keyed by column.
 - `fn spline_settings`: One row per continuous predictor in `eligible`: straight line or a spline, with its number of knots (at quantiles) or knot positions.
+- `fn other_effects`: Effects of a saved request (by position in `predictors`) that the GLM and regression dialogs have no control for: anything but main effects and two-factor interactions, such as squares or three-factor terms.
+- `fn other_effects_ui`: Keep only the effects whose columns are all among `predictors`, and list them with a button that takes them out of the model.
+- `fn effects_by_position`: The effects by position in `predictors`: every main effect, the two-factor `interactions` and the `others` (by column), or none (main effects only) when there are neither.
 - `fn parse_knots`: The numbers in `text`, separated by commas, semicolons or spaces, sorted.
 - `fn adjust_choice`: A choice of off, tests only, or pairwise comparisons with an adjustment.
 - `fn adjust_radios`: Radio buttons for the same choice, for report options menus.
@@ -1115,7 +2555,7 @@ The block logic is `app_model::open_data`; this module only draws it.
 
 ### `crates/app-gui/src/pcoa_dialog.rs`
 
-Dialog for Multivariate ▸ Principal coordinates…: distances measured from
+Dialog for Multivariate ▸ Reduce dimensions ▸ Principal coordinates…: distances measured from
 columns (any of the distance measures) or a distance matrix stored as
 columns, with an optional correction for negative eigenvalues.
 
@@ -1162,10 +2602,13 @@ the right-hand axis appear where the plot supports them.
 - `type Formatter`
 - `struct AxisInfo`: What the axes of one plot show, for the settings menu.
 - `fn spacer_and_formatter`: Grid spacer and tick-label formatter for an axis with `settings`.
+- `fn spaced_labels`: The positions among `positions` (in data units) that keep their labels on an axis drawn at `units_per_point`: from the lowest up, each at least `gap` points beyond the last one kept.
+- `const TICK_LABEL_PAD`: Room between the tick marks (or the canvas edge) and the tick labels, in points, so the labels never touch the ticks.
 - `fn pad_tick_label`: `text` padded on the side facing the plot when the axis's labels sit further out than usual (offset axis line, tick marks outside): blank lines above or below a horizontal axis's label, spaces beside a vertical one's.
 - `struct ScreenText`: The plot font and text size of the plot being drawn (its figure look, `stat_viz::plot_style::ExportLook`), which [`PlotChrome::begin`] uses for its titles and tick labels.
 - `struct ScreenTextGuard`: Puts plots back in the interface font when dropped (see [`ScreenText::set`]).
 - `struct PlotChrome`: The look shared by every plot: canvas, grid, frame and axis lines in the light or dark palette.
+- `fn two_lines`: `text` broken at the space nearest its middle (`None` without a space).
 - `fn axis_offset`: The offset of an axis line from the data area, in screen points.
 - `fn broken_spacer`: Grid marks at a broken axis's ticks: each piece's own nice values, about one labelled tick per 45 points up the axis or 90 across.
 - `fn linear_axis`: A plain continuous axis (report plots draw data units on a linear scale).
@@ -1179,7 +2622,7 @@ the right-hand axis appear where the plot supports them.
 - `fn tick_label_editor`: The in-place editor of a tick label: the label (math markup), Apply, "Use the number" (drops the user's label) and Cancel; Enter applies and Escape cancels.
 - `fn view_to_show`: The view a report plot shows: the user's dragged or typed limits (`bounds`), else its default view with each axis's typed range ([`AxisSettings::range`]) or, when asked, its automatic range widened to the nearest major ticks, for a frame `frame_size` points large.
 - `fn labelled_x_ticks`: The labelled ticks of the horizontal axis as drawn: `(value, screen x)`, for tables aligned under a plot (such as a number-at-risk table).
-- `struct LabelLayer`: Text labels painted over a plot in screen space, each moved the least distance up or down needed to clear the labels placed before it (and any `obstacles`, such as the points they label), and kept inside `frame`.
+- `struct LabelLayer`: Text labels painted over a plot in screen space, each moved the least distance needed to clear the labels placed before it (and any `obstacles`, such as the points they label), and kept inside `frame`: up or down first, then to either side.
 - `fn axes_menu`: The full settings menu of a plot: its title, both axes and the plot area.
 - `fn single_axis_menu`: The settings of one axis only (from right-clicking that axis).
 - `fn right_axis_menu`: The settings of the right-hand vertical axis (from right-clicking it).
@@ -1296,6 +2739,16 @@ Dialogs for the dose–response (probit) analysis, method comparison
 - `enum RegressionKind`: Which analysis the dialog sets up.
 - `struct RegressionDialog`
 
+### `crates/app-gui/src/regression_model_dialog.rs`
+
+The dialog of the further regression models: counts with overdispersion or
+extra zeros, beta, Tweedie, Firth logistic, quantile and robust regression.
+One dialog serves them all; each menu item opens it on its family, whose
+models are offered in the "Model" choice.
+
+- `enum ModelFamily`: The menu item a dialog was opened from: the models it offers.
+- `struct ModelDialog`: The settings of a regression model dialog.
+
 ### `crates/app-gui/src/reliability_dialog.rs`
 
 Dialogs for the Reliability menu's life distribution, survival
@@ -1374,24 +2827,24 @@ options menu a "Reset all plot views" item, and double-clicking a plot also
 re-fits it to its data.
 
 - `enum ReportRequest`: What a new report should analyse (with default display options).
-- `fn keep_display_options`: `new` with the display options of `old` when both are reports of the same kind (an edited analysis keeps what its report showed).
+- `fn keep_display_options`
 - `struct NewColumn`: A column a report asks to add to the data table (e.g.
 - `struct Report`: One analysis report and its view state.
-- `fn model_report_request`
+- `fn model_report_request`: The dialog request of a predictive model's report (the kinds a model search fits).
 - `fn read_only_id`: Context key: `true` while reports are drawn in the read-only dashboard viewer, which offers no way to remove them.
 - `fn show_plot_hint_id`: Where the app puts the getting-started tips setting, which also shows the plot hint line above the reports.
 - `fn jump_to_report`: Open `report` and scroll the reports pane showing it to it on the next frame (or bring its window to the front when it has one of its own).
 - `fn show_reports`: The reports pane: a toolbar (collapse, expand, export, go to) above every report, newest first.
-- `fn show_single_report`: One report in a window of its own: the report in a scroll area that fills the window, its plots sized to the window.
+- `fn show_single_report`: One report in a window of its own: the report in a scroll area that fills the window and scrolls up and down, its plots sized to the window.
 - `fn slowest_report`: The report that took longest to draw in the last frame that drew any (its title and time), for the frame-time readout.
 - `fn set_background_reports`: Say whether reports are computed by background workers (set by the app each frame; off in headless tests).
+- `fn chevron_icon`: Fold icon of reports and sections: a chevron pointing right when folded and down when open, turning as it opens.
 - `fn dashboard_choices_id`: Where the app puts the dashboards of the project whose reports are being drawn, as (id, name), for the "Add to dashboard" menu.
 - `fn mark_significant_id`: Where the app puts the "mark significant p-values" setting for report tables.
 - `struct NumberFormat`: How report tables write their numbers (Settings ▸ Report tables).
 - `fn number_format_id`: Where the app puts the report tables' [`NumberFormat`].
 - `struct PlotState`: Per-plot interaction state kept across frames.
 - `fn pairwise_hint`: What a pairwise comparison method is for, as a tooltip.
-- `fn take_raster_click`: Where the last click on an image plot without table rows landed (axis units), for the report that drew it to act on (placing a notch on a spectrum, say).
 
 ### `crates/app-gui/src/resampling_dialogs.rs`
 
@@ -1658,7 +3111,7 @@ grouping columns.
 
 ### `crates/app-gui/src/survival_model_dialog.rs`
 
-Dialogs for Reliability ▸ Proportional hazards… and Reliability ▸
+Dialogs for Reliability ▸ Life data with predictors ▸ Proportional hazards… and Reliability ▸
 Parametric survival regression…: failure times with censoring,
 predictors and their effects (interactions and powers, kept
 hierarchical), and the model's options.
@@ -1672,6 +3125,29 @@ Dialog for a support vector machine: response, predictors, validation
 (which tunes the cost and γ), kernel, and fixed or tuned settings.
 
 - `struct SvmDialog`
+
+### `crates/app-gui/src/system_menu.rs`
+
+macOS: the application's menus in the system menu bar.
+
+With the menus drawn in the window (the default),
+[`SystemMenu::show_app_menu_only`] puts only the application menu and the
+Window menu there. Otherwise [`SystemMenu::show`] builds native menus (with Tauri's `muda`) from the
+menus the app read ([`crate::menu_ui::MenuNode`]): the application menu
+first (About, Settings…, Services, Hide, Quit, taken out of File and
+Help as Mac applications place them), then the app's menus, with a
+Window menu before Help. While the menus keep their shape, later reads
+only update each item's text, enabled state and check mark; a menu of a
+new shape is built afresh.
+
+Only shortcuts with ⌘ become key equivalents: a plain key (Delete for
+Clear cells) stays with the window, where text fields need it. A pick is
+recorded with whether the keyboard made it (AppKit's current event is a
+key press), for [`take_picks`].
+
+- `fn take_picks`: The items picked in the system menu bar since the last call.
+- `struct SystemMenu`: The menus in the system menu bar.
+- `fn hide_panels_while_inactive`: Make the app's floating windows (native dialog windows ask for the floating level) panels that hide while another app is active, as macOS utility panels do, rather than float over other apps' windows.
 
 ### `crates/app-gui/src/table_ops_dialog.rs`
 
@@ -1758,7 +3234,9 @@ the application applies through the undo history.
 - `const INSERT_SHORTCUT`: Insert rows above the cell cursor (as many as the block has), or columns to the left of the selected column headings.
 - `fn column_kinds`: The kinds of empty column the add menus offer, in their words.
 - `fn how_many`: A "How many" field for a menu's add or insert actions, starting at one and remembered for the session under `key` (so the next menu offers the same number).
+- `fn remembered_count`: The count last set in a [`how_many`] field with this key (1 before any), for menus that cannot hold the field (the native menu bar).
 - `fn column_name_field`: A "Name" field for new columns: empty gives "Column 1", "Column 2", …; a name is used as is for one column and numbered for several ("Rep 1", "Rep 2", …).
+- `fn remembered_column_name`: The name last typed in a [`column_name_field`], for menus that cannot hold the field (the native menu bar).
 - `fn forget_column_name`: Clear the add menus' "Name" field once columns were added with it.
 - `fn plural`: "row" or "3 rows": the object of an insert action's label.
 - `fn kind_description`: What a column of `kind` holds, for tooltips.
@@ -1805,13 +3283,40 @@ the only cue (markers, labels and text carry the same information).
 - `fn axis_title`: An axis title in the plot style at text scale `scale` in `family` (egui_plot draws titles in the body style, which [`begin_plot`] sets to the tick-label face, so the title carries its own font and color).
 - `fn plot_serif`: Font family of serif plot titles (Liberation Serif, see [`install_fonts`]).
 - `fn axis_title_math`: An axis title in math markup: plain text exactly as [`axis_title`], anything else set with scripts and fractions in the same font and color.
+- `fn level_glyph_color`: Colour of a measurement level's outlined icon on the light or dark background (the icon's shape and its tooltip carry the level too).
 - `fn level_color`: Badge colour of a measurement level (its icon carries the level too).
 - `fn row_color`: A row's own colour as plots draw it: the stored sRGB colour, with the palette's dark counterpart on a dark canvas.
 - `fn row_marker`: The plot marker of a row marker.
 - `fn install_fonts`: Use Inter for interface and report text and JetBrains Mono for monospaced text, with DejaVu Sans and then egui's built-in fonts behind them for symbols those fonts lack (so no character is drawn as an empty box), and Liberation Serif for plots whose plot font is serif ([`plot_serif`]).
+- `fn semibold`: The semibold interface family (Inter SemiBold, falling back to the regular fonts for symbols it lacks).
+- `fn strong_font`: Semibold text of `size` points, or the regular face where the fonts were not installed (a bare context in unit tests).
+- `struct Chrome`: Colours of the window's own chrome (sidebar, panels, controls and the accent), for the light or dark appearance.
+- `fn paint_chevron`: A chevron centred in `rect`: pointing right when closed (`openness` 0), turning to point down as it opens (1).
+- `const CONTROL_RADIUS`: Corner radius of buttons, fields and segmented controls.
+- `const PLOT_RADIUS`: Corner radius of plot canvases and of cards such as the Effect Pareto.
+- `const MENU_ROW`: Height of a row in a menu, in points.
+- `const MENU_RADIUS`: Corner radius of a menu's panel; its rows' highlights are rounded by this less the panel's margin, so the corners run parallel.
+- `const MENU_MARGIN`: Inner margin of a menu's panel.
+- `fn menu_style`: The look of menus, context menus and drop-down lists, after the menus of desktop systems today: a panel a step lighter than the page (darker in the dark appearance) with large rounded corners, a hairline edge and a soft, wide shadow; rows 24 points tall; the row under the pointer filled in the ac…
+- `fn window_chrome_style`: The look of a dialog's (or other floating window's) frame and title bar, from `style`, the page's style: no tinted band behind the title, which is semibold at 14 points (times the text-size setting) and centred; a small grey close cross that darkens under the pointer, on a round fill; a faint hai…
+- `fn primary_button`: The main action of a dialog or report (Run, Create, Update): an accent button with white semibold text.
+- `fn title_text`: Report and page titles: semibold, [`TITLE_SIZE`] points at the standard text size.
+- `fn section_text`: Section headings in reports: semibold, [`SECTION_SIZE`] points at the standard size.
+- `fn kicker_text`: Small headings above groups (sidebar, menus, the kind of a report): semibold, 11 points, in the tertiary colour.
+- `fn kicker_size`: The size of small group headings ([`kicker_text`], report kinds): never below [`TOUCH_SMALL_SIZE`] (at the user's text size) in the touch layout.
+- `const BODY_SIZE`: Body text at the standard text size, in points (13, as on desktop platforms' own interfaces).
+- `const TITLE_SIZE`: Titles of reports and pages, in points at the standard text size.
+- `const SECTION_SIZE`: Section headings, in points at the standard text size.
+- `const KICKER_SIZE`: Small group headings, in points at the standard text size.
 - `fn apply_window_style`: Windows (dialogs, Settings) stand out from the reports and grid behind them: in the light theme the default window has the panels' own fill and a faint shadow, so it gets a white fill, a darker edge and a deeper shadow; the dark theme gets a slightly lighter edge.
+- `const TOUCH_TEXT_SCALE`: Text in the touch layout is this much larger than the desktop's at the same text-size setting: 13-point body text becomes 13½ points at Standard, and Large (16¼ points) comes near the 17 points of the iPad's own body text.
+- `const TOUCH_CONTROL_HEIGHT`: Height of buttons, check boxes, fields and list rows in the touch layout, in points (the desktop's are 18): close to the 44-point targets the iPad's own controls give a fingertip, with the spacing between them.
+- `const TOUCH_SMALL_SIZE`: Small print, hints and group headings in the touch layout, in points at the standard text size (14.4 at Large): scaled from the desktop's 10.5 they would be about 11, too small on an iPad held at arm's length.
+- `const TOUCH_SHEET_MIN_WIDTH`: The narrowest a dialog sheet is in the touch layout, in points (never more than nine tenths of the window).
+- `fn is_touch`: Whether `ctx` uses the touch layout ([`apply_touch_style`]).
+- `fn apply_touch_style`: The touch layout, which the iPad version uses: larger text ([`TOUCH_TEXT_SCALE`], applied by [`apply_text_scale`], so the sizes that grow with the text grow too), controls [`TOUCH_CONTROL_HEIGHT`] points tall with more room around them, larger check boxes and radio buttons, rounder corners, menu …
 - `fn dialog_scrim`: Colour laid over the workspace behind the dialog in front, so the eye goes to the dialog (drawn only: clicks and drops still reach the workspace).
-- `fn apply_text_scale`: Set every text style to its standard size times `scale` (the user's text-size setting), in both the light and dark styles.
+- `fn apply_text_scale`: Set every text style to its standard size times `scale` (the user's text-size setting), in both the light and dark styles; in the touch layout, times [`TOUCH_TEXT_SCALE`] as well.
 - `fn apply_tooltip_delay`: Wait `seconds` of stillness before showing a control's tooltip, in both the light and dark styles.
 - `fn text_scale`: How much larger than standard the text currently is (1 at the standard size), for sizes and spacings that must grow with the text.
 - `fn window_glyph`: A small window glyph (an outlined window with a title bar, after the open-licensed Lucide `app-window` icon), drawn with shapes at the text size, in `color`.
@@ -1825,6 +3330,22 @@ the only cue (markers, labels and text carry the same information).
 Dialog for an EWMA or CUSUM control chart.
 
 - `struct TimeWeightedDialog`
+
+### `crates/app-gui/src/tooltips.rs`
+
+Tooltips that never swallow a click.
+
+egui puts a control's tooltip just below it (or above it), over the
+controls next to it, and a tooltip on screen takes the pointer: a press
+that lands on one goes nowhere. egui hides the tooltip once the pointer
+leaves its control, but it decides what a press hits from the frame
+before, so moving onto the next menu item and clicking straight away
+(both in one frame, as happens whenever a frame takes a moment) still hit
+the tooltip and lost the click. Here a press that would land on a tooltip
+still on screen is held back for one frame, in which the tooltip goes
+(the pointer has left its control), and then reaches the control under it.
+
+- `fn hold_press_on_tooltip`: Before each frame of the main window: holds back a press that would land on a tooltip still on screen, with the events after it, keeping them in `held`; the next call delivers them first, after the frame in between has taken the tooltip away.
 
 ### `crates/app-gui/src/treatment_dialog.rs`
 
@@ -1860,7 +3381,7 @@ every linked view (shift or ⌘/Ctrl adds them to the selection); the
 
 ### `crates/app-gui/src/warranty_dialog.rs`
 
-Dialog for Reliability ▸ Warranty returns…: shipment and return counts in
+Dialog for Reliability ▸ Field and repair data ▸ Warranty returns…: shipment and return counts in
 a triangular (one row per shipment period) or long layout, the
 distributions to compare and the forecast settings.
 
@@ -1898,13 +3419,195 @@ count; clicking selects the documents containing it in every linked view
 underlined in the selection colour, so the selection never rests on
 colour alone.
 
-Test files: `app/gui_tests/accelerated.rs`, `app/gui_tests/add_several.rs`, `app/gui_tests/agreement.rs`, `app/gui_tests/annotations.rs`, `app/gui_tests/axis_look.rs`, `app/gui_tests/background.rs`, `app/gui_tests/bayes.rs`, `app/gui_tests/canvas_interaction.rs`, `app/gui_tests/charts.rs`, `app/gui_tests/crash_safety.rs`, `app/gui_tests/curve_templates.rs`, `app/gui_tests/dashboards.rs`, `app/gui_tests/data_and_scripts.rs`, `app/gui_tests/data_table.rs`, `app/gui_tests/design_tools.rs`, `app/gui_tests/detection_pk_fatigue.rs`, `app/gui_tests/dialog_kit.rs`, `app/gui_tests/dialogs.rs`, `app/gui_tests/documents.rs`, `app/gui_tests/editing_and_axes.rs`, `app/gui_tests/evaluation.rs`, `app/gui_tests/external.rs`, `app/gui_tests/factorial.rs`, `app/gui_tests/figure_page.rs`, `app/gui_tests/folders.rs`, `app/gui_tests/forecasting.rs`, `app/gui_tests/functional.rs`, `app/gui_tests/gauge.rs`, `app/gui_tests/graph_axes.rs`, `app/gui_tests/image_reports.rs`, `app/gui_tests/images.rs`, `app/gui_tests/latent.rs`, `app/gui_tests/manual.rs`, `app/gui_tests/manuals.rs`, `app/gui_tests/maps.rs`, `app/gui_tests/menu_layout.rs`, `app/gui_tests/mixed_extras.rs`, `app/gui_tests/mod.rs`, `app/gui_tests/model_comparisons.rs`, `app/gui_tests/monitoring.rs`, `app/gui_tests/multiple_imputation.rs`, `app/gui_tests/multiple_testing.rs`, `app/gui_tests/neural.rs`, `app/gui_tests/open_data.rs`, `app/gui_tests/option_additions.rs`, `app/gui_tests/plot_annotations.rs`, `app/gui_tests/plot_export.rs`, `app/gui_tests/plot_styles.rs`, `app/gui_tests/plots.rs`, `app/gui_tests/plots3d.rs`, `app/gui_tests/polish.rs`, `app/gui_tests/projects.rs`, `app/gui_tests/reference_lines.rs`, `app/gui_tests/reliability_extras.rs`, `app/gui_tests/repeated_nested.rs`, `app/gui_tests/report_scope.rs`, `app/gui_tests/reports.rs`, `app/gui_tests/resampling.rs`, `app/gui_tests/screening_extras.rs`, `app/gui_tests/scripts.rs`, `app/gui_tests/sequential.rs`, `app/gui_tests/signal.rs`, `app/gui_tests/signals.rs`, `app/gui_tests/sizing.rs`, `app/gui_tests/space_filling.rs`, `app/gui_tests/splines.rs`, `app/gui_tests/split_plot.rs`, `app/gui_tests/stepwise_several.rs`, `app/gui_tests/survival_models.rs`, `app/gui_tests/sweep.rs`, `app/gui_tests/tabulation.rs`, `app/gui_tests/text.rs`, `app/gui_tests/time_series.rs`, `app/gui_tests/tour.rs`, `app/gui_tests/treatment_effects.rs`, `app/gui_tests/viewer.rs`, `app/gui_tests/welcome.rs`, `app/gui_tests/windows.rs`.
+Test files: `app/gui_tests/accelerated.rs`, `app/gui_tests/add_several.rs`, `app/gui_tests/agents.rs`, `app/gui_tests/agreement.rs`, `app/gui_tests/annotations.rs`, `app/gui_tests/ask_manual.rs`, `app/gui_tests/axis_look.rs`, `app/gui_tests/background.rs`, `app/gui_tests/bayes.rs`, `app/gui_tests/canvas_interaction.rs`, `app/gui_tests/charts.rs`, `app/gui_tests/compact.rs`, `app/gui_tests/crash_safety.rs`, `app/gui_tests/curve_templates.rs`, `app/gui_tests/dashboards.rs`, `app/gui_tests/data_and_scripts.rs`, `app/gui_tests/data_table.rs`, `app/gui_tests/design_tools.rs`, `app/gui_tests/detection_pk_fatigue.rs`, `app/gui_tests/dialog_kit.rs`, `app/gui_tests/dialog_look.rs`, `app/gui_tests/dialog_windows.rs`, `app/gui_tests/dialogs.rs`, `app/gui_tests/documents.rs`, `app/gui_tests/editing_and_axes.rs`, `app/gui_tests/evaluation.rs`, `app/gui_tests/external.rs`, `app/gui_tests/factorial.rs`, `app/gui_tests/figure_page.rs`, `app/gui_tests/fit_width.rs`, `app/gui_tests/folders.rs`, `app/gui_tests/forecasting.rs`, `app/gui_tests/functional.rs`, `app/gui_tests/gap_features.rs`, `app/gui_tests/gauge.rs`, `app/gui_tests/graph_axes.rs`, `app/gui_tests/image_reports.rs`, `app/gui_tests/images.rs`, `app/gui_tests/latent.rs`, `app/gui_tests/manual.rs`, `app/gui_tests/manuals.rs`, `app/gui_tests/maps.rs`, `app/gui_tests/menu_bar.rs`, `app/gui_tests/menu_layout.rs`, `app/gui_tests/menu_look.rs`, `app/gui_tests/mixed_extras.rs`, `app/gui_tests/mod.rs`, `app/gui_tests/model_comparisons.rs`, `app/gui_tests/model_explanation.rs`, `app/gui_tests/monitoring.rs`, `app/gui_tests/multiple_imputation.rs`, `app/gui_tests/multiple_testing.rs`, `app/gui_tests/neural.rs`, `app/gui_tests/open_data.rs`, `app/gui_tests/option_additions.rs`, `app/gui_tests/options_menu.rs`, `app/gui_tests/plot_annotations.rs`, `app/gui_tests/plot_export.rs`, `app/gui_tests/plot_styles.rs`, `app/gui_tests/plots.rs`, `app/gui_tests/plots3d.rs`, `app/gui_tests/polish.rs`, `app/gui_tests/projects.rs`, `app/gui_tests/reference_lines.rs`, `app/gui_tests/reliability_extras.rs`, `app/gui_tests/repeated_nested.rs`, `app/gui_tests/report_scope.rs`, `app/gui_tests/reports.rs`, `app/gui_tests/resampling.rs`, `app/gui_tests/screening_extras.rs`, `app/gui_tests/scripts.rs`, `app/gui_tests/sequential.rs`, `app/gui_tests/sidebar_width.rs`, `app/gui_tests/signal.rs`, `app/gui_tests/signals.rs`, `app/gui_tests/sizing.rs`, `app/gui_tests/space_filling.rs`, `app/gui_tests/splines.rs`, `app/gui_tests/split_plot.rs`, `app/gui_tests/statistics_files.rs`, `app/gui_tests/stepwise_several.rs`, `app/gui_tests/store_shots.rs`, `app/gui_tests/summary_labels.rs`, `app/gui_tests/survival_models.rs`, `app/gui_tests/sweep.rs`, `app/gui_tests/tabulation.rs`, `app/gui_tests/text.rs`, `app/gui_tests/time_series.rs`, `app/gui_tests/tour.rs`, `app/gui_tests/treatment_effects.rs`, `app/gui_tests/viewer.rs`, `app/gui_tests/welcome.rs`, `app/gui_tests/window_frame.rs`, `app/gui_tests/windows.rs`, `app/gui_tests/workspace_polish.rs`.
+
+## Crate `app-intents` (`crates/app-intents`)
+
+Static library the iPad and Mac App Store app targets link: the whole application (with the `app` feature) and the app-agent C interface its Shortcuts actions (App Intents) call.
+
+Dependencies: `app-agent`, `app-gui`.
+
+### `crates/app-intents/src/lib.rs`
+
+#### app-intents
+
+The static library (`libapp_intents.a`) the iPad and Mac App Store app
+targets link. Their executable is Swift (`apple/AnovaCraftIntents`): its
+`main.swift` hands over to [`anovacraft_main`], which runs the whole
+application, and its Shortcuts actions (App Intents, in the same
+executable) call the C functions of [`app_agent::ffi`] through
+`AnovaCraftAgent.h`. One executable carries the analysis engine once,
+where a separate App Intents extension would carry a second copy.
+Built by `scripts/build-intents-lib.sh` from an Xcode build phase, with
+the `app` feature.
+
+- `struct AnovacraftBytes`: Bytes the app carries, as [`anovacraft_bundled_document`] returns them: `data` points at `len` bytes that live as long as the program (null and 0 when there is no such document).
+
+## Crate `app-mcp` (`crates/app-mcp`)
+
+Model Context Protocol server for AnovaCraft: the app-agent tools over stdio (the anovacraft-mcp helper) or a localhost HTTP endpoint inside the application.
+
+Dependencies: `app-agent`, `app-model`, `axum`, `rmcp`, `serde_json`, `tokio`, `tokio-util`.
+
+### `crates/app-mcp/src/bridge.rs`
+
+`anovacraft-mcp connect`: a stdio server that relays every request to the
+application's HTTP endpoint, for clients that only start stdio servers
+(and for the App Store build, whose sandbox does not let other programs
+start its helper).
+
+- `async run_bridge`: Relay standard input and output to the application at `url` with `token`, until the stdio client closes.
+
+### `crates/app-mcp/src/cli.rs`
+
+The command line of the AnovaCraft MCP server for AI agents.
+
+```text
+anovacraft-mcp [--folder DIR | DIR]... [--allow-scripts]
+anovacraft-mcp connect [--url URL] [--token TOKEN]
+```
+
+The first form serves the tools over standard input and output with a
+session of its own. The second relays to the running application's
+server (Settings ▸ AI agents), found through its discovery file unless
+`--url` and `--token` (or `ANOVACRAFT_MCP_TOKEN`) are given.
+
+Two programs offer it: the `anovacraft-mcp` helper (Windows, Linux, the
+MCP bundle) and, on the Mac, the application itself started as
+`AnovaCraft mcp …`, so the Mac app carries one copy of the engine
+instead of two.
+
+- `fn run`: Run the command line `args` (without the program name); `program` is the name the usage text shows (`anovacraft-mcp`, or `AnovaCraft mcp` when the Mac application serves).
+
+### `crates/app-mcp/src/discovery.rs`
+
+The discovery file: while the application's server runs, it writes its
+URL and token next to the settings file (readable by the user only), so
+`anovacraft-mcp connect` can find it without being configured. The Mac
+App Store build writes it into the folder it shares with its sandboxed
+helper instead ([`crate::sandbox::group_dir`]).
+
+- `struct Discovery`: Where the application's server can be reached.
+- `fn discovery_path`: The discovery file of this computer's application: in the shared folder for a sandboxed Mac App Store build, else beside the settings.
+
+### `crates/app-mcp/src/handler.rs`
+
+The MCP server handler: tools from [`app_agent::tool_specs`], the
+reference resources and the prompts, over any [`Backend`].
+
+- `type BoxFuture`: A boxed future that can move between threads.
+- `trait Backend`: Where the tools run: a headless [`Session`] ([`SessionBackend`]) or the application's open documents (app-gui's in-app server).
+- `struct SessionBackend`: A [`Backend`] holding its own [`Session`] (the stdio helper).
+- `const INSTRUCTIONS`: How agents are told to use the server (sent once when they connect).
+- `struct AgentServer`: The MCP server: the AnovaCraft tools, resources and prompts.
+- `fn tool_result`: A tool outcome as an MCP result: its text, its pictures, and its data as structured content.
+
+### `crates/app-mcp/src/http.rs`
+
+The localhost Streamable HTTP endpoint the application serves.
+
+It listens on `127.0.0.1` only, answers at `/mcp`, and refuses any
+request that lacks `Authorization: Bearer <token>`, carries a `Host` other
+than a loopback name, or carries an `Origin` header (web pages send one,
+MCP clients do not), so neither other computers nor web pages open in a
+browser can reach it.
+
+- `struct HttpOptions`: Where and how to listen.
+- `struct HttpServer`: A running endpoint.
+- `fn new_token`: A new random bearer token (32 hexadecimal digits from the system's random source, mixed with the time and process).
+- `async start_http`: Start serving `server` on 127.0.0.1.
+
+### `crates/app-mcp/src/lib.rs`
+
+#### app-mcp
+
+A [Model Context Protocol](https://modelcontextprotocol.io) server that
+offers the [`app_agent`] tools to AI agents (Claude Desktop, Claude Code
+and other MCP clients). It runs in two ways:
+
+- **The `anovacraft-mcp` helper** (stdio): the client starts it as a
+  child process. It keeps its own [`app_agent::Session`], so it works
+  without the application window. Files are read and written only in
+  the folders given with `--folder`; `run_script` is offered only with
+  `--allow-scripts`.
+- **The application's server** (Streamable HTTP on `127.0.0.1`): turned
+  on in Settings ▸ AI agents. Agents then work on the tables open in the
+  window, and every change is one undoable step. Requests must carry the
+  bearer token shown in Settings, and requests from web pages (with an
+  `Origin` header) are refused. `anovacraft-mcp connect` relays a stdio
+  client to it.
+- **Inside the Mac App Store build** the helper is sandboxed and cannot
+  open the folders it is given, so it asks the application for them and
+  relays to its server, starting the application when needed (see
+  [`sandbox`]).
+
+The tools, resources and prompts are the same either way; see
+[`AgentServer`].
+
+- `type ServeError`: Any error from serving.
+- `async serve_stdio`: Serve `server` on standard input and output until the client closes it.
+
+### `crates/app-mcp/src/main.rs`
+
+`anovacraft-mcp`: the AnovaCraft MCP server for AI agents, a separate
+program for Windows, Linux and the MCP bundle. See [`app_mcp::cli`] for
+its command line; the Mac application serves the same way when started
+as `AnovaCraft mcp …`.
+
+### `crates/app-mcp/src/prompts.rs`
+
+Prompts: starting points a person can pick in their MCP client.
+
+### `crates/app-mcp/src/resources.rs`
+
+Reference resources: the scripting and formula references and the list
+of analyses, so an agent can look up settings and syntax.
+
+### `crates/app-mcp/src/sandbox.rs`
+
+The tools for AI agents inside the Mac App Store build, where an
+assistant starts the application itself as `AnovaCraft mcp` (the build
+carries no separate `anovacraft-mcp` program).
+
+Every program in a Mac App Store app runs in Apple's App Sandbox, and a
+sandboxed program may only open folders
+the person picked in the system's file picker. A path typed in an
+assistant's configuration (`--folder`) does not count. So the sandboxed
+helper does not serve tools itself; it hands the work to the application:
+
+1. It writes a [`FolderRequest`] (the folders it was given, if any, and
+   whether `--allow-scripts` was given) into
+   the folder the helper and the application share (the App Group
+   container, [`group_dir`]).
+2. If the application's server is not answering, it starts the
+   application in the background ([`launch_app`]). The application reads
+   the request, starts its server for this run, and asks the person once
+   for each folder it has not been allowed yet (the picker opens on that
+   folder; the choice is remembered from then on).
+3. It relays standard input and output to the application's server
+   ([`crate::run_bridge`]), found through the discovery file the
+   application writes into the shared folder.
+
+Outside the sandbox (the direct-download Mac app, Windows, Linux) none of
+this applies: the helper serves the tools itself on the folders given.
+
+- `const APP_BUNDLE_ID`: The application's bundle identifier (iPad and Mac App Store builds).
+- `const APP_GROUP_SUFFIX`: The App Group (after the team prefix) the application and its helper share in the Mac App Store build.
+- `fn sandboxed`: `true` when this process runs in the App Sandbox (macOS sets `APP_SANDBOX_CONTAINER_ID` for sandboxed processes).
+- `fn group_dir`: The folder the application and its helper share: the App Group container `~/Library/Group Containers/<TEAM>.com.anovacraft.agents`.
+- `fn find_group_dirs`: Shared folders of App Store builds on this computer, for programs outside the sandbox (which may list the Group Containers folder).
+- `struct FolderRequest`: What the sandboxed helper asks of the application.
+- `fn folders_to_ask`: The folders of `requested` the application has not been allowed to use yet (`allowed`), each once, in order.
+- `fn launch_app`: Start the application in the background (behind other windows, not activated), through Launch Services.
+- `async relay_to_app`: The sandboxed helper: ask the application for `folders` (and for scripts, with `allow_scripts`), start it when its server is not answering, then relay standard input and output to it.
+
+Integration tests: `protocol.rs`.
 
 ## Crate `app-model` (`crates/app-model`)
 
 GUI-independent application logic: analysis reports, plot data and linked brushing. The egui front end (app-gui) is a thin layer over this crate.
 
-Dependencies: `calamine`, `image`, `krilla`, `krilla-svg`, `mysql`, `odbc-api`, `postgres`, `rayon`, `regex`, `rhai`, `rusqlite`, `rust_xlsxwriter`, `rustls`, `rustybuzz`, `scraper`, `stat-bayes`, `stat-core`, `stat-data`, `stat-discrete`, `stat-doe`, `stat-functional`, `stat-inference`, `stat-linear`, `stat-mixed`, `stat-multivariate`, `stat-predictive`, `stat-quality`, `stat-reliability`, `stat-signal`, `stat-strd`, `stat-text`, `stat-timeseries`, `stat-viz`, `tokio-postgres-rustls`, `ureq`, `usvg`, `webpki-roots`, `zip`.
+Dependencies: `bytes`, `calamine`, `image`, `krilla`, `krilla-svg`, `mysql`, `odbc-api`, `parquet`, `postgres`, `rayon`, `regex`, `rhai`, `rusqlite`, `rust_xlsxwriter`, `rustls`, `rustybuzz`, `scraper`, `stat-bayes`, `stat-core`, `stat-data`, `stat-discrete`, `stat-doe`, `stat-functional`, `stat-inference`, `stat-linear`, `stat-mixed`, `stat-multivariate`, `stat-predictive`, `stat-quality`, `stat-reliability`, `stat-signal`, `stat-strd`, `stat-text`, `stat-timeseries`, `stat-viz`, `tokio-postgres-rustls`, `ureq`, `usvg`, `webpki-roots`, `zip`.
 
 ### `crates/app-model/src/acceptance_sampling.rs`
 
@@ -1981,7 +3684,7 @@ formula functions (`subtract_baseline`, `percent_of_range`,
 
 ### `crates/app-model/src/arima_analysis.rs`
 
-Series and Signals ▸ ARIMA: a seasonal ARIMA(p,d,q)(P,D,Q)ₘ model
+Series and Signals ▸ Forecasting models ▸ ARIMA: a seasonal ARIMA(p,d,q)(P,D,Q)ₘ model
 ([`stat_timeseries::arima`]) fitted to one numeric column by exact maximum
 likelihood, with orders chosen by the user or by the stepwise automatic
 search (differencing chosen by KPSS and seasonal-strength tests, then
@@ -2577,6 +4280,7 @@ exposure column) overall or by group.
 - `enum ProportionComparison`: What the proportions are compared with.
 - `struct ProportionRequest`: Settings of a proportion analysis.
 - `fn column_levels`: Distinct non-empty labels of a column in natural order.
+- `fn levels_in_order_of_appearance`: Distinct non-empty labels of a column in order of first appearance (cached like [`column_levels`]).
 - `struct ProportionAnalysis`: A proportion analysis.
 - `struct RateRequest`: Settings of an event-rate analysis.
 - `struct RateAnalysis`: An event-rate analysis.
@@ -2968,6 +4672,7 @@ and the edges aligned to multiples of the width.
 
 - `const TRIM`: Proportion trimmed from each tail for the trimmed and winsorized means.
 - `struct DistributionRequest`: Which column, and how to compute quantiles.
+- `fn stem_leaf_text`: A stem-and-leaf display as aligned text lines.
 - `struct DistributionOptions`: User-toggleable parts of a distribution report.
 - `struct DistributionAnalysis`: The computed distribution of one column.
 - `fn histogram_bars`: Sturges-rule histogram with a "nice" bin width; each bar lists its rows.
@@ -3044,6 +4749,7 @@ and a project script that fits the mixed model analysing it.
 
 - `enum DesignKind`: The kind of design to create.
 - `struct DesignRequest`: Everything needed to create a design table.
+- `const MAX_CENTER_POINTS`: Most center runs a design takes.
 - `fn build_design`: Build the design described by `request`.
 - `fn build_split_plot`: Build the split-plot design described by `request`, with the request's factor names and settings.
 - `fn create_design`: Build the design and export it as a data table named after the design.
@@ -3053,6 +4759,7 @@ and a project script that fits the mixed model analysing it.
 - `fn dsd_comparison_table`: Definitive screening designs for `k` factors compared across extra runs and center runs ([`stat_doe::dsd_comparison_choices`] around `chosen`), as a table with one row per choice.
 - `const SPLIT_PLOT_SCRIPT`: Name of the project script that fits a split-plot design's mixed model.
 - `fn design_project`: Create the design as a new document: its table and, for a split-plot design, the design declared with its whole-plot (and subplot) columns and model, and a project script ([`SPLIT_PLOT_SCRIPT`]) that fits the mixed model once the responses are entered.
+- `fn design_project_from`: [`design_project`] from the table and design that [`create_design`] already made for `request` (a dialog's preview), without searching again.
 - `enum MixtureKind`: The kind of mixture design.
 - `struct MixtureDesignRequest`: Everything needed to create a mixture design table.
 - `const MAX_MIXTURE_REPLICATES`: Most replicates of a mixture design.
@@ -3136,6 +4843,25 @@ columns. Every method is seeded and reproducible.
 - `struct EmbeddingRequest`: Method, input and settings of an embedding.
 - `struct EmbeddingAnalysis`: A computed embedding.
 
+### `crates/app-model/src/explorer_model.rs`
+
+The fitted model behind a report's Response Explorer, for views that
+draw the explorer outside the desktop report (the iPhone app).
+
+The desktop report keeps each fitted analysis while it is open and
+draws the explorer from it when the report's options turn it on. A
+view that only holds the saved request (analysis, columns and display
+options) fits the model again here and gets it as a
+[`SurfaceModel`], whose [`crate::surface_profiler::profile`] gives the
+explorer's panels at any settings.
+
+- `struct ExplorerModel`: A report's explorer: its heading and the fitted model it explores.
+- `fn shows_explorer`: Whether `saved` shows a Response Explorer (its options turn it on and the analysis has one).
+- `fn explorer_model`: The model `saved`'s Response Explorer explores, fitted to `table` with row states `rows` (a scoped report's filter applied), or `None` when the report shows no explorer ([`shows_explorer`]) or its model has no factors to explore.
+- `fn shows_surface`: Whether `saved` shows a 3-D surface profiler (its options turn it on; mixtures have none, since their components cannot vary independently).
+- `fn surface_shows_observed`: Whether `saved`'s 3-D surface profiler shows the observed rows.
+- `fn surface_model`: The model `saved`'s 3-D surface profiler draws, fitted as for [`explorer_model`], or `None` when the report shows no surface ([`shows_surface`]) or its model has fewer than two continuous factors that vary independently.
+
 ### `crates/app-model/src/external/html.rs`
 
 Tables on web pages: the `<table>` elements of an HTML document read as
@@ -3146,7 +4872,6 @@ position they cover (as the HTML table model lays them out).
 - `enum TableChoice`: Which table of a page to read.
 - `fn looks_like_html`: Whether a response looks like an HTML page rather than data.
 - `fn page_tables`: Every top-level-or-nested `<table>` of `html`, in document order, and the index of the one `choice` picks (`None` when the page has no table, or a numbered or named table is not there).
-- `fn column_names`: Unique, non-empty column names (`Column 3` for a blank one, `Price 2` for a second `Price`).
 
 ### `crates/app-model/src/external.rs`
 
@@ -3329,6 +5054,9 @@ extension, and the text-based readers and writers behind them.
 | Delimited text | `.txt`, `.dat` | ✓ | — |
 | JSON array of row objects | `.json` | ✓ | ✓ |
 | Spreadsheet workbook | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods` | ✓ | `.xlsx` |
+| Apache Parquet | `.parquet`, `.parq` | ✓ | — |
+| Stata data (formats 113–119) | `.dta` | ✓ | — |
+| SAS transport (XPORT v5, v8) | `.xpt` | ✓ | — |
 
 The delimiter of every text format except tab-separated values is
 detected ([`stat_data::detect_delimiter`]), so a `.csv` written with
@@ -3336,7 +5064,8 @@ semicolons (as spreadsheets do where the decimal mark is a comma) opens
 correctly. Spreadsheets are binary formats read by [`crate::files`]; each
 cell is rendered as text (date cells as ISO 8601 text, through
 [`spreadsheet_date_text`]), so type inference is the same as for text
-files. Text and sheets are read as a [`RawSheet`] first, and the table's
+files. Parquet, Stata and SAS transport files keep their own column types
+and are read by [`crate::foreign_data`]. Text and sheets are read as a [`RawSheet`] first, and the table's
 block (header row, first data row, columns) is detected or given
 ([`crate::open_data`]).
 
@@ -3345,6 +5074,7 @@ reports are kept by project files.
 
 - `enum FileKind`: A kind of file the application can open.
 - `const OPEN_EXTENSIONS`: Every extension [`FileKind::from_path`] recognises, for file-picker filters.
+- `const STATISTICS_FILE_EXTENSIONS`: The extensions of [`FileKind::Foreign`] files, for file-picker filters.
 - `enum ExportFormat`: A data export format.
 - `enum Opened`: What opening a file produced.
 - `fn read_text_file`: Read a text-based file of `kind` whose contents are `text`.
@@ -3402,6 +5132,108 @@ from [`crate::time_series_data`].
 - `fn forecast_data_table`: The table "Save forecasts" adds to the project: the time, the observed value and one-step fitted value for each observation, then one row per forecast with its limits at each level.
 - `fn saved_forecast_table`: The forecast table of a forecasting report (exponential smoothing or ARIMA), computed again from its request: what "Save forecasts as data table" adds to the project.
 
+### `crates/app-model/src/foreign_data/bytes.rs`
+
+A bounds-checked cursor over a file's bytes, shared by the binary readers.
+
+### `crates/app-model/src/foreign_data/mod.rs`
+
+Data files written by other statistics software, opened read-only as new
+tables: Apache Parquet (`.parquet`), Stata (`.dta`, formats 113–119) and
+SAS transport (`.xpt`, XPORT versions 5 and 8). Each reader follows the
+format's published description; see [`parquet_file`], [`stata`] and
+[`sas_transport`]. The application does not write these formats.
+
+- `struct ForeignError`: Why a file could not be read, in words for the user.
+- `enum ForeignFormat`: A format of another statistics package that the application opens.
+- `fn read_foreign`: Read a file's `bytes` in `format`: one table for Parquet and Stata, one per data set for a SAS transport file.
+- `fn read_foreign_path`: Read the file at `path` in `format` (see [`read_foreign`]).
+
+### `crates/app-model/src/foreign_data/parquet_file.rs`
+
+Apache Parquet files (`.parquet`), read with the `parquet` crate (the
+Apache Arrow project's Rust implementation of the Parquet format
+specification). Pages compressed with Snappy, Zstandard or gzip, or not
+compressed, are read; other codecs are refused with a message naming
+them.
+
+Every primitive column becomes a column of the table, in schema order;
+fields of a nested group are named by their path (`group.field`).
+Repeated (list and map) columns have no flat form and are left out with
+a note, as are the `__index_level_N__` columns pandas writes for a row
+index. Values convert by their logical type:
+
+| Parquet | Column |
+|---|---|
+| integers, floats, decimals (any physical form) | numeric |
+| booleans | numeric 0/1, nominal |
+| `DATE` | date |
+| `TIMESTAMP` (ms, µs, ns; legacy `INT96`) | date and time (UTC) |
+| `TIME` | time of day |
+| strings, enums, JSON, UUIDs, other bytes | text, nominal |
+
+Nulls become missing values. Single-precision floats keep the shortest
+decimal that reads back as the stored value (1.1, not 1.100000023841858).
+
+- `fn is_parquet`: `true` if `bytes` start with the Parquet magic number.
+- `fn read_parquet`: Read a Parquet file's bytes into a table named `name`, with notes on columns left out.
+
+### `crates/app-model/src/foreign_data/sas_transport.rs`
+
+SAS transport files (`.xpt`, the XPORT format), version 5 and the
+version 8 extension, read from the record layouts SAS publishes
+(technical papers TS-140, "The record layout of a data set in SAS
+transport (XPORT) format", and "Record layout of a SAS Version 8 or 9
+data set in SAS transport format").
+
+The file is a sequence of 80-byte records: a library header, then for
+each data set (member) a member header, a descriptor (name, label), one
+140-byte *namestr* per variable (type, length, name, label, display
+format, position in the observation), optionally (version 8) long labels,
+and the observations packed end to end, the last record padded with
+blanks. Numbers are IBM System/360 hexadecimal floating point, big-endian,
+2 to 8 bytes long (shorter lengths drop low-order fraction bytes).
+Missing values are `.`, `._` and `.A`–`.Z`, stored as that character
+followed by zero bytes. Character values are blank-padded and decoded as
+UTF-8 when valid, else as Windows-1252.
+
+Numeric variables displayed with a SAS date, time or date-time format
+become date, time-of-day or date-time columns (SAS counts days and
+seconds from 1 January 1960).
+
+- `struct TransportMember`: One data set (member) of a transport file.
+- `fn read_transport`: Read every data set of a transport file, each as a table.
+
+### `crates/app-model/src/foreign_data/stata.rs`
+
+Stata data files (`.dta`), formats 113 to 119, read from the format
+description Stata publishes (`help dta`, "Description of .dta file
+format"; formats 113–115 in the Stata 8–12 manuals).
+
+* **Formats 113, 114 and 115** (Stata 8 to 12) are a fixed binary header
+  (format, byte order, variable and observation counts, data label, time
+  stamp) followed by the descriptors (type list, names, sort list,
+  display formats, value-label names), variable labels, expansion
+  fields, the data and the value-label tables.
+* **Formats 117, 118 and 119** (Stata 13 and later) wrap the same parts
+  in `<tag>` sections located through a map of 14 file offsets; 118 and
+  119 store text as UTF-8 and allow longer names and labels, 119 allows
+  more than 32,767 variables. Long strings (`strL`) are stored once, in
+  the `<strls>` section, and each cell refers to one by its
+  (variable, observation) key.
+
+Text before format 118 is decoded as Windows-1252. Numbers are read in
+the file's byte order. Stata's missing values (`.` and the extended
+missing values `.a`–`.z`, coded above the largest valid value of each
+storage type) become missing. Columns with a value-label table keep their
+numeric codes, with the labels attached as value labels and the column
+nominal. Columns displayed with a date format (`%td`, `%tc`, `%tC`,
+`%tw`, `%tm`, `%tq`, `%th`, `%ty`) become date or date-time columns
+(Stata counts from 1 January 1960).
+
+- `fn is_stata`: `true` if `bytes` look like a Stata data file this reader handles.
+- `fn read_stata`: Read a Stata data file (formats 113–119) into a table named `name`, with notes on what was converted.
+
 ### `crates/app-model/src/forest_analysis.rs`
 
 Random forests bound to a dataset ([`stat_predictive::forest`]): many
@@ -3430,8 +5262,20 @@ reduction per tree.
 
 Number formatting for report tables.
 
+Reports round their numbers for reading (`format_number`'s `sig`
+significant digits, p-values to four decimals). Validation needs the
+numbers as computed, so [`with_full_precision`] runs a closure in which
+every formatter here writes the shortest decimal that reads back to the
+exact binary64 value instead. The switch is per thread and is restored
+when the closure returns or panics, so reports built on other threads
+(the app's own) are never affected.
+
+- `fn full_precision`: Whether report numbers on this thread are written at full precision.
+- `fn with_full_precision`: Run `f` with report numbers on this thread written at full precision when `on` is true (and rounded as usual when false), restoring the previous setting afterwards.
+- `fn format_exact`: `v` as the shortest decimal that reads back to the same binary64 value: plain notation from 10⁻⁵ to 10¹⁶, scientific outside it.
 - `fn format_number`: Format `v` with about `sig` significant digits, switching to scientific notation for very large or very small magnitudes.
 - `fn format_p_value`: Format a p-value: four decimals down to 0.0001, then two significant digits in scientific notation (so very small p-values remain informative).
+- `fn format_fixed`: Format `v` with a fixed number of decimals (percentages, proportions, diagnostics), or exactly under [`with_full_precision`].
 - `fn format_optional`: Format an optional value, using "—" for `None`.
 
 ### `crates/app-model/src/formula.rs`
@@ -3729,7 +5573,8 @@ each layer's settings (`null` for a layer that is off).
   "points": { "jitter": "uniform", "jitter_width": 0.25, "fade_unselected": false },
   "smoother": null, "fit": { "degree": 1, "band": true, "level": 0.95 }, "box_plot": null,
   "summary": { "stat": "mean", "error_bars": "ci", "level": 0.95,
-               "error_look": { "color": "#334155", "width": 2, "cap": 1.5, "direction": "upper" } },
+               "error_look": { "color": "#334155", "width": 2, "cap": 1.5, "direction": "upper" },
+               "value_labels": { "show": ["mean", "sd", "se", "ci", "n"], "decimals": 2 } },
   "marker": { "size": 5, "color": "#1f77b4", "shape": "square",
               "levels": [ { "column": "Group", "level": "A", "color": "#d62728", "shape": "diamond" } ] },
   "label_positions": [ { "panel": 0, "id": "fit/0", "at": [0.05, 0.95] } ],
@@ -3737,7 +5582,8 @@ each layer's settings (`null` for a layer that is off).
             "x_break": null, "y_break": [40, 950], "markup_labels": false,
             "y_breaks": { "at": [[40, 950], [1200, 5000]], "mark": "zigzag",
                           "segments": [{ "scale": "log10", "share": 60 }] } },
-  "hull": { "fill": true },
+  "hull": { "fill": true }, "ecdf": { "band": true, "level": 0.95 },
+  "line": { "connect": "x", "stat": "mean", "fill": "stacked" },
   "brackets": { "test": "tukey-kramer", "label": "both", "only_significant": false, "alpha": 0.05,
                 "pairs": [["A", "C"]], "thresholds": [0.05, 0.01, 0.001, 0.0001], "ns_label": true, "gap": 0.07 },
   "estimation": { "interval": "bca", "resamples": 5000, "seed": 1, "level": 0.95, "reference": null },
@@ -3856,7 +5702,7 @@ numeric `x` (across) and `y` (down) columns and a value column (an
 opened image's `intensity`, or one of `red`, `green`, `blue`,
 `luminance`). The distinct x values must be evenly spaced, and so must
 the distinct y values; their spacings are the pixel sizes, so
-frequencies are in cycles per unit of x and y. Rows that are excluded or
+frequencies are in cycles per unit of x and y (written "cycles/µm"). Rows that are excluded or
 missing leave a hole, which is filled with the image's mean (the summary
 counts them); a cell with more than one row is an error. With a group
 column, each level is a separate image analysed the same way (the first
@@ -3874,6 +5720,16 @@ Three analyses share the input ([`ImageMethod`]):
 * [`restore`] — deblurring with a Gaussian point-spread function (Wiener
   or constrained least squares, Richardson–Lucy), registration of a
   second image by phase correlation, and the 2-D autocorrelation.
+
+- `const MAX_IMAGES`: Most images drawn per section group (one per group level).
+- `const MAX_PIXELS`: Most pixels of an image the reports accept (4096 × 4096).
+- `struct ImageInput`: The pixel columns of an image report.
+- `struct Image`: One image taken from the table.
+- `struct Images`: The images of a request.
+- `enum ImageMethod`: What an image report does with its images.
+- `struct ImageAnalysisRequest`: A Series and Signals ▸ Signals and spectra ▸ Images request.
+- `struct ImageAnalysis`: A computed image report.
+- `enum PaddingChoice`: Padding choices offered (zero padding to the next fast size).
 
 ### `crates/app-model/src/image_analysis/restore.rs`
 
@@ -3963,6 +5819,7 @@ white. The same grid is drawn by the image plot ([`crate::image_plot`]).
 - `fn full_size_allowed`: Whether "Keep full size" is allowed for a `width` × `height` image.
 - `fn image_table`: The table of an image's pixels named `name`, and what it was made from.
 - `struct PixelGrid`: Values of a long table put back on an evenly spaced grid of cells.
+- `const MAX_DECODED_BYTES`: Most memory an image may take while it is decoded (2 GiB: a 16-bit colour scan of about 16,000 × 16,000 pixels).
 - `const MAX_GRID_CELLS`: Largest grid [`PixelGrid::from_columns`] builds (cells).
 - `enum ImageFileFormat`: A file format [`encode_image`] writes.
 - `fn value_range`: The least and greatest finite values of a grid (`(0, 1)` for none).
@@ -4041,6 +5898,11 @@ can be saved as columns.
 - `struct LatentClassRequest`: Items, range of classes and starts of a latent class analysis.
 - `struct LatentClassAnalysis`: A computed latent class analysis.
 
+### `crates/app-model/src/level_index.rs`
+
+Numbering text labels with a hash lookup, so that grouping rows by a
+label costs one lookup per row rather than a scan of every level.
+
 ### `crates/app-model/src/lib.rs`
 
 #### app-model
@@ -4052,6 +5914,8 @@ Everything the desktop application does that is not drawing pixels:
 * [`categorical_logistic`] — ordinal (proportional-odds) and nominal (baseline-category) logistic
   regression for responses with more than two categories.
 * [`dose_response_analysis`] — probit (dose–response) analysis with effective doses and fiducial limits.
+* [`regression_models`] — negative binomial, zero-inflated and hurdle, beta, Tweedie, Firth logistic,
+  quantile and robust regression.
 * [`treatment_effects_analysis`] — treatment effects from observational data: propensity scores,
   covariate balance, matching, inverse-probability and doubly robust weighting, subgroup effects.
 * [`nonlinear_analysis`] — nonlinear regression (library forms, a model formula with named parameters, a
@@ -4242,9 +6106,8 @@ A linear-model analysis bound to a dataset and its row state.
 
 [`LinearModelAnalysis::run`] fits ordinary least squares to the rows that are
 complete (no missing value in the model's columns) and not excluded, and keeps
-everything a report needs. It records the row state's exclusion revision, so a
-view can call `is_stale` each frame and refit
-when the user excludes or re-includes rows.
+everything a report needs. The report view refits it when the data or the
+excluded rows change.
 
 Predictors may be continuous or categorical. Text columns, and numeric
 columns whose measurement level is nominal or ordinal, enter as categorical
@@ -4285,6 +6148,77 @@ cells of the categorical factors when every predictor is categorical.
 - `struct ManovaContrast`: A contrast among the levels of one categorical factor: `Σ cⱼ μⱼ = 0`, the `μⱼ` being least-squares means (each level's mean with the other factors balanced).
 - `struct ManovaRequest`: Responses, model and report settings.
 - `struct ManovaAnalysis`: A computed MANOVA report.
+
+### `crates/app-model/src/manual_search.rs`
+
+Help ▸ Ask the manual: an offline search of the two user manuals that
+answers everyday questions with the passages that explain them.
+
+#### Method
+
+Both books (the Quick Guide and the Reference Manual) are embedded at
+build time from their Markdown sources (`build.rs`). On first use each page
+is split at its headings (levels 1–3) into *passages*, one per section,
+and indexed. Text is cut into words at every character that is not a
+letter or digit, lower-cased, stripped of English stop words
+([`stat_text::stop_words`]) and reduced to Porter stems
+([`stat_text::porter::porter_stem`]); adjacent stems also form two-word
+*phrase terms*, so words that appear together score higher. A section's
+heading counts [`HEADING_WEIGHT`] times as much as its body, and its
+page's title [`PAGE_WEIGHT`] times.
+
+Passages are ranked by Okapi BM25 (Robertson & Zaragoza 2009, "The
+Probabilistic Relevance Framework: BM25 and Beyond", *Foundations and
+Trends in Information Retrieval* 3(4), eq. 3.15):
+
+```text
+score(D, Q) = Σ_{t ∈ Q} w_t · idf(t) · tf(t, D) · (k₁ + 1) / (tf(t, D) + k₁ · (1 − b + b · |D| / avgdl))
+idf(t)      = ln(1 + (N − n(t) + 0.5) / (n(t) + 0.5))
+```
+
+with `k₁ = 1.2`, `b = 0.75`, `N` passages, `n(t)` of them containing
+`t`, `tf` the (heading-weighted) count of `t` in the passage and `|D|` its
+weighted length. `w_t` is the query term's weight: 1 for the words typed,
+less for terms the query is widened with:
+
+* **Everyday words.** A fixed table ([`SYNONYMS`]) maps everyday words
+  and phrases to the manuals' terms ("average" → mean, "bell curve" →
+  normal distribution, "line of best fit" → linear regression), matched
+  on stems so plurals and verb forms match too.
+* **Typing in progress.** A last word not followed by a space also
+  matches the indexed words it begins ("regre" → regression).
+* **Spelling.** A word the manuals never use is replaced by the most
+  frequent indexed word within one edit (two for words of eight letters
+  or more), and the correction is reported.
+
+No language model is involved: results are the manuals' own text.
+
+#### Failure modes
+
+None at run time: a query with no indexed words returns no hits.
+
+- `const HEADING_WEIGHT`: How much more a word in a section's heading counts than one in its text.
+- `const PAGE_WEIGHT`: How much a word in the page title counts in each of the page's sections.
+- `const K1`: BM25 term-frequency saturation.
+- `const B`: BM25 length normalization.
+- `enum Book`: Which manual a passage comes from.
+- `enum MenuMention`: A menu item a passage names, to be matched to the app's menus ([`resolve_menu`]).
+- `struct Passage`: One section of a manual page.
+- `struct Snippet`: Part of a passage's text to show in a list of results, with the matched words marked.
+- `struct Hit`: A passage found for a query.
+- `struct SearchResults`: The results of a query.
+- `struct QueryTerms`: What a query searches for ([`ManualIndex::query_terms`]).
+- `struct ManualIndex`: The two manuals, split into passages and indexed.
+- `fn manual_index`: The manuals built into the app, indexed on first use.
+- `fn phone_manual_index`: The iPhone app's two books (`docs/iphone-guide`, `docs/iphone-manual`), indexed on first use, for the iPhone's Manual tab.
+- `fn highlight`: Byte ranges of `text` holding words whose stems are among `stems`.
+- `fn words`: The words of `text`, lower-cased, with their byte ranges: runs of letters and digits, an apostrophe inside a word kept and a final "'s" dropped.
+- `fn anchor_of`: The anchor mdBook gives a heading: lower case, letters, digits, `-` and `_` kept, spaces turned into `-`, everything else dropped.
+- `struct MenuItemPath`: A menu item of the app, for [`resolve_menu`].
+- `fn resolve_menu`: The menu items `mentions` name, as indices into `items`, without repeats, in the order mentioned.
+- `fn plain_inline`: Inline Markdown as plain text: links and pictures by their text, emphasis and code marks and HTML tags removed.
+- `fn plain_text`: A section's Markdown as plain text, one paragraph (list item, table row or code line) per line.
+- `const SYNONYMS`: Everyday words and phrases, and the manuals' terms they stand for (separated by `;`).
 
 ### `crates/app-model/src/many_tests.rs`
 
@@ -4439,6 +6373,48 @@ Shared preparation of a response and predictors for model fitting: picks
 the complete, included rows and codes continuous and categorical
 predictors with [`stat_linear::ModelDesign`].
 
+### `crates/app-model/src/model_explanation.rs`
+
+Model explanation sections for predictive model reports: partial
+dependence with individual conditional expectation (ICE) curves, and
+Shapley values (a summary of their sizes, their spread over the rows,
+and one row's breakdown), with saved Shapley value columns.
+
+Every predictive model report can show them (the ⋯ Options menu), for any
+model that implements [`SurfaceModel`]: the explained prediction is the
+one the Response Explorer shows (the predicted value, or the probability
+of the class it shows). The computations are those of
+[`stat_predictive::explain`]:
+
+* partial dependence averages the prediction over the training rows (at
+  most [`PD_ROWS`], spread evenly) with one predictor moved over a grid
+  of [`GRID_POINTS`] values across its training range (or its levels);
+  [`ICE_CURVES`] of the rows' own curves are drawn;
+* Shapley values of tree models (decision trees, random forests, boosted
+  trees) are exact path-dependent TreeSHAP values for every training row
+  (up to [`TREE_ROWS`]); for every other model they are interventional
+  values against [`BACKGROUND_ROWS`] background rows, for up to
+  [`SHAPLEY_ROWS`] training rows: exact (all `2ᵖ` coalitions) with at
+  most [`EXACT_PREDICTORS`] predictors, otherwise estimated from
+  [`ORDERING_PAIRS`] antithetic pairs of random predictor orderings with
+  Monte Carlo standard errors.
+
+- `const GRID_POINTS`: Grid points of a continuous predictor's partial dependence.
+- `const PD_ROWS`: Training rows averaged for partial dependence (spread evenly).
+- `const ICE_CURVES`: ICE curves drawn per predictor.
+- `const TREE_ROWS`: Rows explained by tree Shapley values (TreeSHAP).
+- `const SHAPLEY_ROWS`: Rows explained by model-agnostic Shapley values.
+- `const BACKGROUND_ROWS`: Background rows of model-agnostic Shapley values.
+- `const EXACT_PREDICTORS`: Most predictors for exact model-agnostic Shapley values.
+- `const ORDERING_PAIRS`: Antithetic pairs of orderings for sampled Shapley values.
+- `struct ExplainOptions`: Which explanation sections a predictive model report shows (saved with the report's display options).
+- `struct TreeShapley`: Exact Shapley values from a model's trees (TreeSHAP).
+- `struct ShapleyTable`: Shapley values of a model's training rows, however computed.
+- `fn shapley_table`: Shapley values of the training rows of `model`: TreeSHAP when the model has trees, otherwise exact or sampled interventional values.
+- `fn explanation_sections`: The explanation sections `options` asks for (none when all are off).
+- `fn with_explanation`: `sections` followed by the explanation sections `options` asks for.
+- `fn shapley_columns`: Columns of Shapley values (one per predictor, `shapley_1`, `shapley_2`, …), for a table of `n_rows` rows: empty for rows not explained.
+
 ### `crates/app-model/src/model_search.rs`
 
 Automated model search: every applicable predictive model fitted to one
@@ -4576,6 +6552,7 @@ across imputations ([`crate::pooling`]).
 - `struct MiSettings`: Settings of a multiple imputation.
 - `struct MiColumn`: One imputed column.
 - `struct MiRun`: A computed multiple imputation of table columns.
+- `const MAX_STACKED_CELLS`: Most cells a stacked table of the imputations may hold (about 1.6 GB of numbers).
 - `const PLOTTED_COLUMNS`: Most imputed columns given trace, strip and density plots.
 - `fn imputation_column`: The column of `table` holding imputation numbers: a numeric column named [`IMPUTATION_COLUMN`] whose values are whole numbers from 0 with at least two imputations (values ≥ 1).
 
@@ -4933,7 +6910,7 @@ text is ([`stat_data::table_from_records_with_notes`]).
 - `struct ValueOptions`: How values are read, beyond the standard rules.
 - `struct OpenSettings`: Everything needed to read a table from a sheet: the block, the value options and, for text, the delimiter.
 - `fn split_text`: Split `text` into a sheet at `delimiter` (detected when `None`; see [`stat_data::detect_delimiter`]), returning the delimiter used.
-- `fn detect_decimal_comma`: Whether the sheet's numbers look written with a decimal comma: some cells read as such (`1,5`, `-0,25`) and none has a decimal point.
+- `fn detect_decimal_comma`: Whether the sheet's numbers look written with a decimal comma: some cells read only as such (`1,5`, `-0,25`, `0,125`, `1.234,5`), none has a decimal point, and none groups thousands with commas (`1,234,567`).
 - `fn detect_block`: Propose where the table sits in `sheet` (see the module documentation).
 - `fn detect_settings`: The settings [`detect_block`] and [`detect_decimal_comma`] propose for a sheet split at `delimiter` (`None` for a sheet that is not text).
 - `type BlockText`: What [`read_block`] returns: the column names, the rows of values (as text) and notes on how they were read.
@@ -5231,6 +7208,7 @@ experiments, where the sample size is the number of replicates.
 - `struct PowerAnalysis`: The answer to a [`PowerRequest`].
 - `fn effect_name`: Name of the effect parameter of a design.
 - `fn power_name`: Name of the probability a design reports: the power of a test, or for estimation designs the probability of the planned precision.
+- `fn approximation_note`: The test a proportion or rate design's power is calculated for: the large-sample z test (normal approximation), whose power exceeds that of the exact binomial or Poisson test in small samples.
 - `fn design_rows`: Labelled parameters of a design.
 
 ### `crates/app-model/src/prediction.rs`
@@ -5283,14 +7261,16 @@ way [`ModelDesign`] codes the design columns:
   for several factors, on the levels joined by a tab), giving each level
   combination its effective coefficient `Σ bⱼ cⱼ` under the design's
   coding (reference or sum-to-zero), times the effect's continuous part.
-  A level the model was not fitted to falls to `0.0 / 0.0` (NaN), which
-  makes that row's prediction missing without an evaluation error.
+  A level the model was not fitted to falls to `missing_number()` (NaN),
+  which makes that row's prediction missing without an evaluation error.
 
 Effects whose coefficients are all exactly zero (e.g. predictors a lasso
 dropped) are left out. The mean is the inverse link of `η`: `logistic(η)`
 for the logit link, `exp(η)` for the log link. Coefficients are written
-with every digit needed to read back the same `f64`, so the formula
-reproduces the model's predictions to rounding.
+with the digits needed to read back the same `f64`, so the formula
+reproduces the model's predictions to rounding; they are first rounded to
+15 significant digits ([`crate::script_text::coefficient`]) so that
+last-bit noise does not show.
 
 - `enum Link`: How the model maps its linear predictor `η` to the predicted mean.
 - `struct FactorColumn`: A predictor column as the formula reads it.
@@ -5347,7 +7327,7 @@ source changed since; [`ProjectFile::rerun_origin`] re-runs the stored
 operation on the current sources through [`TableOperation::run`].
 
 [`save_project_file`] writes a project with exactly one table, an empty
-layout and no dashboards in the single-table form of [`save_project`] (byte for byte), so
+layout and no dashboards in the single-table form of `save_project` (byte for byte), so
 builds that predate version 3 still open it; anything else is written in
 the version-3 form. [`load_project_file`] reads both.
 
@@ -5366,6 +7346,7 @@ the version-3 form. [`load_project_file`] reads both.
 - `struct ProjectFile`: A project: several tables, their scripts, dashboards and layout.
 - `struct Rerun`: The result of [`ProjectFile::rerun_origin`].
 - `fn save_project_file`: Serialize a project file to JSON text.
+- `fn save_project_file_noting`: [`save_project_file`], with a note for each report and dashboard tile left out because the file cannot hold it (a report or tile naming a column its table does not have, or a tile whose table is not in the project).
 - `fn load_project_file`: Parse a project file in either form: a version 1 or 2 single-table project (which becomes a one-table [`ProjectFile`] whose table has the id `table-1`), or a version-3 file written by [`save_project_file`].
 - `fn load_project_file_noting`: [`load_project_file`], also returning notes on what could not be restored: reports and dashboard tiles that cannot be read are left out, and formula columns on a cycle or that no longer compile keep their saved values, each with a note naming it and why (see [`load_project_noting`](super::load_pr…
 
@@ -5542,6 +7523,7 @@ one-table [`ProjectFile`] whose table has the id `table-1`.
 - `struct Project`: A dataset, its row states and its saved reports.
 - `struct ProjectScript`: A Rhai script kept in a project file.
 - `fn save_project`: Serialize a project to JSON text.
+- `fn save_project_noting`: [`save_project`], with a note naming each report left out because the file cannot hold it (empty when everything was written).
 - `fn load_project`: Parse a project written by [`save_project`] (or a version-3 project file holding exactly one table; its layout and source links are ignored).
 - `fn load_project_noting`: [`load_project`], also returning notes on what could not be restored: a report that cannot be read (for example one naming a column the table does not have) is left out, and a formula column whose formula is on a cycle or no longer compiles keeps its saved values; each gets a note naming it and w…
 - `fn column_to_json`: A column in the project-file form: `name`, `type` (`"numeric"`, `"text"` or `"datetime"` with its display settings), `level` and `values` (missing numbers as `null`).
@@ -5588,7 +7570,7 @@ table operation) are left out, as are row states and the window layout.
 - `fn template_text`: The template of project `file` (see the [module documentation](self)), with a note for each table left out.
 - `struct TemplateTable`: One table of a template.
 - `struct ProjectTemplate`: A template read from its file (see the [module documentation](self)).
-- `fn merge_projects`: One project holding every table of `files` (each usually one table built from the same template), with table and dashboard identifiers made unique and each dashboard named after its table when there are several.
+- `fn merge_projects`: One project holding every table of `files` (each usually one table built from the same template), with table and dashboard identifiers made unique and each dashboard and top folder named after its table when there are several.
 
 ### `crates/app-model/src/proportional_hazards_analysis.rs`
 
@@ -5677,6 +7659,7 @@ folder ([`log_dir`]):
 | System | Folder |
 |---|---|
 | macOS | `~/Library/Logs/AnovaCraft` |
+| iPadOS | the same path inside the app's sandbox |
 | Windows | `%LOCALAPPDATA%\AnovaCraft\Logs` |
 | Linux and others | `$XDG_STATE_HOME/anovacraft/logs` (default `~/.local/state/…`) |
 
@@ -5684,17 +7667,19 @@ Only the newest [`MAX_REPORTS`] reports are kept.
 
 **Recovery saves.** Each run of the application is a *session* with a
 folder of its own under [`recovery_root`] (the `Recovery` folder next to
-the settings file). While it runs, projects with changes since they were
-opened or saved are written there as ordinary project files every couple
-of minutes, and the session's heartbeat file is touched every half
-minute. Saving a project removes its recovery copy, and a normal exit
-removes the whole folder. A folder whose heartbeat has stopped therefore
-belongs to a run that ended abnormally (a crash, a forced quit, a power
-cut), and the next launch offers to restore its projects
-([`orphaned_sessions`]).
+the settings file), which the run keeps locked. While it runs, a project
+with changes since it was opened or saved is written there as an
+ordinary project file a couple of seconds after it stops changing (see
+[`SaveSchedule`]), and at once when the app loses focus, goes to the
+background or is closing; the Script window's unsaved text is kept the
+same way. Saving a project removes its recovery copy, and a normal exit
+removes the whole folder. A folder that no running program holds locked
+therefore belongs to a run that ended abnormally (a crash, a forced quit,
+a power cut), and the next launch offers to restore its projects
+([`orphaned_sessions`]), even when it starts a moment later.
 
-Recovery copies leave out row selections and the window layout, which
-are not counted as unsaved changes either.
+Recovery copies leave out row selections, which are not counted as
+unsaved changes either; the window layout is kept beside the copy.
 
 - `const MAX_REPORTS`: Crash reports kept in the log folder; older ones are deleted.
 - `const STALE_AFTER_SECS`: Seconds without a heartbeat after which a session is taken to have ended abnormally.
@@ -5706,11 +7691,15 @@ are not counted as unsaved changes either.
 - `struct CrashReport`: What a crash report says.
 - `fn write_crash_report`: Write `report` to a new file in `dir` (created if needed), named from `stamp` (a file-name-safe time such as `2026-10-21-041502`), and delete all but the newest [`MAX_REPORTS`] reports there.
 - `struct RecoveryInfo`: How a recovered project is described when it is offered back.
+- `struct ScriptDraft`: The Script window's text when it differs from its file (or it has none).
 - `struct RecoverySession`: This run's recovery folder and what it holds.
 - `fn note_crash`: Note in session folder `dir` that it ended with the crash report at `report` (called from the panic hook).
 - `struct RecoveredProject`: A project saved for recovery by a run that ended abnormally.
 - `struct OrphanedSession`: A run that ended abnormally: its recovered projects and crash report.
-- `fn orphaned_sessions`: Sessions under `root` other than `own` whose heartbeat stopped more than [`STALE_AFTER_SECS`] before `now`, oldest first.
+- `fn orphaned_sessions`: Sessions under `root` other than `own` that ended abnormally, oldest first.
+- `struct SaveSchedule`: When recovery copies are due: a project is saved once it has gone [`quiet`](Self::quiet) seconds without a further change, or [`MAX_WAIT_SECS`] after its first unsaved change while changes keep coming, whichever is sooner, and at once when the app asks for a flush (it lost focus, went to the back…
+- `const QUIET_SECS`: Seconds without changes before a recovery copy is written.
+- `const MAX_WAIT_SECS`: Longest a change waits for its recovery copy while changes keep coming.
 
 ### `crates/app-model/src/recurrence.rs`
 
@@ -5734,6 +7723,36 @@ each linked to its row.
 - `struct RecurrenceRequest`: Columns and settings of a repairable-systems analysis.
 - `struct RecurrenceGroup`: One population's systems and estimates.
 - `struct RecurrenceAnalysis`: A computed repairable-systems analysis.
+
+### `crates/app-model/src/regression_models.rs`
+
+Regression models for responses an ordinary linear or generalized linear
+model describes poorly, bound to a dataset:
+
+* counts with more variation than Poisson — negative binomial regression
+  ([`stat_discrete::negative_binomial`]);
+* counts with extra zeros — zero-inflated and hurdle Poisson or negative
+  binomial models ([`stat_discrete::zero_inflated`]);
+* rates and proportions strictly between 0 and 1 — beta regression
+  ([`stat_discrete::beta_regression`]);
+* non-negative amounts with exact zeros — Tweedie regression
+  ([`stat_discrete::tweedie`]);
+* two-valued responses with few events or separation — Firth's
+  bias-reduced logistic regression ([`stat_discrete::firth`]);
+* conditional quantiles — linear quantile regression
+  ([`stat_linear::quantile`]);
+* responses with outliers — robust M-estimation with Huber or bisquare
+  weights ([`stat_linear::robust`]).
+
+Predictors and effects are coded as in the linear model. Each effect is
+tested by refitting without it (likelihood ratio; penalized likelihood
+ratio for Firth's model; `F` from the deviance for Tweedie), or by a Wald
+test from the coefficients' covariance for quantile and robust fits,
+which have no likelihood.
+
+- `enum RegressionModel`: The regression model a request fits.
+- `struct RegressionModelRequest`: Columns, effects and settings of a [`RegressionModelAnalysis`].
+- `struct RegressionModelAnalysis`: A fitted regression model and what its report needs.
 
 ### `crates/app-model/src/regularized.rs`
 
@@ -5845,7 +7864,30 @@ each point tagged with its dataset row so views can apply shared row state.
 - `fn hierarchy_note`: A note when `effects` (products of predictors, with `names`) break the hierarchy principle: an interaction or power without the lower-order effects it is built from ([`stat_linear::hierarchy`]).
 - `const SIGNIFICANCE_LEVEL`: The level below which report tables can mark a p-value as significant.
 - `fn is_p_value_heading`: Whether a report table heading names a p-value column ("p", "p-value", "p-value (…)").
+- `fn is_adjusted_p_heading`: Whether a report table heading names a multiplicity-adjusted p-value column: "Adjusted p", "Adjusted p (Holm)", "q-value", "Bonferroni p", or an adjustment's name alone ("Holm", "Benjamini–Hochberg") in a table comparing adjustments.
+- `fn significance_columns`: Which columns of a report table get significance stars (by heading; see [`significance_stars`]):  * the adjusted p-value column, when the table has exactly one: the raw p-values beside it would mark tests that the adjustment does not reject; * none, when the table sets several adjustments side by…
 - `fn is_significant`: Whether a p-value cell, as reports format it ("0.0123", "3.1e-6", "<0.0001"), is below `level`.
+- `fn significance_stars`: Conventional significance stars for a p-value cell, as report tables show them after the value: `***` p < 0.001, `**` p < 0.01, `*` p < 0.05 ([`SIGNIFICANCE_LEVEL`]), otherwise empty.
+- `fn significance_key`: The key under a report table whose p-values carry stars; `adjusted` when the stars mark adjusted p-values ([`significance_columns`]).
+
+### `crates/app-model/src/report_cache.rs`
+
+Results kept for as long as they stay true.
+
+The iPhone app asks for a report in several steps (its sections, its menu,
+its plots, the table's list of report titles), each of which needs the
+computed report. A computed report depends only on its request, its table
+and the row states other than the selection, so the last few are kept and
+handed out again while all three are unchanged. Nothing is kept until
+[`enable`] is called: the desktop application holds its open reports
+itself.
+
+- `struct Kept`: The most recently used results of one kind, by request, table revision and row states (without the selection, which no analysis reads).
+- `fn enable`: Keep computed reports from now on (the iPhone app).
+- `fn clear`: Drop the computed reports kept (their tables were closed).
+- `fn offer`: Keep `computed`, just worked out for `saved` on `table` with `rows` (when [`enable`]d), so that showing it does not compute it again.
+- `fn computed`: [`run_report`], or the report kept from an earlier call with the same request, table and row states.
+- `fn title`: The report's title without computing the report again when only values changed, for the analyses whose titles name only the analysis and its columns.
 
 ### `crates/app-model/src/report_columns.rs`
 
@@ -6002,6 +8044,12 @@ hollow gray markers, as on screen. Figures use the light palette.
 - `struct FigureLayout`: Page size and view of a figure.
 - `fn section_figure`: The section's plot as a vector figure titled with the section's title, or `None` for tables and notes.
 - `fn section_figure_with`: [`section_figure`] with a chosen page size and view (the view replaces the fitted axis ranges).
+- `fn default_plot_axes`: The axes a report plot starts with before any Plot settings: plots that draw the line y = x and score plots at equal scale, counts on whole numbers, pictures with square pixels (as the plots on screen start).
+- `fn styled_layout`: The layout of `section` drawn with Plot settings `style`: its axis settings, category labels, and the axis ranges typed in it (the other axis fitted to the data).
+- `fn untitled_styled_figure`: [`untitled_section_figure`] drawn with the plot's saved Plot settings (`None`: as it starts), as report exports draw it.
+- `fn untitled_section_figure`: [`section_figure`] without the title above the plot, for documents that already head the figure with the section's title (report exports).
+- `fn section_panels`: The chart panels a plot section draws, in its own data units, for views that draw them natively (the iPhone app): the same marks, key and ranges the exported figure has, without a page.
+- `fn profile_chart_panels`: The Response Explorer's panels for `profile` (one per factor, sharing the vertical range), as [`profile_figure`] draws them.
 - `fn section_figure_styled`: [`section_figure_with`] with the plot's reference lines and bands (`reference`, from its plot style): bands behind the marks, lines over them, their key entries added, and the fitted ranges widened to show them (a view from `layout` is kept as it is).
 - `fn chart_kind`: `Some(true)` for plot sections drawn as one x–y panel, which can carry reference lines; `Some(false)` for other plots; `None` for tables and notes.
 - `fn reference_values`: The plotted values of a report plot that its reference statistics are computed from, rows in order: an x–y plot's points (horizontal and vertical), a control chart's plotted statistics (vertical, in sample order), a box plot's values (horizontal) and a survival plot's rows.
@@ -6009,8 +8057,12 @@ hollow gray markers, as on screen. Figures use the light palette.
 - `fn profile_figure`: The Response Explorer as a figure: one panel per factor, side by side (wrapping after `columns`), each showing the predicted response with its confidence band as that factor varies, the factor's setting (vertical line or diamond) and the current prediction (dashed).
 - `fn linked_profile_figure`: Linked Response Explorer rows as one figure: a row of panels per profile (every profile over the same factors), each row on its own vertical range, as on screen.
 - `const PANE_HEADROOM`: Headroom (fraction of the fitted vertical range) added above a paned scatter plot for its pane headings, as the report view adds.
+- `fn pareto_figure_height`: Height in points of an effect Pareto figure with `effects` bars: room for each bar and the frame, title and axis around them.
 - `fn fishbone_figure`: A cause-and-effect diagram as a figure, laid out as on screen ([`CauseEffectDiagram::layout`]).
+- `fn fishbone_panel`: The panel of [`fishbone_figure`]: a bare panel in points.
 - `fn tree_figure`: A decision tree as a figure: one box per node shown (nodes for which `collapsed` is true hide their branches, as on screen) holding the rule leading to it, its count and prediction and, for a classification tree, a bar of class shares whose colours the key names.
+- `fn tree_node_boxes`: Where each node box of [`tree_panel`] is drawn, `[x0, y0, x1, y1]` in the panel's units (`None` for a node a collapsed branch hides), so a view can tell which node a tap falls in.
+- `fn tree_panel`: The panel of [`tree_figure`]: a bare panel in points, `(0, width)` by `(0, height)`.
 
 ### `crates/app-model/src/report_run.rs`
 
@@ -6095,6 +8147,8 @@ use the same mapping.
 - `struct ColumnNeed`: A column a report or template reads, as it was on its own table.
 - `fn report_needs`: Every column `report` reads on `table`, in table order.
 - `struct ColumnMapping`: Which column of a target table stands in for each needed column.
+- `fn renames`: The columns renamed since they were called `before`, as (old, new).
+- `fn rename_all`: Apply the renames `back` (old, new) to whatever `rename` renames, through placeholders so that one rename never catches another's result.
 - `fn duplicate_report`: `report`, written against `source`, read against `target` with each (source name, target name) pair of `pairs` standing in for each other.
 
 ### `crates/app-model/src/resampling.rs`
@@ -6147,6 +8201,14 @@ run's repeated responses.
 - `struct SignalToNoiseRequest`: A signal-to-noise analysis: each row is a run, with factor settings and repeated responses.
 - `struct SignalToNoiseAnalysis`: A computed signal-to-noise analysis.
 
+### `crates/app-model/src/safe_write.rs`
+
+Writing files so that a failure part way (a full disk, a crash, a power
+cut) leaves what the file held before.
+
+- `fn write_file`: Write `bytes` to `path`, replacing what it held only once they are all on the disk: they go to a new file beside it, which then takes its name.
+- `fn write_private_file`: [`write_file`] for a file only its owner may read (mode 0600 on Unix).
+
 ### `crates/app-model/src/sample/accelerated.rs`
 
 Samples for accelerated testing: a published accelerated life test
@@ -6170,7 +8232,7 @@ a stated model with a fixed seed.
 
 ### `crates/app-model/src/sample/assay_templates.rs`
 
-Samples for the assay curve templates (Model ▸ Curve templates):
+Samples for the assay curve templates (Model ▸ Generalized, nonlinear and mixed ▸ Curve templates):
 an immunoassay standard curve, saturation and competition binding,
 enzyme inhibition, an antagonist shift, microbial growth, clonogenic
 survival and a relative potency assay. All values are **simulated** with
@@ -6316,11 +8378,13 @@ studies. Each is drawn from a stated model with a fixed seed.
 ### `crates/app-model/src/sample/graph_examples.rs`
 
 Invented samples for the graph canvas's estimation plots, significance
-brackets, clustered heat maps, convex hulls and flow charts.
+brackets, clustered heat maps, convex hulls, flow charts, empirical CDFs,
+margin histograms and stacked area charts.
 
 - `fn reading_trial`: **Invented** reading-test scores of 80 pupils, 20 in each arm of a 2 × 2 trial: phonics lessons (no/yes) crossed with small-group tutoring (no/yes).
 - `fn parcel_flows`: **Invented** parcel flows: 96 consignments from four regions through two sorting hubs to four regions, with the number of parcels in each (1 to 40).
 - `fn regional_climate`: **Invented** climate normals of 24 towns, six in each of four regions: January and July mean temperature (°C), annual rainfall (mm), sunshine (hours a year), mean wind speed (m/s) and frost days.
+- `fn energy_mix`: **Invented** yearly electricity generation (TWh) of a small country from 2006 to 2025 by source.
 
 ### `crates/app-model/src/sample/images.rs`
 
@@ -6378,7 +8442,7 @@ environmental monitoring limits. Each is drawn from a stated model with a
 fixed seed.
 
 - `fn sensor_batches`: **Simulated** readings of eight sensors on a batch reactor: 100 observations, ten per batch.
-- `fn clean_room`: **Simulated** environmental monitoring of a clean-room suite: ten locations in rooms of grades A–D (the store's grade was never entered, so it is missing), sampled every working day for 40 days.
+- `fn clean_room`: **Simulated** environmental monitoring of a clean-room suite: ten locations in rooms of grades A–D (the store's grade was never entered, so it is missing), sampled on 40 days (five days on, two off).
 
 ### `crates/app-model/src/sample/multiple_testing.rs`
 
@@ -6417,6 +8481,23 @@ shelf-life estimation.
 - `fn rotenone`: Martin's (1942) rotenone sprays on the chrysanthemum aphid *Macrosiphoniella sanborni*, the worked example of Finney's *Probit Analysis* (3rd ed., 1971): concentration of rotenone (mg/l), aphids sprayed and aphids killed, with the unsprayed control (0 of 49 killed).
 - `fn glucose_methods`: **Simulated** glucose (mg/dL) of 40 specimens by a laboratory analyzer and a point-of-care meter: true values uniform on 60–380, the analyzer adding N(0, 4²) and the meter reading `3 + 1.04 × true + N(0, 5²)`, to 0.1 mg/dL; specimen 18's meter reading is 45 mg/dL too high (a gross error).
 - `fn tablet_stability`: **Simulated** tablet assay (% of label claim, to 0.1) of three batches at 0, 3, 6, 9, 12, 18 and 24 months: batch A `100.8 − 0.115t`, B `101.6 − 0.120t`, C `100.2 − 0.112t`, each plus N(0, 0.35²).
+
+### `crates/app-model/src/sample/regression_models.rs`
+
+Samples for the further regression models: negative binomial, zero-inflated
+counts, beta, Tweedie, Firth logistic, quantile and robust regression.
+
+All seven datasets are **simulated** in R 4.3.3 (the seeds are given with
+each); the generating models are stated so the fits can be judged against
+the truth.
+
+- `fn fishing_trips`: **Simulated** catches of 150 park visitor groups: persons in the group (1–4), children among them and whether they came with a camper.
+- `fn doctor_visits`: **Simulated** doctor visits in a year by 120 adults: age (20–80), number of chronic conditions (Poisson with mean `0.4 + age/60`) and insurance (70% insured); visits are negative binomial with size 2.2 and mean `exp(−0.6 + 0.012 age + 0.3 chronic + 0.35 insured)`.
+- `fn school_pass_rates`: **Simulated** pass rates of 80 schools: spending per pupil ($1000s, 6–14) and mean class size (16–32); the pass rate is beta with mean `logistic(−1.2 + 0.22 spend − 0.03 size)` and precision 40, to three decimals.
+- `fn storm_damage`: **Simulated** storm damage claims ($) on 200 insured buildings: building age (0–60 years) and region (Coastal 35%, Inland 45%, Upland 20%); the cost is Tweedie with power 1.6, dispersion 60 and mean `exp(5.2 + 0.015 age + 0.7 Coastal − 0.3 Upland)`, to whole dollars, so two in three buildings hav…
+- `fn surgical_complications`: **Simulated** complications after 60 operations: duration (minutes, normal with mean 120 and SD 30) and whether the operation was an emergency (20%); a complication occurred with probability `logistic(−5 + 0.025 duration + 1.5 emergency)`.
+- `fn food_spending`: **Simulated** monthly household income and food spending ($) of 200 households: income log-normal around $3000 (to $10); food spending `250 + 0.09 income + 0.03 income × N(0, 1) + 0.02 income × Exp(1)`, so the spread and the right skew grow with income.
+- `fn sensor_calibration`: **Simulated** calibration of a sensor against 40 reference values (uniform on 10–100, to 0.1): reading `1.5 + 0.98 reference + N(0, 0.8²)` to 0.01, with gross errors of +14, −11 and +18 added to readings 6, 19 and 33.
 
 ### `crates/app-model/src/sample/resampling.rs`
 
@@ -6554,10 +8635,11 @@ has data to try it on. [`catalog`] lists them with a description and the
 reports each one opens with; [`project_samples`] lists sample projects of
 several tables (with a dashboard).
 
-Real data come from the NIST Statistical Reference Datasets (public domain).
-Every other dataset is **simulated** from a stated model with a fixed seed,
-so it is identical every time and the analyses have known answers; these are
-marked "(simulated)" and are not real measurements.
+Real data come from the NIST Statistical Reference Datasets (public domain)
+and from published studies, each named with its source in its
+description. The other datasets are **simulated** from a stated model with
+a fixed seed, so they are identical every time and the analyses have known
+answers; these are marked "(simulated)" and are not real measurements.
 
 - `struct Sample`: A sample dataset with the reports it opens with.
 - `struct SampleInfo`: One entry of the sample catalog.
@@ -6579,6 +8661,7 @@ marked "(simulated)" and are not real measurements.
 - `fn pumps`: **Simulated** pump sensor readings: temperature uniform on [50, 90] °C, vibration on [1, 7] mm/s, pressure on [2, 6] bar and production line A, B or C.
 - `fn fuel_spectra`: **Simulated** near-infrared spectra of 60 fuel samples.
 - `fn loans`: **Simulated** loan applications: 600 applicants whose outcome follows threshold rules a tree can find (default is most likely with a poor history or a fair history and income below 35, late payment with a good history and debt ratio above 0.45; unemployment raises the default risk), with about 6%…
+- `fn home_energy`: Daily energy use of 400 simulated homes: heating needs grow with the gap between the thermostat and the outdoor temperature, scaled by floor area and much more steeply in poorly insulated homes (an interaction that fans out the ICE curves of temperature), cooling above 24 °C, and a little per occ…
 - `fn yarn`: Cornell, *Experiments with Mixtures* (§2.7): elongation of yarn made from polyethylene, polystyrene and polypropylene blends.
 - `fn coating`: Simulated coating study: a rotatable central composite design in three factors (8 factorial, 6 axial at ±1.682, 6 centre runs) with three responses computed from known second-order equations in the coded factors plus seeded normal noise.
 - `fn reaction_yield`: Montgomery, *Design and Analysis of Experiments* (Example 11.2): process yield (%) from a central composite design in reaction time (min) and temperature (°F), with five centre runs and axial distance √2.
@@ -6679,6 +8762,7 @@ arrays, `null` becomes `()` and numbers keep every digit needed to read
 back the same `f64`.
 
 - `fn string`: A Rhai string literal for `text`.
+- `fn coefficient`: A fitted coefficient as a Rhai number literal, rounded to 15 significant digits first so that floating-point noise in the last bit (`23.56437500000001`, `1.8899999999999992`) reads as the value it stands for (`23.564375`, `1.89`).
 - `fn number`: A Rhai number literal: whole numbers (within ±2⁵³) as integers, others as the shortest decimal that reads back exactly; `()` for NaN and the infinities, which have no literal.
 - `fn compact`: `value` as Rhai source, on one line.
 - `fn pretty`: `value` as Rhai source, breaking maps that would run past the line width one member per line; `indent` is the current indentation.
@@ -6825,6 +8909,7 @@ configuration folder so they survive restarts:
 | System | File |
 |---|---|
 | macOS | `~/Library/Application Support/Statistical Engine/settings.json` |
+| iPadOS | the same path inside the app's sandbox (`$HOME` is its container) |
 | Windows | `%APPDATA%\Statistical Engine\settings.json` |
 | Linux and others | `$XDG_CONFIG_HOME/statistical-engine/settings.json` (default `~/.config/…`) |
 
@@ -6837,7 +8922,9 @@ configuration folder so they survive restarts:
   "recent_details": [{ "path": "/path/to/project.acraft", "when": 1792240320,
                        "tables": ["Runs", …], "notes": "first line" } |
                      { "path": "/path/to/data.csv", "when": …, "rows": 2400, "columns": 9 }, …],
-  "scripts_folder": "/path/to/scripts" }
+  "scripts_folder": "/path/to/scripts",
+  "agents": { "server": false, "port": 47821, "token": "…", "folders": ["/path"],
+              "scripts": false, "confirm_files": true } }
 ```
 
 Unknown or missing values fall back to the defaults, so a damaged or older
@@ -6852,6 +8939,8 @@ file never stops the application from starting.
 - `enum RecentContents`: What a recent file holds, as the start page describes it.
 - `fn first_line`: The first non-blank line of `notes`, trimmed (empty when there is none).
 - `struct AppSettings`: User preferences.
+- `const AGENT_PORT`: Default port of the in-app server for AI agents.
+- `struct AgentSettings`: Settings of the in-app server that lets AI agents (MCP clients such as Claude Desktop or Claude Code) work with the open tables.
 - `fn settings_path`: The settings file for this computer.
 - `fn settings_path_for`: The settings file for operating system `os` (as in `std::env::consts::OS`) with environment lookup `env`.
 
@@ -6933,6 +9022,19 @@ Four analyses share the input ([`SignalMethod`]):
 * [`wavelets`] — multilevel discrete wavelet decomposition, wavelet
   denoising and a continuous-wavelet scalogram.
 
+- `const MAX_PLOTTED_GROUPS`: Most groups drawn in one overlaid plot (tables list them all).
+- `struct SignalInput`: The signal columns and sampling of a signal report.
+- `struct Trace`: One evenly spaced signal taken from the table.
+- `struct Signals`: The signals of a request, with their shared sampling.
+- `enum SignalMethod`: What a signal report does with its signals.
+- `struct SignalProcessingRequest`: A Series and Signals ▸ Signals and spectra request: the signal and the analysis.
+- `struct SignalAnalysis`: A computed signal report.
+- `const WINDOWS`: The windows offered, in menu order (Kaiser and Tukey with their default parameters).
+- `fn window_key`: Project-file key of a window.
+- `fn window_name`: Short menu name of a window (without parameters).
+- `fn window_from_json`: The window named by member `prefix` of `v` (with `<prefix>_beta` or `<prefix>_alpha` for Kaiser and Tukey), or `default` when it is absent.
+- `fn formula_transform`: Apply a signal formula function to `x` within each group (`groups[r]`: group of row r).
+
 ### `crates/app-model/src/signal_analysis/spectrum.rs`
 
 Fourier spectrum report: amplitude, power and phase spectra of each
@@ -6999,7 +9101,7 @@ analysis as a data table.
 
 ### `crates/app-model/src/smoothing_analysis.rs`
 
-Series and Signals ▸ Exponential smoothing: an ETS model
+Series and Signals ▸ Forecasting models ▸ Exponential smoothing: an ETS model
 ([`stat_timeseries::smoothing`]) fitted to one numeric column by maximum
 likelihood, chosen by the user or automatically by AICc, with forecasts,
 prediction intervals, residual diagnostics and in-sample accuracy. The
@@ -7009,7 +9111,6 @@ series is read and the shared sections drawn by [`crate::forecasting`].
 - `struct FixedSmoothing`: Smoothing parameters held at given values instead of estimated.
 - `struct SmoothingRequest`: Columns and settings of an exponential smoothing report.
 - `struct SmoothingAnalysis`: A computed exponential smoothing report.
-- `fn levels_text`: Levels as "80%, 95%".
 
 ### `crates/app-model/src/stepwise_analysis.rs`
 
@@ -7041,6 +9142,7 @@ exact test. Engines: [`stat_discrete::stratified`],
 The report runs through [`crate::ComparisonReport`], so front ends edit
 its settings in place.
 
+- `const MAX_LEVELS`: Most levels the row or the column variable may have.
 - `struct StratifiedRequest`: Settings of a stratified contingency analysis.
 - `struct StratifiedAnalysis`: A computed stratified analysis.
 
@@ -7276,6 +9378,10 @@ The first two share [`TextPreparation`]: how words become terms (case
 folding, stop words, stemming, minimum length, numbers) and which terms
 the vocabulary keeps.
 
+- `struct TextPreparation`: How the documents of a text column become terms.
+- `fn parse_word_list`: Split a comma-, semicolon- or line-separated list of words.
+- `fn excerpt`: The first `limit` characters of `text` on one line, with "…" when cut.
+
 ### `crates/app-model/src/text_analysis/sentiment.rs`
 
 Lexicon sentiment scores of a text column.
@@ -7467,9 +9573,9 @@ count.
 - `struct WordCloudSpec`: A laid-out word cloud.
 - `fn estimated_width`: Width of `text` at `size` points, estimated from its characters.
 
-Test files: `categorical_logistic/tests.rs`, `censored_distribution/tests.rs`, `degradation/tests.rs`, `distance_analysis/tests.rs`, `fatigue_analysis/tests.rs`, `functional_analysis/tests.rs`, `image_analysis/tests.rs`, `image_table/tests.rs`, `life_stress/tests.rs`, `monitoring_limits/tests.rs`, `multiple_imputation/tests.rs`, `pk_analysis/tests.rs`, `pooling/tests.rs`, `series_explore/tests.rs`, `signal_analysis/tests.rs`, `signal_curves/tests.rs`, `text_analysis/tests.rs`, `treatment_effects_analysis/tests.rs`.
+Test files: `categorical_logistic/tests.rs`, `censored_distribution/tests.rs`, `degradation/tests.rs`, `distance_analysis/tests.rs`, `fatigue_analysis/tests.rs`, `functional_analysis/tests.rs`, `image_analysis/tests.rs`, `image_table/tests.rs`, `life_stress/tests.rs`, `monitoring_limits/tests.rs`, `multiple_imputation/tests.rs`, `pk_analysis/tests.rs`, `pooling/tests.rs`, `regression_models/tests.rs`, `series_explore/tests.rs`, `signal_analysis/tests.rs`, `signal_curves/tests.rs`, `text_analysis/tests.rs`, `treatment_effects_analysis/tests.rs`.
 
-Integration tests: `curve_templates_reference.rs`, `external_data.rs`, `image_tables.rs`, `linked_brushing.rs`, `model_comparisons.rs`, `screening.rs`.
+Integration tests: `curve_templates_reference.rs`, `external_data.rs`, `foreign_files.rs`, `image_tables.rs`, `linked_brushing.rs`, `model_comparisons.rs`, `screening.rs`.
 
 ## Crate `stat-bayes` (`crates/stat-bayes`)
 
@@ -7524,7 +9630,7 @@ Modeling*, table 7.1).
 - `enum Direction`: Which alternative hypothesis a Bayes factor tests.
 - `fn evidence_label`: Verbal category of a Bayes factor `BF₁₀` (Lee & Wagenmakers 2013).
 - `fn ln_jzs_t`: `ln BF₁₀` of the two-sided JZS t test for statistic `t` with `df` degrees of freedom, effective sample size `n_eff` and Cauchy scale `r`.
-- `fn ln_noncentral_t_density`: `ln` of the noncentral t density of `t` (`df`, noncentrality `ncp`), as `∫ φ(t√(v/ν) − λ) √(v/ν) f_{χ²_ν}(v) dv`, integrated in `ln v`.
+- `fn ln_noncentral_t_density`: `ln` of the noncentral t density of `t` (`df`, noncentrality `ncp`), as `∫ φ(t√(v/ν) − λ) √(v/ν) f_{χ²_ν}(v) dv`, integrated in `s = ln(v/ν)`.
 - `struct GridDist`: A distribution tabulated on a grid of points with its density (normalized by the trapezoid rule) and distribution function.
 - `struct BayesFactorTest`: Result of a Bayes factor test.
 - `enum TDesign`: Which t test.
@@ -7532,6 +9638,7 @@ Modeling*, table 7.1).
 - `fn ln_correlation_likelihood_ratio`: `ln h(ρ)` of Ly et al.
 - `fn correlation`: The Bayes factor for a Pearson correlation `r` of `n` pairs with a stretched Beta(1/κ, 1/κ) prior (`κ = 1`: uniform; `⅓` is the usual "medium" scale).
 - `enum Sampling`: How a contingency table was sampled.
+- `fn minimum_concentration`: The prior concentration `a` must exceed this for an `i_n × j_n` table sampled by `sampling`: the independence model's margin priors are Dirichlet with parameters `aJ − (J − 1)` (rows) and `aI − (I − 1)` (columns), which must be positive, so `a > 1 − 1/J` where the row margin is random and `a > 1 …
 - `fn ln_contingency`: `ln BF₁₀` (association against independence) of an `r × c` table of counts (`table[i][j]`), with prior concentration `a` (1 is the usual default).
 
 ### `crates/stat-bayes/src/conjugate.rs`
@@ -7790,6 +9897,9 @@ information criterion `−2 elpd_loo`, and standard errors
 - `fn gpd_fit`: Generalized Pareto fit `(k, σ)` of positive exceedances `x` (sorted ascending), Zhang & Stephens (2009) with the weakly informative prior.
 - `fn psis`: Pareto-smoothed log weights of one observation and the shape `k̂`.
 - `fn loo`: PSIS-LOO and WAIC from a pointwise log-likelihood matrix `log_lik[s][i]` (draws × observations), with relative efficiencies `r_eff` per observation (`None`: all 1).
+- `struct PointwiseLoo`: One observation's contributions to PSIS-LOO and WAIC.
+- `fn pointwise_loo`: The contributions of one observation from its log likelihood under each draw (`ll[s]`) and its relative efficiency, so that callers can produce the draws of a few observations at a time instead of the whole draws × observations matrix.
+- `fn loo_from_pointwise`: PSIS-LOO and WAIC from each observation's [`pointwise_loo`].
 
 ### `crates/stat-bayes/src/nuts.rs`
 
@@ -7852,6 +9962,7 @@ sorted draws (Chen & Shao 1999, *J. Comput. Graph. Stat.* 8).
 - `trait Univariate`: A continuous distribution of one quantity.
 - `struct BetaDist`: Beta(`a`, `b`) (a proportion's posterior).
 - `struct GammaDist`: Gamma with `shape` and `rate` (an event rate's posterior).
+- `struct GammaRatio`: The ratio `X₁/X₂` of two independent gamma variables (the ratio of two event rates' posteriors), in closed form.
 - `struct ScaledT`: Location–scale Student t: `location + scale · T_ν` (a normal mean's posterior).
 - `struct SigmaDist`: The standard deviation `σ` when `σ²` has a scaled inverse-χ²(`ν`, `s²`) posterior, i.e.
 - `enum Contrast`: How two independent posteriors are combined.
@@ -7865,13 +9976,61 @@ sorted draws (Chen & Shao 1999, *J. Comput. Graph. Stat.* 8).
 
 Small dense linear algebra on row-major `Vec<f64>` matrices.
 
-Integration tests: `bayes_factor_reference.rs`, `linear_reference.rs`, `loo_reference.rs`, `sampler_reference.rs`.
+Integration tests: `bayes_factor_reference.rs`, `linear_reference.rs`, `loo_reference.rs`, `nuts_simulation.rs`, `sampler_reference.rs`.
 
 ## Crate `stat-core` (`crates/stat-core`)
 
 Core numerical kernels for the statistical engine: dense matrices, QR factorization, special functions, probability distributions and distribution fitting.
 
-Dependencies: `rayon`.
+Dependencies: `libm`, `rayon`.
+
+### `crates/stat-core/src/accuracy.rs`
+
+Accuracy scoring and the validation results record.
+
+Numerical accuracy is reported as the **log relative error** (LRE) of a
+computed value `c` against a reference value `r` (McCullough 1998,
+"Assessing the reliability of statistical software: Part I",
+*The American Statistician* 52(4)):
+
+```text
+LRE(c, r) = −log₁₀(|c − r| / |r|)   when r ≠ 0
+LRE(c, 0) = −log₁₀(|c|)             (log absolute error)
+```
+
+It is roughly the number of significant digits the two values share. It is
+capped at [`MAX_LRE`] (binary64 carries about 15.95 decimal digits, and
+published reference values rarely carry more than 15) and floored at zero.
+
+#### Validation record
+
+Reference tests call [`record`] for every value they compare with an outside
+reference. When the environment variable [`RESULTS_ENV`]
+(`ANOVACRAFT_VALIDATION_OUT`) names a file, each call appends one JSON line
+to it describing the comparison: where it was made, what was compared, the
+two values, the error allowed and the LRE achieved. `validation/run-all.sh`
+collects these lines from the whole test suite and summarizes them for the
+validation study. When the variable is unset, [`record`] does nothing beyond
+one cached environment lookup, so ordinary test runs are unaffected.
+
+[`record`] never asserts: the calling test keeps its own assertion, so the
+record shows the achieved accuracy whether the check passes or fails.
+
+#### Failure modes
+
+Writing the record is best effort. If the file cannot be opened or written,
+the line is dropped and a message is printed to standard error once; the
+test itself is unaffected.
+
+- `const MAX_LRE`: Largest LRE reported: about the number of decimal digits binary64 carries and the most that published reference values provide.
+- `const RESULTS_ENV`: Environment variable naming the file that [`record`] appends to.
+- `fn log_relative_error`: Log relative error of `computed` against `reference`, in `[0, MAX_LRE]`.
+- `struct Check`: One comparison of a computed value with a reference value.
+- `fn recording`: Whether comparisons are being recorded (the results variable is set).
+- `fn record`: Append `check` to the validation record, if one is being kept.
+- `fn allowed_for_lre`: The absolute error that corresponds to `lre` correct digits at `reference` (its inverse is the `required_lre` written with each record).
+- `fn record_value`: Shorthand for [`record`]: `source` is the test's `file!()`, `allowed` the absolute error it accepts.
+- `fn record_values`: [`record_value`] for each pair of `computed` and `reference`, labelled `quantity[i]`, every one allowed the same absolute error.
 
 ### `crates/stat-core/src/box_cox.rs`
 
@@ -7970,6 +10129,7 @@ Bivariate association between two continuous variables.
 - `struct PearsonSummary`: Pearson correlation, covariance and the variables' standard deviations.
 - `fn pearson`: Pearson product-moment correlation of paired samples, with covariance.
 - `fn spearman`: Spearman rank correlation of paired samples (average ranks for ties).
+- `fn spearman_from_ranks`: [`spearman`] from ranks already computed with [`average_ranks`], so a matrix of correlations ranks each column once.
 - `fn average_ranks`: Ranks 1…n, ties receiving the mean of the ranks they span.
 
 ### `crates/stat-core/src/descriptive.rs`
@@ -8032,6 +10192,26 @@ evaluated in log space through `ln Γ`.
 - `fn poisson_pmf`: Poisson `P(X = k)`.
 - `fn hypergeometric_pmf`: Hypergeometric `P(X = k)`: `k` successes in `draws` draws without replacement from `total` items of which `successes` are successes.
 - `fn beta_quantile`: The `x` with `I_x(a, b) = p` (beta distribution quantile), by bisection to full double precision.
+
+### `crates/stat-core/src/distribution_fit/folded.rs`
+
+The folded normal distribution: `X = |Y|`, `Y ~ N(μ, σ²)`, `μ ≥ 0`
+(Leone, Nelson & Nottingham 1961, *Technometrics* 3(4)).
+
+For `x ≥ 0`, with `a = (x − μ)/σ` and `b = (x + μ)/σ`,
+
+```text
+f(x) = [φ(a) + φ(b)] / σ
+F(x) = Φ(a) − Φ(−b) = ½[erfc((μ − x)/(σ√2)) − erfc((μ + x)/(σ√2))]
+1 − F(x) = Q(a) + Q(b)
+```
+
+#### Maximum likelihood
+Setting the score for `σ²` to zero gives `σ̂² = (1/n) Σ xᵢ² − μ̂²`
+(Tsagris, Beneki & Hassani 2014, *Stats* / arXiv:1402.3559, §3), so the
+likelihood is maximized over `μ ∈ [0, √(Σxᵢ²/n))` alone: a grid locates
+the best region and a golden-section search refines it. The boundary
+`μ̂ = 0` (a half-normal fit) is allowed.
 
 ### `crates/stat-core/src/distribution_fit.rs`
 
@@ -8174,8 +10354,12 @@ symmetric-definite generalized problems of multivariate analysis.
 Matrices are row vectors (`Vec<Vec<f64>>`, each inner vector a row).
 
 - `fn symmetric_eigen`: Eigenvalues (largest first) and unit eigenvectors of a symmetric matrix.
+- `fn symmetric_eigenvalues`: Eigenvalues (largest first) of a symmetric matrix: the values of [`symmetric_eigen`], bit for bit, without accumulating the vectors.
 - `fn generalized_symmetric_eigen`: Eigenvalues (largest first) and `B`-orthonormal eigenvectors of the symmetric-definite problem `A v = λ B v`.
-- `fn cholesky`: Lower Cholesky factor `L` of a symmetric positive-definite matrix (`A = L Lᵀ`), or `None` when a pivot is at or below `1e-12` of the largest diagonal element.
+- `fn cholesky`: Lower Cholesky factor `L` of a symmetric positive-definite matrix (`A = L Lᵀ`), or `None` when a pivot is at or below `1e-12` of its own diagonal element (see [`cholesky_relative`]).
+- `fn cholesky_relative`: Lower Cholesky factor `L` (`A = L Lᵀ`), or `None` when the matrix is not numerically positive definite: pivot `i` (the part of `aᵢᵢ` that the earlier variables do not explain, `aᵢᵢ(1 − R²ᵢ)`) at or below `tolerance · aᵢᵢ`.
+- `fn covariance_cholesky`: Cholesky factor of a covariance (or mean-square) matrix whose variables have values of sizes `scales` (largest |x| of each), or `None` when a variable varies only by rounding — a standard deviation at most 16·ε·scale, as a constant column of 0.1 leaves once its mean is a ulp off — or when the mat…
+- `fn column_scales`: Largest |x| of each of `p` columns of `rows` (the scales [`covariance_cholesky`] takes).
 
 ### `crates/stat-core/src/error.rs`
 
@@ -8259,6 +10443,12 @@ general linear-algebra library. When a full backend such as `faer` is adopted,
 conversion to and from this type is a single contiguous copy.
 
 - `struct Matrix`: Dense matrix of `f64` stored in column-major order.
+
+### `crates/stat-core/src/multiplicity.rs`
+
+Multiplicity adjustments shared by the comparison routines.
+
+- `fn holm`: Holm's (1979) step-down adjusted p-values, `p̃₍ᵢ₎ = maxⱼ≤ᵢ min(1, (m − j + 1) p₍ⱼ₎)`, where `m` counts the p-values that are not NaN (a NaN stays NaN).
 
 ### `crates/stat-core/src/noncentral.rs`
 
@@ -8483,6 +10673,25 @@ Derivative-free minimisation inside a box, and space-filling start points.
 - `fn minimize_in_box`: Minimise `f` over the box `lower ≤ x ≤ upper`, starting from `x0`, with at most `max_evaluations` evaluations of `f`.
 - `fn latin_hypercube`: `n` points of a random Latin hypercube in `[0, 1)^dims`, from `rng`: for each coordinate the points take one value in each interval `[k/n, (k+1)/n)`, in random order and at a random place inside it.
 
+### `crates/stat-core/src/portable.rs`
+
+Elementary functions that give the same bits on every platform.
+
+`f64::exp`, `ln`, `sin` and the like call the platform's maths library,
+and those libraries (glibc, Apple's libm, the Windows C runtime) may
+differ in the last bit. That is harmless for an estimate, but a seeded
+random stream must not depend on it: one rejected draw in an
+accept–reject step, or one value on the other side of a cut-off, shifts
+every later draw, so the same seed would give different data on
+different systems. The random generator ([`crate::rng`]), the random
+draws of the distribution catalog and the generated sample tables use
+these versions instead, which come from the `libm` crate (a pure-Rust
+port of the musl library, MIT licence): the same code, and so the same
+results, everywhere. (`sqrt` is correctly rounded by IEEE 754 on every
+platform and needs no replacement.)
+
+- `trait PortableMath`: Portable elementary functions on `f64` (see the module documentation); each has the meaning of the `f64` method of the same name without `p_`.
+
 ### `crates/stat-core/src/qr.rs`
 
 Householder QR factorization with column pivoting.
@@ -8560,7 +10769,8 @@ statistical software).
 A seedable pseudo-random generator: SplitMix64 (Steele, Lea & Flood 2014,
 "Fast splittable pseudorandom number generators", *OOPSLA*), shared by
 experimental designs (run-order randomization, exchange starts) and
-random sampling of table rows.
+random sampling of table rows. Its transforms use [`crate::portable`], so
+a seed gives the same draws on every platform.
 
 - `struct Rng`: A small, fast, seedable generator (SplitMix64; Steele, Lea & Flood 2014), so designs, randomizations and random samples are reproducible from their seed.
 - `fn triangular_quantile`: Quantile `u ∈ [0, 1]` of the triangular distribution on `[low, high]` with mode `mode`: `low + √(u (high − low)(mode − low))` below `F(mode) = (mode − low)/(high − low)`, `high − √((1 − u)(high − low)(high − mode))` above.
@@ -8614,6 +10824,29 @@ Special functions needed by the probability distributions.
 - `fn trigamma`: Trigamma function `ψ′(x)` for `x > 0` (NaN otherwise).
 - `fn lambert_w`: Lambert W function, principal branch `W₀(x)`: the solution `w ≥ −1` of `w·eʷ = x` for `x ≥ −1/e` (NaN below −1/e and for NaN).
 - `fn wright_omega`: Wright omega function `ω(z) = W₀(eᶻ)`: the solution `w > 0` of `w + ln w = z` for real `z`.
+
+### `crates/stat-core/src/stem_leaf.rs`
+
+Stem-and-leaf displays (Tukey, *Exploratory Data Analysis*, 1977, ch. 1).
+
+Each value is cut, not rounded, to a whole number of leaf units; its last
+digit is the leaf and the digits before it are the stem. The display
+aims at about `⌊10·log₁₀ n⌋` lines (Velleman & Hoaglin, *Applications,
+Basics, and Computing of Exploratory Data Analysis*, 1981, ch. 1), so a
+line covers 10, 2 or 5 leaf digits: one, five or two lines per stem. Lines
+that split a stem are marked as Tukey marks them: `*` (leaves 0–1), `t`
+(2–3), `f` (4–5), `s` (6–7) and `.` (8–9) with five lines per stem, `*`
+(0–4) and `.` (5–9) with two. Values outside the inner fences (more than
+1.5 interquartile ranges beyond the quartiles of Tukey's hinges) are
+listed apart on `LO` and `HI` lines rather than stretching the display.
+Negative values have their own stems, `-0` included. The depth of a line
+is the count of values from the nearer end of the batch up to and
+including that line; the line holding the median shows its own count in
+parentheses instead.
+
+- `struct StemLine`: One line of a stem-and-leaf display.
+- `struct StemAndLeaf`: A stem-and-leaf display.
+- `fn stem_and_leaf`: Build the stem-and-leaf display of `values` (non-finite values are left out).
 
 ### `crates/stat-core/src/studentized_range.rs`
 
@@ -8694,7 +10927,7 @@ Small helpers for writing mathematical notation in report text.
 
 Test files: `distribution_fit/tests.rs`.
 
-Integration tests: `extreme_arguments.rs`, `large_parameters.rs`.
+Integration tests: `distribution_sweep.rs`, `extreme_arguments.rs`, `large_parameters.rs`, `rng_battery.rs`.
 
 ## Crate `stat-data` (`crates/stat-data`)
 
@@ -8743,6 +10976,7 @@ written as empty fields.
 - `fn detect_delimiter`: The delimiter that splits the first lines of `text` most consistently: every record has the same number of fields, more than one, preferring more fields and then the order of [`CANDIDATE_DELIMITERS`].
 - `fn write_delimited`: Render `table` as delimited text with a header row, `\n` line endings, and a trailing newline.
 - `fn parse_records`: Split delimited text into records of fields, following the quoting rules in the module documentation.
+- `fn parse_records_marking_quotes`: [`parse_records`], also saying for each record whether any of its fields was quoted, so that a record written `""` (one empty field, a missing value of a one-column table) can be told from a blank line.
 
 ### `crates/stat-data/src/json.rs`
 
@@ -8907,6 +11141,7 @@ join keys they never are.
 - `fn combine_rows`: The rows of `tables` one after another, matching columns by name.
 - `enum JoinKind`: Which rows a join keeps.
 - `enum Relationship`: What the join expects of its keys; a violation stops the join.
+- `const MAX_JOIN_CELLS`: Most cells (rows × columns) a join may produce: 500 million, about 4 GB of numbers.
 - `fn join`: Join `left` and `right` on pairs of key columns `(left, right)`.
 - `fn stack`: Wide → long: the chosen `columns` become two columns, `label_name` (the column each value came from, as text) and `value_name` (the value).
 - `fn unstack`: Long → wide: one row per combination of the `ids` columns (in order of first appearance; two missing values match) and, for each `values` column, one column per level of `label` (levels in natural order).
@@ -8965,6 +11200,42 @@ Integration tests: `table_ops_reference.rs`, `temporal_reference.rs`.
 Categorical data analysis: contingency tables and tests of independence.
 
 Dependencies: `stat-core`.
+
+### `crates/stat-discrete/src/beta_regression.rs`
+
+Beta regression for rates and proportions on the open interval (0, 1)
+(Ferrari & Cribari-Neto, "Beta regression for modelling rates and
+proportions", *J. Appl. Stat.* 31(7), 2004; variable precision: Simas,
+Barreto-Souza & Rocha, "Improved estimators for a general class of beta
+regression models", *Comput. Stat. Data Anal.* 54, 2010).
+
+`Yᵢ ~ Beta(μᵢφᵢ, (1 − μᵢ)φᵢ)`, so `E Yᵢ = μᵢ` and
+`Var Yᵢ = μᵢ(1 − μᵢ)/(1 + φᵢ)`, with `g(μᵢ) = xᵢᵀβ` (logit, probit
+or complementary log-log link) and `ln φᵢ = zᵢᵀδ` (a constant
+precision when `z` has no columns). The log-likelihood is
+`ℓ = Σ[ln Γ(φᵢ) − ln Γ(μᵢφᵢ) − ln Γ((1 − μᵢ)φᵢ) + (μᵢφᵢ − 1) ln yᵢ
+     + ((1 − μᵢ)φᵢ − 1) ln(1 − yᵢ)]`.
+
+With `y*ᵢ = ln(yᵢ/(1 − yᵢ))`, `y†ᵢ = ln(1 − yᵢ)`, `μ*ᵢ = ψ(μᵢφᵢ) − ψ((1 − μᵢ)φᵢ)`
+and `μ†ᵢ = ψ((1 − μᵢ)φᵢ) − ψ(φᵢ)`, the scores are
+`∂ℓᵢ/∂μᵢ = φᵢ(y*ᵢ − μ*ᵢ)` and `∂ℓᵢ/∂φᵢ = μᵢ(y*ᵢ − μ*ᵢ) + (y†ᵢ − μ†ᵢ)`. The
+expected (Fisher) information follows from the covariance of
+`(y*, y†)`: `Var y* = ψ′(μφ) + ψ′((1 − μ)φ)`, `Var y† = ψ′((1 − μ)φ) − ψ′(φ)`,
+`Cov(y*, y†) = −ψ′((1 − μ)φ)`, chained through `dμ/dη` and `dφ/dζ = φ`.
+The fit is Fisher scoring with step halving from least squares on the
+link-transformed responses (Ferrari & Cribari-Neto's start), and standard
+errors come from the inverse expected information.
+
+The pseudo-R² is the squared correlation of the linear predictor with
+`g(y)` (Ferrari & Cribari-Neto §3). Responses of exactly 0 or 1 can be
+compressed into the interval by `(y(n − 1) + ½)/n` (Smithson &
+Verkuilen, *Psychological Methods* 11, 2006).
+
+- `const BETA_LINKS`: Links offered for the mean of a beta regression.
+- `struct BetaRegressionOptions`: Settings of [`fit_beta_regression`].
+- `struct BetaRegressionFit`: A fitted beta regression.
+- `fn compress_unit_interval`: Compress responses that include 0 or 1 into (0, 1) by `(y(n − 1) + ½)/n` (Smithson & Verkuilen 2006).
+- `fn fit_beta_regression`: Fit a beta regression of `y ∈ (0, 1)` on mean predictors `x` and precision predictors `z` (both without intercept columns; each model has an intercept).
 
 ### `crates/stat-discrete/src/dose_response.rs`
 
@@ -9085,6 +11356,38 @@ extreme"); the two agree, which the tests check.
 - `struct ExactTest`: Result of Fisher's exact test of an `r × c` table.
 - `fn fisher_exact_rxc`: Fisher's exact test of independence for a table of counts (rows of equal length).
 
+### `crates/stat-discrete/src/firth.rs`
+
+Firth's bias-reduced logistic regression (Firth, "Bias reduction of
+maximum likelihood estimates", *Biometrika* 80, 1993), with penalized
+likelihood-ratio tests and profile penalized-likelihood intervals
+(Heinze & Schemper, "A solution to the problem of separation in logistic
+regression", *Stat. Med.* 21, 2002).
+
+The estimate maximizes the penalized log-likelihood
+`ℓ*(β) = ℓ(β) + ½ ln |I(β)|`, `I(β) = XᵀWX`, `W = diag πᵢ(1 − πᵢ)`, which
+stays finite under complete or quasi-complete separation. Newton steps use
+the modified score `U*(β) = Xᵀ(y − π + h ∘ (½ − π))`, where `hᵢ` are the
+diagonal elements of `W^{½}X(XᵀWX)⁻¹XᵀW^{½}`, with `I(β)` as the
+information; steps longer than 5 are shortened and steps that lower `ℓ*`
+are halved. Standard errors come from the information of the equivalent
+augmented data — each row split into the observed outcome with weight
+`1 + hᵢ/2` and the other outcome with weight `hᵢ/2`, whose maximum
+likelihood is the Firth estimate (Puhr, Heinze, Nold, Lusa & Geroldinger,
+"Firth's logistic regression with rare events", *Stat. Med.* 36, 2017) —
+`(Xᵀ W (1 + h) X)⁻¹`.
+
+A coefficient (or a set of them) is tested by maximizing `ℓ*` with it
+fixed at zero — the penalty still computed from the full design — and
+referring `2(ℓ*(β̂) − ℓ*(β̃))` to χ². The profile interval for `βⱼ` holds
+the values `b` whose constrained maximum satisfies
+`2(ℓ*(β̂) − ℓ*_j(b)) ≤ χ²₁(level)`, found by bisection on each side.
+
+- `struct FirthOptions`: Settings of [`fit_firth_logistic`].
+- `struct FirthFit`: A fitted Firth logistic regression.
+- `fn fit_firth_logistic`: Fit Firth's logistic regression of a 0/1 response `y` on `x` (plus an intercept).
+- `fn firth_lr_test`: Penalized likelihood-ratio test that the coefficients at positions `columns` (0 is the intercept) are all zero: `(χ², df, p)`.
+
 ### `crates/stat-discrete/src/glm.rs`
 
 Generalized linear models fitted by iteratively reweighted least squares.
@@ -9176,6 +11479,22 @@ can warn (Cochran's guideline: no more than 20% of cells below 5, none below 1).
 - `struct IndependenceTest`: Result of testing a two-way table for independence.
 - `fn adjusted_residuals`: Adjusted (standardized) residuals of each cell under independence, `(O − E) / √(E (1 − rᵢ/N)(1 − cⱼ/N))`, approximately standard normal when the rows and columns are independent (Haberman, *Biometrics* 29, 1973; Agresti, *Categorical Data Analysis*, 3rd ed., §2.4.5).
 - `fn test_independence`: Test a contingency table for independence of its rows and columns.
+
+### `crates/stat-discrete/src/ml_support.rs`
+
+Small dense helpers shared by the maximum-likelihood regressions in this
+crate (zero-inflated and hurdle counts, beta regression, Firth logistic):
+symmetric solves and inverses by Cholesky factorization, a quasi-Newton
+(BFGS) maximizer with backtracking line search followed by Newton steps
+on a central-difference Hessian, and the coefficient table rows they
+all report.
+
+BFGS follows Nocedal & Wright, *Numerical Optimization*, 2nd ed., 2006,
+Algorithm 6.1 (inverse-Hessian update, Armijo backtracking); the Hessian
+of an analytic gradient is differenced centrally with steps starting at
+`h = 10⁻⁵·max(|θⱼ|, 1)` and quartered until two agree, and symmetrized.
+
+- `struct ModelCoefficient`: One estimated coefficient with a Wald test and interval.
 
 ### `crates/stat-discrete/src/multiple_response.rs`
 
@@ -9504,7 +11823,8 @@ score lies outside `[α, 1 − α]`; the propensity model is not refitted.
 #### Covariate balance
 Standardized mean differences `(x̄₁ − x̄₀)/s` with `s` from the unadjusted
 sample — `√((s₁² + s₀²)/2)` for the ATE, `s₁` for the ATT, with
-`s² = p(1−p)` for a 0/1 variable — before and after adjustment (weighted
+`s² = p(1−p)` for a 0/1 variable; when that is 0 the pooled SD, and when
+both groups are constant the SD of all rows — before and after adjustment (weighted
 means), and variance ratios `s₁²/s₀²` of continuous variables, with
 weighted variances `Σw/((Σw)² − Σw²) · Σ w(x − x̄_w)²` (Austin 2009,
 *Statistics in Medicine* 28; Austin & Stuart 2015, *Statistics in
@@ -9533,9 +11853,79 @@ singular outcome model are errors.
 - `fn covariate_balance`: Covariate balance of `variables` (name, value per row) between the treatment groups `t`, unweighted and with `weights` (rows with weight 0 left out).
 - `fn heterogeneity_test`: Test of equal effects across independent subgroups: Cochran's `Q = Σ (θ̂_g − θ̄)²/v_g` with `θ̄` the inverse-variance weighted mean, referred to χ² on `G − 1` df (the subgroup-by-treatment interaction).
 
+### `crates/stat-discrete/src/tweedie.rs`
+
+Tweedie regression for non-negative responses with exact zeros and a
+continuous positive part (insurance claims, rainfall, biomass): the
+compound Poisson–gamma members of the Tweedie family, `1 < p < 2`
+(Jørgensen, *The Theory of Dispersion Models*, 1997; Smyth & Jørgensen,
+"Fitting Tweedie's compound Poisson model to insurance claims data",
+*ASTIN Bulletin* 32, 2002).
+
+`E Y = μ`, `Var Y = φ μᵖ`, `ln μᵢ = xᵢᵀβ`. For fixed power `p` the
+coefficients are the GLM solution by iteratively reweighted least
+squares (working weights `μ^{2−p}`), independent of `φ`; the reported
+dispersion is Pearson's `φ̂ = Σ(y − μ)²/μᵖ / (n − k)`, standard errors are
+`√(φ̂ · diag (XᵀWX)⁻¹)` with `t` tests on `n − k` df, and the unit deviance
+is `d(y, μ) = 2[y^{2−p}/((1−p)(2−p)) − yμ^{1−p}/(1−p) + μ^{2−p}/(2−p)]`
+(McCullagh & Nelder, *Generalized Linear Models*, 2nd ed., §2.2).
+
+The density is the Poisson mixture of gammas: `N ~ Poisson(λ)`,
+`λ = μ^{2−p}/(φ(2−p))`, each claim `Gamma(α, γ)` with `α = (2−p)/(p−1)`,
+`γ = φ(p−1)μ^{p−1}`; `P(Y = 0) = e^{−λ}` and for `y > 0`
+`f(y) = Σⱼ e^{−λ}λʲ/j! · y^{jα−1}e^{−y/γ}/(Γ(jα)γ^{jα})`, summed in log space
+outward from its largest term until terms fall below `e^{−40}` of it
+(Dunn & Smyth, "Series evaluation of Tweedie exponential dispersion model
+densities", *Stat. Comput.* 15, 2005). With it the log-likelihood, the
+maximum-likelihood `φ` and AIC are available, and the power can be
+estimated by maximizing the profile likelihood over `p` (a grid on
+[1.05, 1.95] refined by golden-section search, `φ` at its maximum for each `p`).
+
+- `struct TweedieOptions`: Settings of [`fit_tweedie`].
+- `struct TweedieFit`: A fitted Tweedie regression (log link).
+- `fn tweedie_ln_density`: Log density of the Tweedie distribution with `1 < p < 2`.
+- `fn fit_tweedie`: Fit `ln μ = Xβ` (plus an intercept) to non-negative `y` with `Var Y = φμᵖ`.
+
+### `crates/stat-discrete/src/zero_inflated.rs`
+
+Count regressions with extra zeros: zero-inflated and hurdle Poisson and
+negative binomial models, fitted by maximum likelihood.
+
+**Zero-inflated** (Lambert, "Zero-inflated Poisson regression, with an
+application to defects in manufacturing", *Technometrics* 34, 1992;
+Greene 1994 for the negative binomial): each count is a structural zero
+with probability `πᵢ = logistic(zᵢᵀγ)`, otherwise a draw from the count
+distribution `f(·; μᵢ)` with `ln μᵢ = xᵢᵀβ`, so
+`P(Yᵢ = 0) = πᵢ + (1 − πᵢ) f(0; μᵢ)` and
+`P(Yᵢ = y) = (1 − πᵢ) f(y; μᵢ)` for `y > 0`.
+
+**Hurdle** (Mullahy, "Specification and testing of some modified count
+data models", *J. Econometrics* 33, 1986): a binary model decides
+whether the count passes zero, `P(Yᵢ > 0) = logistic(zᵢᵀγ)`, and positive
+counts follow the zero-truncated count distribution
+`f(y; μᵢ) / (1 − f(0; μᵢ))`. The likelihood separates into the two parts,
+which are maximized separately.
+
+The count distribution is Poisson, or negative binomial with
+`Var = μ + μ²/θ` (`θ` estimated on the log scale). The log-likelihood is
+maximized by BFGS with analytic gradients from Poisson/logistic starting
+values, then polished by Newton steps; standard errors come from the
+inverse observed information (a central-difference Hessian of the
+analytic gradient). Wald `z` tests and intervals are reported for each
+coefficient, `θ` with the standard error of `ln θ` carried over by the
+delta method (`SE(θ) = θ · SE(ln θ)`). See Zeileis, Kleiber & Jackman,
+"Regression models for count data in R", *J. Stat. Softw.* 27(8), 2008,
+for the same parameterization.
+
+- `enum CountDistribution`: Distribution of the counts.
+- `enum ZeroModel`: How the extra zeros arise.
+- `struct ZeroCountOptions`: Settings of [`fit_zero_count_model`].
+- `struct ZeroCountFit`: A fitted zero-inflated or hurdle count model.
+- `fn fit_zero_count_model`: Fit a zero-inflated or hurdle model: counts `y`, count-part predictors `x` and zero-part predictors `z` (both without intercept columns; each part gets an intercept).
+
 Test files: `glm/tests.rs`, `polytomous/tests.rs`, `treatment_effects/tests.rs`.
 
-Integration tests: `negative_binomial_reference.rs`, `polytomous_reference.rs`, `stratified_reference.rs`, `treatment_effects_reference.rs`.
+Integration tests: `negative_binomial_reference.rs`, `polytomous_reference.rs`, `probit_reference.rs`, `regression_models_reference.rs`, `stratified_reference.rs`, `treatment_effects_reference.rs`.
 
 ## Crate `stat-doe` (`crates/stat-doe`)
 
@@ -10481,7 +12871,7 @@ interaction coefficient off it.
 - `struct RidgePoint`: One point of a ridge path.
 - `fn symmetric_eigen`: Eigenvalues (largest first) and unit eigenvectors of a symmetric matrix, by cyclic Jacobi rotations (Golub & Van Loan, *Matrix Computations*, §8.5).
 
-Integration tests: `split_plot.rs`.
+Integration tests: `published_optimal_designs.rs`, `split_plot.rs`.
 
 ## Crate `stat-functional` (`crates/stat-functional`)
 
@@ -10877,7 +13267,6 @@ size `n_h`, and with `U_hi = (n_h − 1)(θ̄_h − θ̂₍hi₎)`,
 Tibshirani eq. 15.36).
 
 - `fn replicate_seed`: The seed of replicate `replicate`'s generator: the SplitMix64 finalizer applied to `seed` mixed with the replicate number, so neighbouring replicates draw unrelated streams (seeding consecutive SplitMix64 states directly would give shifted copies of one stream).
-- `fn bootstrap_sample`: The positions of bootstrap replicate `replicate` of `n` observations (see [`bootstrap_map`] for the resampling scheme), as `bootstrap_map` passes them to its statistic.
 - `fn bootstrap_map`: Evaluate `statistic` on `replicates` bootstrap resamples of the positions `0..n`, in parallel.
 - `fn jackknife_map`: Evaluate `statistic` on the `n` leave-one-out samples of `0..n` (sample `i` holds every position but `i`, in order), in parallel.
 - `fn acceleration`: The BCa acceleration `â` from jackknife values (see the module notes): `jackknife[i]` is the statistic without observation `i`, and `strata` (one code per observation, or `None` for one sample) gives the samples the jackknife deletes within.
@@ -11407,7 +13796,9 @@ random arrangements are drawn and the tails are `(b + 1)/(B + 1)`, where
 arrangement counted as one more (Davison & Hinkley 1997, eq. 4.11; Phipson
 & Smyth 2010) — never zero, and a valid test. The two-sided p-value is
 twice the smaller tail, capped at 1. Values within `10⁻⁹` of the data's
-scale of the observed statistic count as equal to it, so arrangements that
+spread (two-sample data are taken about their pooled mean, so an offset
+such as a date's does not count) or of the observed statistic count as
+equal to it, so arrangements that
 give the observed value in exact arithmetic are not lost to rounding.
 
 Random arrangement `b` is drawn by a generator seeded with
@@ -11805,7 +14196,7 @@ Both are sensitive to non-normality; the Levene and Brown–Forsythe tests in
 
 Test files: `pooling/tests.rs`.
 
-Integration tests: `nca_reference.rs`, `resampling.rs`.
+Integration tests: `bootstrap_simulation.rs`, `nca_reference.rs`, `resampling.rs`.
 
 ## Crate `stat-linear` (`crates/stat-linear`)
 
@@ -11930,7 +14321,9 @@ together — comparing the full model with the model that omits that effect:
 ### `crates/stat-linear/src/group_tests.rs`
 
 Comparisons of groups beyond the classical one-way ANOVA: tests that do not
-assume equal variances, tests of equal variances, and rank-based tests.
+assume equal variances, tests of equal variances, and the Kruskal–Wallis
+rank test (the two-group rank-sum test is
+`stat_inference::nonparametric::rank_sum_test`).
 
 #### Definitions
 * **Two-sample t (pooled and Welch).** Difference of means `ȳ₁ − ȳ₂` with
@@ -11945,9 +14338,6 @@ assume equal variances, tests of equal variances, and rank-based tests.
   (1974): the same on `|yᵢⱼ − medianᵢ|`, robust to non-normality.
 * **Bartlett** (1937): `χ² = [(N−k) ln s_p² − Σ(nᵢ−1) ln sᵢ²] / C`,
   `C = 1 + (Σ 1/(nᵢ−1) − 1/(N−k)) / (3(k−1))`, on `k − 1` df.
-* **Wilcoxon rank-sum / Mann–Whitney** (two groups): `U₁ = R₁ − n₁(n₁+1)/2`
-  from mid-ranks; normal approximation with tie correction
-  `σ² = n₁n₂/12 · [(N+1) − Σ(t³−t)/(N(N−1))]` and a continuity correction of ½.
 * **Kruskal–Wallis** (1952): `H = [12/(N(N+1)) Σ Rᵢ²/nᵢ − 3(N+1)] / (1 − Σ(t³−t)/(N³−N))`,
   chi-square on `k − 1` df.
 
@@ -11956,11 +14346,9 @@ assume equal variances, tests of equal variances, and rank-based tests.
 - `struct FTest`: An F test.
 - `struct ChiSquareTest`: A chi-square test.
 - `struct VarianceTests`: Tests that the group variances are equal.
-- `struct RankSumTest`: Wilcoxon rank-sum (Mann–Whitney) test, normal approximation.
 - `fn two_sample_t_tests`: Pooled and Welch t-tests of `mean(a) − mean(b)`, with `level` confidence intervals.
 - `fn welch_anova`: Welch's ANOVA for equality of means without assuming equal variances.
 - `fn variance_tests`: Levene, Brown–Forsythe and Bartlett tests of equal variances.
-- `fn rank_sum_test`: Wilcoxon rank-sum (Mann–Whitney) test of `a` against `b`.
 - `fn kruskal_wallis`: Kruskal–Wallis rank test that all groups come from the same distribution.
 
 ### `crates/stat-linear/src/hierarchy.rs`
@@ -12199,6 +14587,7 @@ form rejects a linear relation far more often than the nominal level, about
 - `fn deming_regression`: Deming regression of `y` (test method) on `x` (comparison method) with error-variance ratio `variance_ratio = Var(error of y)/Var(error of x)` (1 for orthogonal regression), with jackknife standard errors and t-based confidence limits on `n − 2` df.
 - `struct LinearityTest`: Passing–Bablok's cumulative-sum test of linearity.
 - `struct PassingBablokFit`: A Passing–Bablok fit.
+- `const PASSING_BABLOK_MAX_PAIRS`: Most pairs Passing–Bablok regression takes.
 - `fn passing_bablok`: Passing–Bablok regression of `y` (test method) on `x` (comparison method), with the cumulative-sum linearity test.
 
 ### `crates/stat-linear/src/nonlinear/assay.rs`
@@ -12648,6 +15037,129 @@ formed (that would square the condition number). Instead:
 - `struct LinearModelFit`: A fitted ordinary-least-squares model.
 - `fn fit_linear_model`: Fit `y = Xβ (+ β₀) + ε` by ordinary least squares.
 
+### `crates/stat-linear/src/quantile.rs`
+
+Linear quantile regression (Koenker & Bassett, "Regression quantiles",
+*Econometrica* 46, 1978): for `0 < τ < 1`, `β̂(τ)` minimizes
+`Σ ρ_τ(yᵢ − xᵢᵀβ)` with the check function `ρ_τ(u) = u(τ − 1{u < 0})`.
+
+**Solution.** The problem is a linear program whose optimum is attained
+at a *basic* solution that fits `p` observations exactly. The fit starts
+from an iteratively reweighted least-squares approximation, takes the
+`p` observations nearest it (linearly independent) as the first basis,
+and then moves between basic solutions as in the simplex method of
+Barrodale & Roberts ("An improved algorithm for discrete ℓ₁ linear
+approximation", *SIAM J. Numer. Anal.* 10, 1973; Koenker, *Quantile
+Regression*, 2005, §6.2): for each basic observation and each sign, the
+directional derivative of the objective along the edge that frees that
+observation is computed; the steepest descending edge is followed to the
+minimum of the (convex, piecewise-linear) objective along it, a weighted
+median of the breakpoints, where the observation reaching zero enters the
+basis. When no edge descends, the subgradient optimality condition holds
+and the solution is exact.
+
+**Standard errors** are the Hendricks–Koenker sandwich ("Hierarchical
+spline models for conditional quantiles and the demand for
+electricity", *JASA* 87, 1992; Koenker 2005, §3.4.2), which lets the
+conditional density vary between observations ("nid"):
+`V = τ(1 − τ) (XᵀFX)⁻¹ XᵀX (XᵀFX)⁻¹`, `F = diag fᵢ`,
+`fᵢ = max(0, 2h / (xᵢᵀ(β̂(τ + h) − β̂(τ − h)) − ε))` with `ε = 2.2·10⁻¹⁶^{1/2}`
+and the Hall–Sheather bandwidth
+`h = n^{−1/3} z_{0.975}^{2/3} [1.5 φ(Φ⁻¹(τ))² / (2Φ⁻¹(τ)² + 1)]^{1/3}`
+(halved until `τ ± h` lies in (0, 1)). Coefficients get `t` tests and
+intervals on `n − p` df. The goodness of fit is Koenker & Machado's
+`R¹(τ) = 1 − V̂(τ)/Ṽ(τ)` (*JASA* 94, 1999), `Ṽ` from the intercept-only fit.
+
+- `struct QuantileRegressionOptions`: Settings of [`fit_quantile_regression`].
+- `struct RegressionCoefficient`: One coefficient of a robust or quantile regression with its `t` test.
+- `struct QuantileFit`: A fitted regression quantile.
+- `fn regression_quantile`: Exact regression quantile of `y` on the rows `xr` (each including any intercept column).
+- `fn hall_sheather_bandwidth`: Hall–Sheather bandwidth for quantile `tau` and `n` observations (`α = 0.05`).
+- `fn fit_quantile_regression`: Fit the `tau` regression quantile of `y` on `x` (plus an intercept).
+
+### `crates/stat-linear/src/residual_tests.rs`
+
+Tests on the residuals of a least-squares fit: lack of fit against pure
+error, the Durbin–Watson test of first-order autocorrelation, and the
+Breusch–Pagan test of constant variance.
+
+#### Lack of fit
+When several rows share exactly the same predictor values, the scatter of
+their responses about their own mean estimates σ² without any assumption
+about the form of the model ("pure error"). The residual sum of squares
+splits as `SS_error = SS_lack-of-fit + SS_pure-error`, with
+
+```text
+SS_PE = Σ_groups Σ_i (y_gi − ȳ_g)²,      df_PE = n − m
+SS_LOF = SS_error − SS_PE,               df_LOF = df_error − df_PE
+F = (SS_LOF / df_LOF) / (SS_PE / df_PE) ~ F(df_LOF, df_PE)
+```
+
+where `m` is the number of distinct predictor settings (Draper & Smith,
+*Applied Regression Analysis*, 3rd ed., 1998, §2.1; NIST/SEMATECH
+e-Handbook §4.4.4.3). The test needs at least one repeated setting
+(`df_PE > 0`) and more distinct settings than parameters (`df_LOF > 0`).
+
+#### Durbin–Watson
+`d = Σ_{t≥2}(e_t − e_{t−1})² / Σ e_t²` for the residuals in row order
+(Durbin & Watson 1950, 1951). Under independent normal errors
+`d = εᵀMAMε / εᵀMε`, with `M` the residual projector and `A` the
+first-difference matrix, so `P(d ≤ d₀) = P(Σ (νᵢ − d₀) zᵢ² ≤ 0)`, where `νᵢ`
+are the `n − k` eigenvalues of `A` on the residual space and `zᵢ` are
+independent standard normals. For `n ≤ 400` this probability is computed
+exactly by Imhof's (1961) inversion formula; above that, `d` is taken as
+normal with its exact mean and variance
+`E d = tr(MA)/(n − k)`,
+`Var d = 2[(n − k) tr((MA)²) − (tr MA)²] / [(n − k)²(n − k + 2)]`
+(Durbin & Watson 1971), as in R's `lmtest::dwtest`.
+
+#### Breusch–Pagan
+Koenker's (1981) studentized form of the Breusch & Pagan (1979) test:
+the squared residuals are regressed on the model's predictor columns with
+an intercept and `LM = n R²` is referred to `χ²(q)`, `q` the number of
+predictor columns. It is robust to non-normal errors and matches R's
+`lmtest::bptest` default.
+
+- `const DURBIN_WATSON_EXACT_MAX_N`: Largest sample size for which the Durbin–Watson p-value is computed exactly (Imhof); larger samples use the normal approximation.
+- `struct LackOfFit`: Lack-of-fit test against pure error.
+- `fn lack_of_fit`: Split the residual sum of squares of a fit into lack of fit and pure error.
+- `enum DurbinWatsonMethod`: How a Durbin–Watson p-value was computed.
+- `struct DurbinWatson`: Durbin–Watson test of first-order autocorrelation of the residuals.
+- `fn durbin_watson`: Durbin–Watson test for the residuals `residuals` (in row order) of a least-squares fit of the predictor columns `x`, with or without an intercept.
+- `struct BreuschPagan`: Breusch–Pagan (Koenker studentized) test of constant residual variance.
+- `fn breusch_pagan`: Koenker's studentized Breusch–Pagan test: regress `e²` on the predictor columns `x` with an intercept; `LM = n R²` against `χ²(q)`.
+
+### `crates/stat-linear/src/robust.rs`
+
+Robust linear regression by M-estimation (Huber, "Robust estimation of a
+location parameter", *Ann. Math. Stat.* 35, 1964; Huber, *Robust
+Statistics*, 1981, §7; Venables & Ripley, *Modern Applied Statistics with
+S*, 4th ed., 2002, §6.5).
+
+`β̂` solves `Σ ψ((yᵢ − xᵢᵀβ)/s) xᵢ = 0` for
+* Huber's `ψ(u) = max(−k, min(k, u))`, `k = 1.345` by default (95%
+  efficiency at the normal), or
+* Tukey's bisquare `ψ(u) = u(1 − (u/c)²)²` for `|u| < c`, else 0,
+  `c = 4.685` by default (95% efficiency),
+
+by iteratively reweighted least squares with weights `w(u) = ψ(u)/u`,
+re-estimating the scale each iteration as the median absolute residual
+divided by 0.6745 (the MAD scale, consistent at the normal). Huber's fit
+starts from least squares; the bisquare, whose objective is not convex,
+starts from the Huber fit so that gross outliers already carry little
+weight. Iteration stops when the residuals change by less than 10⁻¹²
+relative to their size.
+
+**Standard errors** use Huber's (1981, §7.6) correction for the
+estimated scale: with `uᵢ = rᵢ/s`, `m = mean ψ′(uᵢ)`,
+`κ = 1 + p · var ψ′(uᵢ) / (n m²)` and `S = Σ (s ψ(uᵢ))² / (n − p)`,
+`Cov β̂ = (κ √S / m)² (XᵀX)⁻¹`; `t` tests and intervals use `n − p` df.
+
+- `enum RobustLoss`: The ψ function of an M-estimator.
+- `struct RobustRegressionOptions`: Settings of [`fit_robust_regression`].
+- `struct RobustFit`: A fitted robust regression.
+- `fn fit_robust_regression`: Fit a robust regression of `y` on `x` (plus an intercept).
+
 ### `crates/stat-linear/src/spline.rs`
 
 Regression spline bases: a continuous predictor expanded into the columns
@@ -12802,9 +15314,9 @@ the effects they are built from.
 - `fn stepwise_selection`: Select effects for `y` from the columns of `x`, where effect `i` occupies columns `effects[i]`.
 - `fn stepwise_selection_with_parents`: [`stepwise_selection`] where effect `i`'s parent effects are `parents[i]` (indices into `effects`), restricted by `options.heredity`.
 
-Test files: `method_comparison/tests.rs`, `stability/tests.rs`.
+Test files: `method_comparison/tests.rs`, `residual_tests/tests.rs`, `stability/tests.rs`.
 
-Integration tests: `curve_fitting_reference.rs`, `curve_forms.rs`, `manova_reference.rs`, `marginal_reference.rs`, `nonlinear_reference.rs`, `spline_reference.rs`.
+Integration tests: `curve_fitting_reference.rs`, `curve_forms.rs`, `manova_reference.rs`, `marginal_reference.rs`, `method_stability_reference.rs`, `nonlinear_reference.rs`, `quantile_robust_reference.rs`, `spline_reference.rs`.
 
 ## Crate `stat-mixed` (`crates/stat-mixed`)
 
@@ -13649,7 +16161,10 @@ covariance estimates of Celeux & Govaert (1995): EII `λ = tr W / (n p)`;
 VII `λₖ = tr Wₖ / (nₖ p)`; EEI `diag(W)/n`; VVI `diag(Wₖ)/nₖ`; EEE `W/n`;
 VVV `Wₖ/nₖ`. An optional ridge is added to every covariance diagonal
 (as `reg_covar` in scikit-learn) to keep the estimates positive
-definite. Iterations stop when the log-likelihood changes by less than
+definite. With [`MixtureOptions::relative_ridge`] it is scaled by each
+column's variance (by their mean for the spherical EII and VII, whose
+variance is shared by the columns), so that it does not depend on the
+columns' units. Iterations stop when the log-likelihood changes by less than
 `tolerance · (1 + |ℓ|)`.
 
 #### Starts
@@ -13937,7 +16452,7 @@ For each object `i`, conditional probabilities
 `β_i` found by bisection so that the perplexity `2^{H(P_i)}` (equivalently
 `exp` of the entropy in nats) equals the requested value. The joint
 affinities are `pᵢⱼ = (p_{j|i} + p_{i|j}) / (2n)`. The Barnes–Hut
-variant uses only the `⌊3·perplexity⌋` nearest neighbours of each object
+variant uses only the `⌊3·perplexity⌋ + 1` nearest neighbours of each object
 (exact search), giving a sparse `P`.
 
 #### Embedding
@@ -13995,7 +16510,7 @@ and `exp(−(x − min_dist)/spread)` beyond it (300 points on
 `[0, 3·spread]`). The start is the spectral layout: eigenvectors of the
 largest non-trivial eigenvalues of `D^{-1/2} W D^{-1/2}` (the smallest of
 the normalized graph Laplacian), scaled to a maximum absolute coordinate
-of 10 with N(0, 10⁻⁴²) noise, then rescaled to `[0, 10]` per axis; or
+of 10 with normal noise of SD 10⁻⁴, then rescaled to `[0, 10]` per axis; or
 seeded uniform noise on `[−10, 10]`. The cross-entropy between the two
 fuzzy sets is minimized by stochastic gradient descent: edge `(i, j)` is
 sampled every `max W / wᵢⱼ` epochs (edges below `max W / epochs` are
@@ -14016,7 +16531,7 @@ the seed (single-threaded SGD).
 
 Test files: `latent_class/tests.rs`, `mds/tests.rs`, `mixture/tests.rs`, `multiple_imputation/tests.rs`, `tsne/tests.rs`, `umap/tests.rs`.
 
-Integration tests: `distance_reference.rs`, `imputation_reference.rs`.
+Integration tests: `distance_reference.rs`, `imputation_reference.rs`, `kmeans_reference.rs`.
 
 ## Crate `stat-predictive` (`crates/stat-predictive`)
 
@@ -14189,6 +16704,61 @@ zero coefficient on that fold's path.
 - `fn fit_elastic_net`: Fit the elastic net path of `y` on the columns of `x`, with cross-validation.
 - `fn fit_elastic_net_at`: Fit at a single λ (standardized coefficients, original-scale intercept and coefficients).
 
+### `crates/stat-predictive/src/explain.rs`
+
+Explaining fitted models: how the prediction depends on each predictor,
+and how much each predictor moved one row's prediction.
+
+* **Partial dependence** (Friedman 2001, §8.2): the average prediction
+  when predictor `j` is set to `g` in every row,
+  `PD_j(g) = (1/n) Σᵢ f(g, x_{i,−j})`. **Individual conditional
+  expectation** curves (Goldstein, Kapelner, Bleich & Pitkin 2015) are
+  the terms of that average, one curve per row, `ICEᵢ(g) = f(g, x_{i,−j})`;
+  they show interactions the average hides. Centred ICE subtracts each
+  curve's value at the first grid point.
+* **Shapley values** (Shapley 1953; Štrumbelj & Kononenko 2014; Lundberg
+  & Lee 2017) split a prediction `f(x)` among the predictors:
+  `φⱼ = Σ_{S ⊆ N∖{j}} |S|! (p−|S|−1)! / p! · (v(S ∪ {j}) − v(S))`, with
+  `Σⱼ φⱼ = v(N) − v(∅)`. Two value functions are used:
+  * *interventional* (any model): `v(S)` is the mean prediction over a
+    background sample `B` with the predictors in `S` set to `x`'s values,
+    `v(S) = (1/|B|) Σ_{b∈B} f(x_S, b_{S̄})`. [`exact_shapley`] evaluates
+    all `2ᵖ` coalitions; [`sampled_shapley`] estimates the values from
+    random orderings of the predictors (each ordering adds the predictors
+    one at a time and credits each with the change it makes), taken in
+    antithetic pairs (an ordering and its reverse), with a Monte Carlo
+    standard error from the spread between pairs. Every ordering's
+    credits sum exactly to `f(x) − v(∅)`.
+  * *path-dependent* (trees): [`tree_shap`] is Lundberg, Erion et al.
+    (2020), Algorithm 2, which computes exactly, in polynomial time, the
+    Shapley values of `v(S) = E[f(x) | x_S]` with the expectation taken
+    over the tree's own training-row counts ("cover"): at a split on a
+    predictor outside `S` both branches are followed, weighted by the rows
+    that went each way. Sums of trees (forests, boosting) add the trees'
+    values.
+
+These functions are generic over how a row's predictor value is stored
+(`V`), and take the model as a prediction function over a batch of rows,
+so they work for any fitted model.
+
+- `type PredictBatch`: A batch prediction function: one prediction per row of predictor values.
+- `struct PartialDependence`: Partial dependence of one predictor, with its individual conditional expectation (ICE) curves.
+- `fn partial_dependence`: Partial dependence of predictor `feature` over `grid`, averaged over `rows` (each a vector of predictor values), with every row's ICE curve.
+- `fn numeric_grid`: Grid for a continuous predictor: its distinct values when there are at most `points` of them, otherwise `points` equally spaced values from the smallest to the largest.
+- `struct ShapleyValues`: Shapley values of one row's prediction.
+- `fn shapley_weight`: Shapley weight `s!
+- `const MAX_EXACT_PREDICTORS`: Most predictors [`exact_shapley`] accepts (2²⁰ coalitions).
+- `fn exact_shapley`: Exact interventional Shapley values of row `x` against `background`: every one of the `2ᵖ` coalitions `S` is valued as the mean prediction over the background rows with the predictors in `S` set to `x`'s values.
+- `fn sampled_shapley`: Interventional Shapley values of row `x` against `background`, estimated from `pairs` antithetic pairs of random orderings of the predictors (an ordering and its reverse).
+- `struct ShapNode`: A node of a tree for [`tree_shap`].
+- `fn tree_expected_value`: The mean output of a tree over its training rows: each leaf's value weighted by its share of the root's cover along its path.
+- `fn tree_shap`: Path-dependent TreeSHAP (Lundberg, Erion et al.
+- `fn cart_shap_nodes`: The nodes of the subtree of a CART tree for `alpha` (pruned nodes become leaves), each node's output the mean response, or the probability of `class` for a classification tree; covers are the training rows.
+- `fn cart_tree_shap`: Exact path-dependent Shapley values (TreeSHAP) of a CART tree's output for the row with predictor values `value(j)`, among `n_features` predictors: `(φ, expected output)`.
+- `fn forest_tree_shap`: TreeSHAP of a random forest's prediction (the mean response, or the probability of `class`): the mean of its trees' values.
+- `fn boosted_tree_shap`: TreeSHAP of a boosted model's score `score` (before the link: the prediction for a continuous response, the log-odds of the second class for two classes, a class's score for several): the sum of its trees' values, the expected score including the starting score.
+- `fn even_sample`: Rows chosen evenly through `rows` (every `rows.len() / k`-th one), at most `k` of them: a deterministic sample for background and explained rows.
+
 ### `crates/stat-predictive/src/forest.rs`
 
 Random forests (Breiman, *Machine Learning* 45, 2001): many unpruned
@@ -14292,6 +16862,8 @@ Predictive modelling:
 * [`boost`]: gradient-boosted trees (squared, absolute, logistic and
   multinomial losses; histogram splits, Newton leaves, subsampling and
   early stopping);
+* [`explain`]: partial dependence and ICE curves, interventional Shapley
+  values (exact or sampled) and path-dependent TreeSHAP;
 * [`elastic_net`]: lasso, ridge and elastic net regression by coordinate
   descent along a path of penalties, the penalty chosen by k-fold
   cross-validation;
@@ -14630,7 +17202,7 @@ scored on the fold.
 - `fn fit_tree`: Grow a tree on `rows` (positions in `features` and `target`) and compute its pruning sequence.
 - `struct CrossValidation`: Cross-validated error of each step of a tree's pruning sequence.
 - `fn cross_validate_pruning`: `folds`-fold cross-validation of `tree`'s pruning sequence (`tree` was grown on `rows` with `options`).
-- `fn choose_step`: The step to keep given each step's held-out `(error, standard error)`: the lowest error, or with `one_se`, the smallest tree (latest step) whose error is within one standard error of the lowest (Breiman et al.
+- `fn choose_step`: The step to keep given each step's held-out `(error, standard error)`: the lowest error (the smallest such tree on ties), or with `one_se`, the smallest tree (latest step) whose error is within one standard error of the lowest (Breiman et al.
 
 ### `crates/stat-predictive/src/validation.rs`
 
@@ -14656,7 +17228,7 @@ always give the same roles.
 - `fn grouped_roles`: Random roles given to whole groups (`groups[i]` is row `i`'s group): the shares count groups, and every row of a group gets the group's role.
 - `fn fold_assignment`: Fold of each of `n` rows for `folds`-fold cross-validation: a random permutation dealt round-robin, so fold sizes differ by at most one.
 
-Integration tests: `gaussian_process_reference.rs`, `mars_reference.rs`, `neural_reference.rs`.
+Integration tests: `cancel.rs`, `explain_reference.rs`, `gaussian_process_reference.rs`, `mars_reference.rs`, `neural_reference.rs`, `seeded_reproducibility.rs`, `sklearn_reference.rs`.
 
 ## Crate `stat-quality` (`crates/stat-quality`)
 
@@ -15140,9 +17712,6 @@ divisor.
 - `enum ChartKind`: Which set of charts.
 - `enum SubgroupUse`: Whether a chart kind plots individual values, subgroups, or either.
 - `struct ChartPair`: A location chart and its companion dispersion chart.
-- `fn consecutive_subgroups`: Split `values` into consecutive subgroups of `size`.
-- `fn mean_and_range_chart`: X̄ and R charts.
-- `fn mean_and_sd_chart`: X̄ and S charts.
 - `fn individuals_chart`: Individuals and moving range (span 2) charts.
 
 ### `crates/stat-quality/src/constants.rs`
@@ -15697,6 +18266,7 @@ fewer than two readings, constant readings (continuous), and the
 boundary cases above are errors; a quantile outside `(0, 1)` is an error.
 
 - `enum CountFamily`: A distribution family for counts or positive samples.
+- `const MAX_SAMPLES_TAKEN`: Most samples taken in one reading of positives.
 - `struct CountFit`: A fitted count or positive-sample distribution.
 - `fn fit_counts`: Maximum-likelihood fit of a count family to `counts` (whole numbers of zero or more).
 - `fn fit_positives`: Maximum-likelihood fit of the binomial or beta-binomial to `positives` out of `trials` samples taken per reading.
@@ -16779,6 +19349,7 @@ so the statistic is used to compare fits on the same data.
 - `struct LifeData`: A validated set of life observations.
 - `struct TurnbullInterval`: One innermost interval of Turnbull's estimate with its probability.
 - `struct NonparametricEstimate`: Turnbull's nonparametric estimate of the failure-time distribution.
+- `struct CdfLookup`: `F̂` of a [`NonparametricEstimate`] with its cumulative probabilities summed once ([`NonparametricEstimate::lookup`]).
 - `fn turnbull`: Turnbull's (1976) self-consistent nonparametric estimate (see the module docs).
 - `fn censored_anderson_darling`: The Anderson–Darling distance between the nonparametric estimate and a fitted distribution (see the module docs).
 
@@ -17264,7 +19835,7 @@ Escobar ch. 20).
 - `fn demonstration_pass_probability`: Probability that a plan passes when the true reliability at the target time is `true_reliability` (its operating characteristic).
 - `fn standardized_quantile`: Standardized `p` quantile `w_p` of the log-life distribution: smallest extreme value `ln(−ln(1 − p))` (Weibull) or `Φ⁻¹(p)` (lognormal).
 - `fn location_scale_information`: Per-unit Fisher information `[I_μμ, I_μσ, I_σσ]` (times `σ²`) of a log-location-scale distribution under type I censoring at standardized time `zeta` (`f64::INFINITY` for none).
-- `fn percentile_variance_factor`: `V` with `Var(ln t̂_p) ≈ σ²V/n` for a sample of `n` units censored when a fraction `censored_fraction_failing` of them is expected to have failed (1 for no censoring).
+- `fn percentile_variance_factor`: `V` with `Var(ln t̂_p) ≈ σ²V/n` for a sample of `n` units censored when a fraction `fraction_failing` of them is expected to have failed (1 for no censoring).
 - `struct EstimationSetup`: Inputs of an estimation plan.
 - `struct EstimationPlan`: An estimation plan's answer.
 - `struct AcceleratedSetup`: Planning values of an accelerated life test.
@@ -17743,7 +20314,7 @@ in integers so its argument stays accurate for large `k`.
 
 Both are `O(n log n)`. Accuracy is checked against NumPy (`pocketfft`)
 for lengths 1–64, primes and large composite sizes in
-`tests/fft_reference.rs`.
+`tests/reference.rs`.
 
 - `const MAX_DIRECT_RADIX`: Largest prime factor handled by the mixed-radix recursion; lengths with a larger prime factor use Bluestein's algorithm.
 - `struct FftPlan`: A precomputed transform of one length, for applying the same size many times (as in Welch's method and spectrograms).
@@ -17796,7 +20367,7 @@ reflection `2x₀ − x_{k}`, starts each pass from the steady state of a step
 of the edge value, filters forwards, then backwards, and trims the
 padding (Gustafsson 1996, *IEEE Trans. Signal Processing* 44(4); the
 conventions of SciPy's `sosfiltfilt` and `filtfilt`, which
-`tests/filter_reference.rs` checks).
+`tests/reference.rs` checks).
 
 #### FIR design
 The windowed-sinc method: the ideal impulse response
@@ -18405,7 +20976,7 @@ centres `(L/2 + j(L − D))/f_s`.
 
 These follow the conventions of SciPy's `scipy.signal.periodogram`,
 `welch` and `spectrogram` (with `boundary=None, padded=False`), against
-which `tests/spectrum_reference.rs` checks them.
+which `tests/reference.rs` checks them.
 
 - `enum Detrend`: Trend removed from the signal (or from each segment) before the transform.
 - `enum Sides`: Which frequencies are reported.
@@ -18450,7 +21021,7 @@ with the reconstruction filters and keeps the samples aligned with the
 original (`2·len − F + 2` of them for symmetric and zero extension). These
 are the conventions of PyWavelets (`dwt`, `idwt`, `wavedec`, `waverec`
 with modes `symmetric`, `zero` and `periodization`), against which
-`tests/wavelet_reference.rs` checks every wavelet.
+`tests/reference.rs` checks every wavelet.
 
 The orthogonal families are Haar, Daubechies' extremal-phase `dbN`
 (N vanishing moments, `F = 2N`), the least-asymmetric symlets `symN` and
@@ -18621,8 +21192,6 @@ statistical software: Part I", *The American Statistician* 52(4)).
 - `enum Difficulty`: NIST's three-level difficulty rating.
 - `struct CertifiedValues`: Certified regression results for one dataset.
 - `struct LinearRegressionDataset`: One linear-regression reference problem.
-- `const MAX_LRE`: Maximum LRE reported: certified values carry 15 significant digits.
-- `fn log_relative_error`: Log relative error of `computed` against `certified`, capped at [`MAX_LRE`].
 
 ### `crates/stat-strd/src/nist_format.rs`
 
@@ -18695,7 +21264,7 @@ published listings.
 - `struct UnivariateDataset`: One univariate reference dataset.
 - `fn univariate_datasets`: The bundled univariate datasets, ordered by difficulty.
 
-Integration tests: `anova_certified.rs`, `nls_certified.rs`, `ols_certified.rs`, `summarize_certified.rs`, `univariate_certified.rs`.
+Integration tests: `anova_certified.rs`, `nls_certified.rs`, `ols_certified.rs`, `summarize_certified.rs`, `univariate_certified.rs`, `wilkinson_quiz.rs`.
 
 ## Crate `stat-text` (`crates/stat-text`)
 
@@ -18804,8 +21373,8 @@ placed at `(U Σ)_{d·}` and term `t` has loadings `V_{t·}`; documents with
 similar mixes of terms lie close together even when they share few exact
 words. The share of `‖A‖²_F` carried by dimension `i` is `σᵢ² / ‖A‖²_F`.
 
-When the smaller side of `A` has at most [`EXACT_LIMIT`] rows or columns
-the full decomposition is computed (one-sided Jacobi,
+When the smaller side of `A` has at most [`EXACT_LIMIT`] rows or columns,
+and `A` has at most [`EXACT_CELLS`] cells, the full decomposition is computed (one-sided Jacobi,
 [`stat_core::svd::svd`]). Larger matrices use the randomized subspace
 iteration of Halko, Martinsson & Tropp (2011), "Finding structure with
 randomness", *SIAM Review* 53(2), Algorithm 4.4: a Gaussian test matrix
@@ -18820,6 +21389,7 @@ Each dimension's sign is fixed so that its largest term loading (in
 absolute value) is positive, so results do not depend on the method.
 
 - `const EXACT_LIMIT`: Largest smaller side of the matrix decomposed exactly.
+- `const EXACT_CELLS`: Most cells (documents × terms) decomposed exactly: a dense copy of a tall matrix with a small vocabulary would otherwise take hundreds of megabytes and a Jacobi decomposition of `T²·D` work per sweep.
 - `struct SemanticSpace`: A fitted latent semantic space.
 - `fn latent_semantic_analysis`: Fit `dimensions` dimensions to the sparse rows of a `D × n_terms` matrix.
 
@@ -19503,6 +22073,23 @@ one for σ²: `AIC = −2ℓ + 2(p+1)`, `AICc = AIC + 2(p+1)(p+2)/(n−p−2)`,
 `BIC = −2ℓ + (p+1) ln n`. The reported residual variance (also used for
 forecast intervals) is `σ² = SSE/(n − p)`.
 
+- `enum ErrorType`: Form of the error term of an ETS model.
+- `enum TrendType`: Form of the trend component.
+- `enum SeasonalType`: Form of the seasonal component.
+- `struct EtsSpec`: One model of the ETS(error, trend, seasonal) taxonomy.
+- `struct SmoothingParameters`: Smoothing parameters of a fitted model.
+- `struct StateVector`: A state vector: level, slope and seasonal states.
+- `struct ParameterBounds`: Bounds of the parameter search.
+- `struct EtsOptions`: Options for [`fit_ets`].
+- `struct Accuracy`: In-sample accuracy of the one-step forecasts, from `d_t = y_t − μ_t`.
+- `struct EtsFit`: A fitted ETS model.
+- `fn fit_ets`: Fit an exponential smoothing model by maximum likelihood.
+- `struct SelectionOptions`: Options for [`select_ets`].
+- `struct EtsCandidate`: One candidate of an automatic selection.
+- `struct EtsSelection`: Result of [`select_ets`].
+- `fn candidate_models`: The models [`select_ets`] considers for a series, in the order tried.
+- `fn select_ets`: Fit every allowed ETS model ([`candidate_models`]) and keep the one with the smallest AICc (Hyndman et al.
+
 ### `crates/stat-timeseries/src/smoothing/recursion.rs`
 
 The state recursion of the innovations state-space models.
@@ -19726,7 +22313,7 @@ Integration tests: `arima_reference.rs`, `decompose_reference.rs`, `extreme_valu
 
 Graph canvas engine: variable encodings, faceting, axis scales and composable chart elements (points, fit lines, smoothers, box plots), with optional egui_plot rendering.
 
-Dependencies: `ab_glyph`, `egui`, `egui_plot`, `miniz_oxide`, `png`, `stat-core`, `stat-data`, `stat-inference`, `stat-linear`, `stat-multivariate`, `stat-quality`, `tiny-skia`.
+Dependencies: `ab_glyph`, `egui`, `egui_plot`, `miniz_oxide`, `png`, `stat-core`, `stat-data`, `stat-inference`, `stat-linear`, `stat-multivariate`, `stat-quality`, `tiny-skia`, `unicode-normalization`.
 
 ### `crates/stat-viz/src/axes.rs`
 
@@ -19761,7 +22348,6 @@ entry for them ends in "(right axis)".
 - `struct AxisBreak`: A stretch of a continuous axis that is left out, in data units.
 - `fn break_map`: Drawn position of `v` with the stretch `(lo, hi)` removed: unchanged up to `lo`, `hi − lo` lower from `hi` on, NaN inside.
 - `fn break_clamp`: [`break_map`] for areas: values inside the break go to its edge.
-- `fn break_unmap`: The value drawn at position `u` of a broken axis (the inverse of [`break_map`]; the break point itself reads as its lower end).
 - `struct GraphAxes`: Titles, breaks, markup and the plot style of a graph (what its Plot settings set).
 - `type Gap`: The map of a broken axis ([`crate::axis_breaks::BrokenAxis`]).
 - `struct RightAxis`: Everything drawn against the right axis.
@@ -19974,6 +22560,15 @@ draws: coloured bands, lines, their labels and the colour-bar key.
 - `struct ContourDrawing`: Everything a contour map draws, in plot coordinates.
 - `fn draw_contours`: What `field` draws in `style`: about `default_levels` levels (unless the style sets a number) at round values over the surface's range or the style's fixed range, filled bands coloured at their middle values (the outer bands at the middle between the range's end and the nearest level), lines and …
 
+### `crates/stat-viz/src/dark_page.rs`
+
+A graph drawn for a dark screen: the same figure as the saved one, on a
+dark page. The page, its ink and its rules swap for dark counterparts and
+the data's fixed colors map as they do on the desktop's dark canvas
+([`crate::palette::for_dark`]). Files keep their white page.
+
+- `const DARK_PAGE`: The dark page.
+
 ### `crates/stat-viz/src/density.rs`
 
 Density estimates for graph layers: one- and two-dimensional Gaussian
@@ -20001,7 +22596,8 @@ Every function is total: degenerate input gives `None` or empty output.
 - `struct Grid`: Values of a function on a regular grid: `z[j * xs.len() + i]` at `(xs[i], ys[j])`.
 - `fn kde_2d`: Two-dimensional Gaussian product-kernel density of the points `(x, y)` with weights, on an `nx × ny` grid spanning the data plus three bandwidths on each side.
 - `fn mass_thresholds`: Density thresholds whose superlevel sets hold the given fractions of the grid's total mass (each in (0, 1)), in the order given.
-- `fn contour_segments`: Line segments of the contour `z = level` by marching squares.
+- `fn cell_edge_pairs`: The edges one marching-squares cell's contour of `level` joins.
+- `fn grid_isoline_segments`: Line segments of the contour `z = level` of `field` (the joined lines of [`crate::contour::ContourField::isolines`], two points per segment).
 - `fn mean_and_covariance`: Weighted mean vector and covariance matrix `[sxx, sxy, syy]` of the finite points, with divisor `Σw − 1` (frequency weights).
 - `fn density_ellipse`: The bivariate-normal density ellipse holding probability `level` for the points' mean and covariance, as a closed outline of `points` vertices (the last repeats the first), with the sample correlation.
 
@@ -20012,7 +22608,9 @@ Aggregation layers: bar charts, line charts and heat maps.
 - `enum BarLayout`: How the bars of several subgroups share a position.
 - `struct BarElement`: Bars of a statistic of the vertical variable (or of the count of rows, when there is no vertical column) at each horizontal position, per subgroup: side by side, stacked, or stacked to 100%.
 - `enum LineConnect`: What a line chart connects.
-- `struct LineElement`: Lines per subgroup joining rows in table order (a run chart), rows in order of x, or a statistic at each horizontal position (with markers).
+- `enum LineFill`: What is shaded under a line chart.
+- `struct LineElement`: Lines per subgroup joining rows in table order (a run chart), rows in order of x, or a statistic at each horizontal position (with markers), optionally shaded to zero or stacked as areas.
+- `fn stack_lines`: Stack `lines` (data units, keyed by subgroup) at the union of their horizontal positions: for each subgroup in order, the curve below it and its top, `(x, lower, upper)` in data units.
 - `struct HeatmapElement`: A heat map: one cell per pair of categories across and up, shaded light to dark by the number of rows (frequency-weighted) or, with a continuous color column, by a statistic of its values; optionally labelled.
 
 ### `crates/stat-viz/src/element/annotation.rs`
@@ -20055,7 +22653,6 @@ Significance brackets between compared categories.
 - `const STAR_KEY`: The key to the stars, as written under a graph with brackets.
 - `fn star_key`: The key to the stars for `thresholds`.
 - `struct BracketComparison`: One comparison of two categories.
-- `fn bracket_tiers`: The tier (0 = lowest) of each interval `(lo, hi)` so that intervals in one tier never overlap or touch: intervals are taken shortest first (ties left to right), each into the lowest tier where it meets no interval already there.
 - `struct BracketElement`: Significance brackets: for categories across and a continuous column up, compares the categories' means with a multiple-comparison procedure ([`BracketTest`]: Tukey–Kramer by default, Games–Howell, Holm-adjusted t, or Dunnett against the first category) and draws a bracket above the data between …
 - `fn place_brackets`: Heights of brackets over spans `(first, second)` whose data reach `tops` (the tallest point under each span): each sits `gap` above its own top, and is raised to `step` above every bracket already placed over a span it overlaps or touches, so it arches over them.
 
@@ -20066,6 +22663,22 @@ violin plots.
 
 - `struct BoxPlotElement`: Tukey box plots of the vertical variable at each level of a categorical horizontal axis (or of the whole panel when there is no horizontal variable), one per subgroup side by side: a box from Q1 to Q3 with the median, whiskers to the furthest points within the fences, and the points beyond them a…
 - `struct ViolinElement`: Violin plots: the kernel density of the vertical variable at each level of a categorical horizontal axis, mirrored about the slot centre, each scaled to the slot's width (so shapes compare, not areas).
+
+### `crates/stat-viz/src/element/ecdf.rs`
+
+Empirical cumulative distribution function of the horizontal column.
+
+For values x₍₁₎ ≤ … ≤ x₍ₙ₎ with frequencies f₍ᵢ₎ the step function is
+F̂(x) = Σ_{x₍ᵢ₎ ≤ x} f₍ᵢ₎ / Σ f₍ᵢ₎, drawn per subgroup in its color. The
+optional band is the Dvoretzky–Kiefer–Wolfowitz simultaneous band with
+Massart's constant: F̂(x) ± ε, ε = √(ln(2/α) / (2n)), clipped to [0, 1]
+(Massart 1990, *Ann. Probab.* 18(3), 1269–1283), which covers the whole
+true distribution function with probability at least 1 − α. Weights are
+not used (as in histograms); frequencies count rows.
+
+- `struct EcdfElement`: An empirical CDF per subgroup, optionally with a simultaneous confidence band.
+- `fn ecdf_steps`: The steps of one subgroup: distinct sorted values with the cumulative proportion at and after each, and the total frequency.
+- `fn dkw_epsilon`: Half-width of the DKW band at coverage `level` for `n` observations.
 
 ### `crates/stat-viz/src/element/fit.rs`
 
@@ -20200,7 +22813,8 @@ feature, `Element::render` draws it straight into an `egui_plot` plot.
   and vector-field charts. A scatterplot matrix uses the usual elements, with the
   one-variable ones on its diagonal and the others off it.
 
-- `enum ElementKind`: The kinds of element.
+- `enum ColorMarks`: What a graph draws in its colour column's colours (see [`GraphSpec::color_marks`]), which decides how the key shows each colour.
+- `enum ElementKind`: One kind of graph element (a layer or a whole-panel chart form).
 - `trait Element`: A layer of a graph.
 - `struct GraphSpec`: A whole graph: encodings, axis options and the active elements with their settings (what a graph canvas saves).
 - `enum LegendPlacement`: Where a graph's key is placed.
@@ -20278,7 +22892,9 @@ light grid lines, tick labels, axis titles on the outer panels and any
 panel headers), the marks clipped to each panel, and the key below. Text
 is set in Helvetica, or Times for a serif figure ([`PlotFont`]): PDF and
 EPS use the standard fonts without embedding (characters outside their
-Latin-1 set are spelled out, e.g. `≤` → `<=`), SVG names the font and its
+Latin-1 set are spelled out, e.g. `≤` → `<=` and `C⁺` → `C+`, accented
+letters lose their accents, and scripts with no Latin form, such as
+Cyrillic or Chinese, print as `?`), SVG names the font and its
 common stand-ins, and PNG draws the metric-compatible Liberation Sans or
 Liberation Serif.
 
@@ -20294,7 +22910,27 @@ translucent colors are blended with white.
 - `type PanelView`: The visible range of each panel: `([x_min, x_max], [y_min, y_max])`.
 - `fn panel_views`: Each panel's view from shared ranges (with optional overrides by axis name, as set by dragging the axes on screen).
 - `fn equal_aspect_view`: `view` widened about its centre along one axis so that a `width` × `height` area shows one unit the same length across and up.
+- `fn aspect_view`: `view` widened about its centre along one axis so that a `width` × `height` area shows `aspect` times as many horizontal units per point as vertical ones (the Equal scale setting's [`crate::axis_settings::PlotAxes::data_aspect`]; 1 for one unit the same length across and up).
 - `fn cmyk`: Device CMYK of an sRGB colour by the simple complement rule (no colour profile): K = 1 − max(R, G, B), and C = (1 − R − K) / (1 − K), likewise M and Y, so black is K alone and white is no ink.
+- `fn nice_ticks`: About `target` round tick values (steps of 1, 2, 2.5 or 5 × 10ⁿ, as on screen) in `lo ..= hi`.
+- `fn nice_tick_labels`: [`nice_ticks`] with their labels: [`format_value`]'s compact form when it reads back as the tick, else as many digits as the step needs (ticks 2.5 apart from 1000 read 1002.5, not a rounded 1002).
+- `fn broken_axis_ticks`: Ticks of a broken axis at their broken positions within the shown range `lo..=hi`: each piece between breaks gets nice ticks of its own on its own scale (steps of 1, 2, 2.5 or 5 × 10ⁿ on a linear piece), about `target` in all shared by length; ticks just above a cut that would crowd the piece bel…
+- `fn axis_tick_labels`: Ticks of `axis` within `lo..=hi` (drawn units) with their labels: about `target` nice values on linear and date axes, level positions on a categorical axis, nice data values on a transformed scale.
+- `struct Figure`: Page settings of an exported figure.
+- `struct GridRules`: Which grid rules an exported graph draws at the major ticks.
+- `fn export_graph`: Draw the whole graph with the default grid (horizontal rules only) and return the file's bytes.
+- `fn export_graph_with_grid`: [`export_graph`] with the grid rules the graph shows on screen.
+- `struct RightView`: The right axis of an exported graph with the range it shows.
+- `fn export_graph_full`: The whole graph as drawn on screen: grid rules, the right axis (when the graph has one), the user's titles and axis breaks from [`GraphSpec::axes`], with math markup set as on screen.
+- `fn export_graph_dark`: [`export_graph_full`] for a dark screen: the same picture on a dark page ([`crate::dark_page`]), for showing, not for files.
+- `fn matrix_figure_height`: The height of a graph figure `width` points wide at which a scatterplot matrix's square plots take the full width (title, key and the axes' room included), or `None` for any other graph, which takes the height it is given.
+- `struct ChartPanel`: One plot of a chart figure ([`export_chart`]): marks in data coordinates with their axes.
+- `struct PanelImage`: A bitmap placed in a [`ChartPanel`]'s data coordinates.
+- `struct Label`: Text at a point of a [`ChartPanel`], with its own size and alignment.
+- `fn export_chart`: Draw chart panels stacked top to bottom on one page, with a shared key below, and return the file's bytes.
+- `fn export_chart_grid`: Draw chart panels in a grid of `columns` columns (filled row by row), with a shared key below; otherwise as [`export_chart`].
+- `fn summary_table`: The graph's underlying numbers as a table (header row first): for each panel, horizontal position and subgroup, the number of rows and the count-weighted mean, standard deviation, minimum, median and maximum of the vertical values in data units (counts only without a vertical column).
+- `fn to_tsv`: `table` as tab-separated text (tabs and line breaks in cells become spaces).
 
 ### `crates/stat-viz/src/export_axes.rs`
 
@@ -20337,6 +22973,8 @@ tanh floor ceil round min max pow`; `log(v)` is the natural log and
 - `enum Op`: A binary operator.
 - `enum Func`: A built-in function.
 - `struct ParseError`: Why an expression could not be read.
+- `const MAX_FORMULA_LENGTH`: Longest formula accepted, in characters: the tree built, evaluated and dropped recursively stays far from the stack's limit.
+- `const MAX_FORMULA_DEPTH`: Deepest nesting of parentheses, signs and powers accepted.
 
 ### `crates/stat-viz/src/figure_page.rs`
 
@@ -20366,7 +23004,9 @@ point size; a drawing made for a larger cell is shrunk with its text.
 - `enum PanelLetters`: How panels are lettered, in reading order.
 - `struct PageLayout`: The page: its size, the grid of cells and the lettering.
 - `struct PageOutput`: How a page is written.
-- `fn pixel_size`: Size in pixels of a `width` × `height` point page at `dpi`.
+- `const MAX_PNG_PIXELS`: Most pixels a PNG figure or page holds (150 million, 600 MB while it is drawn): an A4 page fits at 1200 pixels per inch.
+- `fn fitting_dpi`: The resolution a `width` × `height` point PNG is drawn at when `dpi` is asked: `dpi` kept within 36–1200, and lowered so the picture holds at most [`MAX_PNG_PIXELS`].
+- `fn pixel_size`: Size in pixels of a `width` × `height` point page at `dpi` (as [`fitting_dpi`] lowers it for very large pictures).
 - `struct Drawing`: A figure kept as its drawing operations (made by drawing it in the [`VectorFormat::Drawing`] format), so it can be placed on a page.
 - `fn export_page`: The page as a file in `output.format`, with panel `i` spanning `spans[i]` columns and showing `drawings[i]` (`None` leaves the cell empty but still lettered).
 - `fn export_figure`: One figure on a page of its own, `width` × `height` points: `drawing` scaled (up or down) to fit, keeping its proportions, and centred.
@@ -20435,7 +23075,7 @@ rows, and parts holding selected rows are outlined.
 
 - `struct FlowSettings`: Settings of a Sankey or chord diagram.
 - `struct NetworkSettings`: Settings of a network.
-- `const MAX_NODES`: Most nodes a network lays out.
+- `const MAX_NODES`: Most nodes a network lays out, and most categories a chord diagram or a Sankey stage draws.
 - `struct FlowNode`: A node of a flow chart.
 - `struct FlowLink`: A flow, ribbon or edge.
 - `struct FlowGeometry`: What a flow chart panel draws.
@@ -20623,6 +23263,9 @@ still be shown on top, and box and click selection work as usual.
 
 - `struct TreemapSettings`: Settings of a treemap.
 - `enum GraphForm`: The form of a graph.
+- `const MARGIN_SHARE`: Share of the height (top row) and width (right column) that the margin histograms of [`GraphForm::Margins`] take.
+- `fn build_margins_frame`: The frame of a scatter plot with marginal histograms: the scatter of the first horizontal against the first vertical column (row 1, column 0), the horizontal column's histogram above it ([`PanelExtra::MarginTop`], same horizontal axis) and the vertical column's histogram to its right ([`PanelExtr…
+- `struct MarginHistogramElement`: The histograms of [`GraphForm::Margins`]: on the top margin panel a histogram of the horizontal column, on the right one a histogram of the vertical column with its bars running across (bins as [`crate::HistogramElement`] chooses them; subgroups overlaid).
 - `fn squarify`: Lay out `values` (all positive) in `rect` (`[x0, y0, x1, y1]`) by the squarified algorithm, in the given order (callers sort descending).
 - `fn build_treemap_frame`: The frame of a treemap: one panel whose tiles nest the levels of the horizontal-shelf columns; each row's point sits at the centre of its innermost tile (for selection).
 - `struct TreemapElement`: Draws the tiles of a treemap panel.
@@ -20742,6 +23385,10 @@ one.
 
 - `const MAX_SPLINE_POINTS`: Most distinct locations a thin-plate spline is fitted to (the fit costs `O(n³)`); larger data sets use the triangulation.
 - `struct ScatteredPoints`: Scattered observations, merged where they share a location.
+- `fn delaunay`: The Delaunay triangulation of `points`: counter-clockwise triangles of location indices covering their convex hull.
+- `struct LinearSurface`: The piecewise-linear surface over the Delaunay triangulation of the data.
+- `enum SplineSmoothing`: How much a thin-plate spline smooths.
+- `struct ThinPlateSpline`: A fitted thin-plate spline.
 
 ### `crates/stat-viz/src/layer.rs`
 
@@ -20775,7 +23422,6 @@ color, size, shape or subgroup) to panels of drawable marks.
 * [`figure_page`] — several figures on one page with panel letters.
 * [`filter`] — a graph's own row filter (show, analyse, select).
 * [`scale`] — linear, log and square-root axis scales.
-* [`forms`] — treemaps and parallel coordinates.
 * [`cluster_map`], [`estimation`], [`flows`] — clustered heat maps,
   estimation plots, Sankey and chord diagrams and networks.
 * [`forms`] — whole-panel chart forms: treemaps, parallel coordinates,
@@ -20807,6 +23453,8 @@ color, size, shape or subgroup) to panels of drawable marks.
 Nothing here depends on a GUI unless the `egui` feature is enabled, so
 every computation is unit tested headlessly.
 
+- `const MAX_EXPANDED_FREQUENCY`: Most values that frequencies may expand to where a layer repeats each value by its frequency (significance brackets, estimation plots): 10 million, 80 MB.
+
 ### `crates/stat-viz/src/loess.rs`
 
 Locally weighted regression (LOESS; Cleveland, "Robust Locally Weighted
@@ -20824,6 +23472,7 @@ degrees of freedom (Cleveland & Grosse's lookup degrees approximated by
 
 - `fn loess`: LOESS curve of `y` on `x` at `points` x across the data, with smoothing span `span` (fraction of the observations in each local fit, at least enough for the local polynomial), local `degree` 1 or 2, observation weights `weight` (empty: 1 each), and a `level` confidence band when there are residua…
 - `fn loess_with_frequencies`: [`loess`] where row `i` also stands for `freq[i]` identical observations (empty: 1 each; rows whose frequency is not positive are left out), so a row of frequency 2 gives the same curve and band as the row listed twice: the span counts observations, `σ̂² = Σ fᵢwᵢrᵢ² / (Σfᵢ − ν)` and the band has …
+- `fn loess_fit`: [`loess_with_frequencies`] with the band only when `level` is given: without it the residual variance and the trace (up to 1,500 further local fits) are not computed, and `equivalent_df` is 0.
 
 ### `crates/stat-viz/src/math_text.rs`
 
@@ -20890,6 +23539,7 @@ steadily, so order reads in grayscale too.
 - `const EXCLUDED`: Excluded rows.
 - `const SELECTED`: Selection rings.
 - `const FIT`: Fit lines when nothing else colors them.
+- `const SETTING`: A factor's setting in a Response Explorer (its vertical line): a neutral ink of its own, apart from points, fits, intervals and selection.
 - `const SMOOTH`: Smoother curves when nothing else colors them.
 - `const BOX`: Box outlines when nothing else colors them.
 - `const INCREASE`: Increases in a waterfall chart (the palette's bluish green).
@@ -20897,6 +23547,7 @@ steadily, so order reads in grayscale too.
 - `const REFERENCE`: Reference lines added by the user, unless given a color of their own.
 - `const REFERENCE_BAND`: Reference bands added by the user, unless given a color of their own (drawn translucent).
 - `fn for_dark`: The colors above as drawn on a dark canvas: each fixed color of the light appearance maps to a lighter counterpart with the same alpha, as does the first categorical color (a blue too dark for the dark canvas); any other color (the other categorical levels, the ramp, user choices) is kept.
+- `const NODE_FILL`: Fill of a diagram's node boxes (decision trees).
 - `fn level_style`: Color and shape of categorical level `i`.
 - `fn ramp`: The sequential ramp at `t ∈ [0, 1]`.
 - `const DIVERGING_LIGHT`: Ends and middle of the diverging ramp on a light canvas: blue for −1, a light neutral for 0, vermillion for +1 (Okabe & Ito hues, darkened).
@@ -20981,6 +23632,7 @@ Drawing [`Layer`]s with `egui_plot` (feature `egui`).
 - `fn draw_layer`: Draw every mark of `layer` into `plot` in the light appearance.
 - `fn draw_layer_in`: Draw every mark of `layer` into `plot`, in the dark appearance when `dark`: fixed palette colors take their dark counterparts ([`crate::palette::for_dark`]) and filled points get a soft halo.
 - `fn draw_layer_with`: [`draw_layer_in`], reading one-line text labels as math markup when `markup` is set ([`crate::math_text`]).
+- `fn draw_layer_keyed`: [`draw_layer_with`] with `revision` (such as the table's revision) added to the key of a cached point picture, so a large cloud is drawn again after any edit, not only one that changes the sampled points.
 - `fn text_align`: How a text mark's anchor point maps onto its text box.
 - `struct FillMesh`: Convex polygons in their colours as one triangle mesh in plot coordinates (the bands of a filled contour map), built once and drawn with [`fill_item`].
 - `fn fill_item`: A plot item drawing `mesh`.
@@ -21044,6 +23696,7 @@ never NaN or a panic.
 - `fn poly_fit_weighted`: Weighted least-squares polynomial fit.
 - `struct SmoothingSpline`: The cubic smoothing spline: the function `g` minimizing `Σ wᵢ (yᵢ − g(xᵢ))² + λ ∫ g''(t)² dt`, a natural cubic spline with knots at the distinct x (Reinsch 1967; Green & Silverman, *Nonparametric Regression and Generalized Linear Models*, 1994, §2.3).
 - `const MAX_BAND_KNOTS`: Most distinct x for which a smoother's confidence band is computed.
+- `const MAX_SPLINE_KNOTS`: Most knots a smoothing spline keeps from rank groups: past this many distinct x, neighbouring x are merged in groups of about equal count (observations merged into weighted means at their weighted mean x).
 - `struct SmoothFit`: A smoothed curve with its optional confidence band.
 
 ### `crates/stat-viz/src/summary.rs`
@@ -21061,6 +23714,8 @@ the frequency-expanded sample.
 - `enum ErrorBars`: Error interval drawn around a mean.
 - `enum ErrorBarDirection`: Which side of the mean error bars reach.
 - `struct ErrorBarLook`: How error bars are drawn.
+- `enum ValueLabel`: A number that can be written beside a summary mark (a summary point or a bar): the plotted statistic, or a standard summary of the same group.
+- `struct ValueLabels`: Which numbers are written beside each summary mark, and how they are rounded.
 - `type Obs`: One observation of a group: value, frequency, weight.
 - `fn summarize`: The statistic of a group (`None` when it has no usable observation, or fewer than two for a standard deviation).
 - `fn error_interval`: The error interval `(low, high)` around the group's mean, or `None` for [`ErrorBars::None`] or with fewer than two observations.
@@ -21103,10 +23758,12 @@ box and click selection), and tick labels on transformed scales.
 - `fn region_rows`: Rows of the topmost region (bar, cell, tile) of `layers` containing the drawn position `p`, if any.
 - `fn point_in_polygon`: Even–odd test: does a ray to the right of `p` cross the outline an odd number of times?
 - `fn tick_label`: Label of the tick at drawn position `t` on `axis`: the level name on a categorical axis (blank between levels), else the data value (`scale.inverse(t)`) to about four significant digits.
+- `fn column_time`: How the column `name` of `table` shows its values when it holds dates or times (`None` for ordinary numbers or a missing column).
+- `fn value_text`: `v` as a date in `time`'s format, or [`format_value`] without one.
 - `fn format_value`: A compact number: integers as such, otherwise four significant digits, switching to exponent form for very large or small magnitudes.
 - `fn scaled_ticks`: Tick positions (in drawn units) for a transformed continuous axis spanning `lo ..= hi` in drawn units: "nice" data values mapped through the scale — 1, 2, 5 × 10ᵏ (or fewer per decade on long ranges) on log and reciprocal scales, familiar proportions on a logit scale, and an even 1-2-5 step on a …
 - `struct LabelPosition`: Where the user has put a movable label (see [`crate::layer::Mark::Text`]): panel index, label identifier, and position as a fraction of the panel's view (0–1 across from the left and up from the bottom), so it stays in the same place on the plot when the axes are dragged.
 - `fn place_labels`: `layers` of panel `panel` with every moved label placed where the user put it inside `view` (`([x0, x1], [y0, y1])` in drawn units).
 - `fn view_fraction`: Where `point` (drawn units) sits as a fraction of `view`.
 
-Integration tests: `annotation_forms.rs`, `chart_forms.rs`, `edge_cases.rs`.
+Integration tests: `annotation_forms.rs`, `chart_forms.rs`, `distribution_graphs.rs`, `edge_cases.rs`, `smoother_reference.rs`, `spline_many_knots.rs`.

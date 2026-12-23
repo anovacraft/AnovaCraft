@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Degradation…: repeated measurements of units
+//! Dialog for Reliability ▸ Life data with predictors ▸ Degradation…: repeated measurements of units
 //! (unit, time and response columns) or destructive measurements (time and
 //! response), a path model, the failure threshold, and how life information
 //! is drawn from the paths.
@@ -243,6 +243,11 @@ impl DegradationDialog {
             match self.layout {
                 Layout::Repeated => {
                     ui.label("Method:");
+                    // Random effects need a linear path and no stress column:
+                    // otherwise the run uses pseudo failure times, so show that.
+                    if self.form != PathForm::Linear || self.use_stress_column {
+                        self.method = DegradationMethod::PseudoFailureTimes;
+                    }
                     ui.vertical(|ui| {
                         ui.radio_value(
                             &mut self.method,
@@ -273,7 +278,7 @@ impl DegradationDialog {
         });
         let random = self.layout == Layout::Repeated && self.method == DegradationMethod::RandomEffects;
         if !random {
-            ui.checkbox(&mut self.use_stress_column, "Accelerating stress (accelerated degradation)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_stress_column, "Accelerating stress (accelerated degradation)"));
             if self.use_stress_column {
                 egui::Grid::new("deg_stress").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("Stress:");

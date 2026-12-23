@@ -9,7 +9,7 @@ plans).
 
 ## Survival curves
 
-Reliability ▸ Survival curves… analyses times to an event, some of which may
+Reliability ▸ Life data ▸ Survival curves… analyses times to an event, some of which may
 be censored (the event had not happened when observation stopped).
 
 - Kaplan–Meier survival curves, with confidence bands on the plain, log or
@@ -37,7 +37,7 @@ be censored (the event had not happened when observation stopped).
 
 ## Life distributions
 
-Reliability ▸ Life distributions… fits parametric distributions to failure
+Reliability ▸ Life data ▸ Life distributions… fits parametric distributions to failure
 times by maximum likelihood when some times are only partly known:
 
 - **right-censored** — the unit was still running when last seen;
@@ -75,7 +75,13 @@ The report has:
   ordered by AIC;
 - **Nested Models:** likelihood-ratio tests of the exponential within the
   Weibull and gamma, and of each two-parameter form within its threshold
-  form;
+  form. The exponential within its threshold form is tested with 2
+  degrees of freedom, since the threshold's estimate is the earliest
+  failure: exactly (an F test) for complete data, by χ²₂ with censoring.
+  Threshold tests of shapes below 2 are only a rough guide. Data without
+  an exact failure that one time fits inside (all left-censored, all in
+  one interval) have no maximum-likelihood fit, and the families are
+  listed as not fitted;
 - a **probability plot** of the chosen distribution: the nonparametric
   estimate at each failure or inspection time on the distribution's own
   scale (straight when the distribution fits), the fitted line and
@@ -111,7 +117,7 @@ Anderson–Darling distance (see the validation record).
 
 ## Life–stress models
 
-Reliability ▸ Life–stress models… analyses accelerated life tests: units
+Reliability ▸ Life data with predictors ▸ Life–stress models… analyses accelerated life tests: units
 run at raised temperature, voltage, humidity or another stress so that they
 fail sooner, and the results are extrapolated to the conditions of use. The
 log of life follows a location–scale distribution whose location μ depends
@@ -120,7 +126,8 @@ on the stresses (Nelson 1990; Meeker & Escobar 1998, ch. 19–20).
 Data use the layouts of [Life distributions](#life-distributions): a time
 column with an optional censor column, or the start and end of the interval
 in which each unit failed, so right, left and interval censoring are all
-allowed; a **frequency** column counts units per row. Then choose:
+allowed; a **frequency** column counts units per row. Each stress needs
+failures at two or more of its levels. Then choose:
 
 - the **stress** column, its **relationship** and its **use condition**:
   - **Arrhenius** (temperature, in °C or K): μ = β₀ + β₁·11604.518/T, so β₁
@@ -182,7 +189,7 @@ record).
 
 ## Fatigue (stress–life) curves
 
-Reliability ▸ Fatigue (stress–life) curves… fits an S–N curve to
+Reliability ▸ Life data with predictors ▸ Fatigue (stress–life) curves… fits an S–N curve to
 constant-amplitude fatigue tests: specimens cycled at a stress amplitude S
 until they break after N cycles, or are stopped unbroken (**run-outs**,
 right-censored at their cycles). Choose the **cycles**, an optional
@@ -245,7 +252,7 @@ estimated limit of about 144 MPa.
 
 ## Degradation
 
-Reliability ▸ Degradation… draws life information from a measured
+Reliability ▸ Life data with predictors ▸ Degradation… draws life information from a measured
 characteristic — light output, current, crack length, strength — that
 drifts towards a failure threshold, which is useful when few units fail
 during the test (Meeker & Escobar 1998, ch. 13, 21).
@@ -317,7 +324,7 @@ reported by Meeker & Escobar (see the validation record).
 
 ## Proportional hazards
 
-Reliability ▸ Proportional hazards… fits Cox's regression model: each
+Reliability ▸ Life data with predictors ▸ Proportional hazards… fits Cox's regression model: each
 predictor multiplies the hazard of failure by a constant factor, the hazard
 ratio, while the shape of the hazard over time is left unspecified (Cox
 1972). It suits clinical follow-up and field data where the question is
@@ -388,7 +395,7 @@ NumPy implementation of the published formulas (see the validation record).
 
 ## Parametric survival regression
 
-Reliability ▸ Parametric survival regression… fits an accelerated failure
+Reliability ▸ Life data with predictors ▸ Parametric survival regression… fits an accelerated failure
 time model: the log of the failure time is a linear function of the
 predictors plus a scaled error with a Weibull (smallest extreme value),
 lognormal (normal), log-logistic (logistic) or exponential distribution.
@@ -396,6 +403,10 @@ A predictor's coefficient stretches or shrinks every percentile of life by
 the same factor — the time ratio — which makes it the natural model for
 accelerated life tests and for life data with a few explanatory variables
 (Meeker & Escobar 1998, ch. 17; Kalbfleisch & Prentice 2002).
+Predictors in any units fit alike. When a predictor separates the failures
+from the survivors (a group with no failures, say), the likelihood has no
+finite maximum and the fit stops with a message instead of giving
+estimates; proportional hazards does the same.
 
 Lay out the failure times exactly as for Life distributions: a time and
 censor column, or the start and end of each failure interval (empty start =
@@ -444,7 +455,7 @@ implementation of the censored likelihood, profile limits and predictions
 
 ## Reliability growth
 
-Reliability ▸ Reliability growth… follows a system under development whose
+Reliability ▸ Field and repair data ▸ Reliability growth… follows a system under development whose
 failures are fixed as they are found, and asks whether — and how fast — its
 reliability is improving. It fits the power-law (Crow–AMSAA) process, whose
 failure intensity is λβt^(β−1): a shape β below 1 means failures are
@@ -482,7 +493,7 @@ higher and the fit is adequate.
 
 ## Repairable systems
 
-Reliability ▸ Repairable systems… describes how repairs accumulate over the
+Reliability ▸ Field and repair data ▸ Repairable systems… describes how repairs accumulate over the
 age of systems that are repaired rather than replaced (pumps, vehicles,
 servers). Lay the data out with one row per repair: the **system**
 identifier and its **age** at the repair. An optional **event** column with
@@ -516,7 +527,7 @@ new-design pumps show no trend.
 
 ## Competing risks
 
-Reliability ▸ Competing risks… is for units that can fail in several ways —
+Reliability ▸ Life data ▸ Competing risks… is for units that can fail in several ways —
 failure modes of a component, causes of death, reasons for leaving a study —
 where the first failure ends the unit's life and hides the others. Lay the
 data out with one row per unit: the **time** of failure or censoring and the
@@ -542,8 +553,10 @@ The report has:
   shows 1 − Kaplan–Meier; *stacked*, each curve adds the next cause, so each
   band between curves is one cause and the top curve is all causes.
   Failures are filled markers on their cause's curve, censored units hollow
-  ones on the all-causes curve. A table lists the estimates at each failure
-  time;
+  ones on the all-causes curve. With a group column, each cause keeps one
+  colour and each group its own line pattern (solid, dashed, dotted,
+  dash-dot), and the key shows the events and censored marks once. A table
+  lists the estimates at each failure time;
 - with a group column, **Gray's test** for each cause: whether its
   cumulative incidence is the same in every group (a χ² test with one
   degree of freedom fewer than groups). Unlike a log-rank test on that
@@ -591,13 +604,15 @@ SciPy fit (see the validation record).
 
 ## Warranty returns
 
-Reliability ▸ Warranty returns… turns shipment and return counts into life
+Reliability ▸ Field and repair data ▸ Warranty returns… turns shipment and return counts into life
 data and forecasts the returns still to come. Ages are counted in periods
 (months, weeks): units enter service at the start of the period they were
 shipped in, so a return in a unit's first period failed at an age between 0
 and 1, in its second between 1 and 2, and so on (interval censoring); a
 unit not returned has survived to its current age (right censoring), or to
-the warranty length when you give one and it has passed it.
+the warranty length when you give one and it has passed it (a length that
+is not a whole number of periods ends the last interval at the length).
+Forecasts give no limits when the fit has no standard errors.
 
 Choose one of two layouts:
 
@@ -605,7 +620,10 @@ Choose one of two layouts:
   an optional period label, and one column per calendar period of return,
   in order — the first is the first row's period, and the cells before a
   row's own period are empty. There are as many periods observed as return
-  columns.
+  columns. A row with no units shipped still takes its period, so the rows
+  below it keep theirs.
+- Shipment and return periods are numbers (or period labels); date columns
+  are refused, since ages are counted in whole periods.
 - **One row per count:** whole-number shipment and return periods, the
   units returned, and the units shipped in the row's shipment period
   (repeated on its rows). A row with an empty return period gives only the
@@ -660,9 +678,10 @@ read the data. Three kinds of plan:
 - **Demonstration:** how many units to test for a given time (or how long to
   test a given number of units) to show, with a confidence, that the
   reliability at a time is at least a target, allowing 0, 1, … failures,
-  for a Weibull life of known shape. The report also lists the plans for
-  other numbers of allowed failures and plots the chance of passing against
-  the true reliability.
+  for a Weibull life of known shape (up to 1000 allowed failures). The report
+  also lists the plans for other numbers of allowed failures near the chosen
+  one and plots the chance of passing against the true reliability. Plans
+  of up to a million units are searched.
 - **Estimation:** how many units are needed to estimate a percentile (say
   the B10 life) of a Weibull or lognormal life within a precision factor R
   (an interval from t̂/R to t̂·R) when the test stops at a time by which a

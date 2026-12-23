@@ -131,7 +131,8 @@ pub struct TextExploration {
     phrases: Vec<PhraseCount>,
     space: Option<SemanticSpace>,
     /// Cluster of each document.
-    clusters: Option<Vec<usize>>,
+    /// Cluster of each document; `None` for a document with no kept term.
+    clusters: Option<Vec<Option<usize>>>,
 }
 
 impl TextExploration {
@@ -170,16 +171,26 @@ impl TextExploration {
                     return Err(invalid(format!("{k} clusters need at least {k} documents")));
                 }
                 // Cosine geometry: cluster the directions of the documents.
-                let points: Vec<Vec<f64>> = s
-                    .document_scores
-                    .iter()
-                    .map(|p| {
-                        let norm = p.iter().map(|x| x * x).sum::<f64>().sqrt();
-                        if norm > 0.0 { p.iter().map(|x| x / norm).collect() } else { p.clone() }
-                    })
-                    .collect();
+                // A document with no kept term has no direction (all-zero
+                // scores) and is left unclustered.
+                let mut kept = Vec::new();
+                let mut points: Vec<Vec<f64>> = Vec::new();
+                for (d, p) in s.document_scores.iter().enumerate() {
+                    let norm = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    if norm > 0.0 {
+                        kept.push(d);
+                        points.push(p.iter().map(|x| x / norm).collect());
+                    }
+                }
+                if k > points.len() {
+                    return Err(invalid(format!("{k} clusters need at least {k} documents with a kept term")));
+                }
                 let fit = k_means(&points, &KMeansOptions { seed: request.seed, ..KMeansOptions::new(k) })?;
-                Some(fit.assignments)
+                let mut assigned = vec![None; s.document_scores.len()];
+                for (&d, &c) in kept.iter().zip(&fit.assignments) {
+                    assigned[d] = Some(c);
+                }
+                Some(assigned)
             }
             (None, k) if k >= 2 => {
                 return Err(invalid("document clusters are found in the semantic dimensions; choose at least one"));
@@ -219,9 +230,10 @@ impl TextExploration {
         &self.phrases
     }
 
-    /// Cluster of each document (from 0), when clusters were requested.
+    /// Cluster of each document (from 0; `None` for a document with no
+    /// kept term), when clusters were requested.
     #[must_use]
-    pub fn clusters(&self) -> Option<&[usize]> {
+    pub fn clusters(&self) -> Option<&[Option<usize>]> {
         self.clusters.as_deref()
     }
 
@@ -251,7 +263,7 @@ impl TextExploration {
                 "cluster",
                 "Save document cluster",
                 "Document cluster".to_owned(),
-                self.corpus.per_row(c.iter().map(|&k| (k + 1) as f64)),
+                self.corpus.per_row(c.iter().map(|k| k.map_or(f64::NAN, |k| (k + 1) as f64))),
             );
             col.level = MeasurementLevel::Nominal;
             out.push(col);
@@ -438,18 +450,23 @@ impl TextExploration {
     }
 
     fn document_map(&self, s: &SemanticSpace) -> ReportSection {
+        // With clusters, documents with no kept term (unclustered, at the
+        // origin) are left off the map.
+        let shown = |d: usize| self.clusters.as_ref().is_none_or(|c| c[d].is_some());
         let points: Vec<RowPoint> = s
             .document_scores
             .iter()
             .zip(&self.corpus.rows)
-            .map(|(p, &row)| RowPoint { row, x: p[0], y: p[1] })
+            .enumerate()
+            .filter(|(d, _)| shown(*d))
+            .map(|(_, (p, &row))| RowPoint { row, x: p[0], y: p[1] })
             .collect();
         let groups = self.clusters.as_ref().map(|c| {
-            let k = c.iter().max().map_or(0, |m| m + 1);
+            let k = c.iter().flatten().max().map_or(0, |m| m + 1);
             PointGroups {
                 title: "Cluster".to_owned(),
                 labels: (1..=k).map(|i| format!("Cluster {i}")).collect(),
-                membership: c.clone(),
+                membership: c.iter().flatten().copied().collect(),
                 lines: vec![Vec::new(); k],
             }
         });
@@ -481,13 +498,14 @@ impl TextExploration {
         section(SectionKind::DocumentMap, "Document Map", SectionContent::Plot(Box::new(plot)))
     }
 
-    fn cluster_table(&self, clusters: &[usize]) -> ReportSection {
-        let k = clusters.iter().max().map_or(0, |m| m + 1);
+    fn cluster_table(&self, clusters: &[Option<usize>]) -> ReportSection {
+        let k = clusters.iter().flatten().max().map_or(0, |m| m + 1);
+        let clustered = clusters.iter().flatten().count();
         let n_terms = self.matrix.n_terms();
         let mut t = TextTable::new(["Cluster", "Documents", "Share", "Most characteristic terms"]);
         for c in 0..k {
             let members: Vec<&SparseRow> =
-                self.weighted.iter().zip(clusters).filter(|(_, g)| **g == c).map(|(r, _)| r).collect();
+                self.weighted.iter().zip(clusters).filter(|(_, g)| **g == Some(c)).map(|(r, _)| r).collect();
             let sums =
                 DocumentTermMatrix::column_sums(&members.iter().map(|r| (*r).clone()).collect::<Vec<_>>(), n_terms);
             let mut order: Vec<usize> = (0..n_terms).filter(|&j| sums[j] > 0.0).collect();
@@ -496,7 +514,7 @@ impl TextExploration {
             t.push([
                 (c + 1).to_string(),
                 members.len().to_string(),
-                format!("{:.1}%", 100.0 * members.len() as f64 / clusters.len() as f64),
+                format!("{:.1}%", 100.0 * members.len() as f64 / clustered.max(1) as f64),
                 terms,
             ]);
         }

@@ -1,11 +1,16 @@
 # Model
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Explaining or predicting one column (the *response*) from others (the
 *predictors* or *factors*). A model is an equation; the report says how
 well it fits, which predictors matter, and lets you try "what if"
 settings.
 
 ![The Model menu](../images/guide-menu-model.png)
+
+Each heading below is a submenu of the Model menu: rest the pointer on its
+name to see its items.
 
 ## Linear models
 
@@ -52,12 +57,47 @@ effect against its strength of evidence; any response's full report opens
 from ⋯ Options. *Try it:* sample *Transcript counts*.
 [More detail](../../../manual/src/analyses/linear-models.md#screening-many-responses)
 
+**Quantile regression…** fits lines for the median or other quantiles of
+the response instead of its mean, such as the 10th and 90th percentiles of
+food spending at each income, and shows how each slope changes across the
+quantiles. *Try it:* sample *Food spending*.
+[More detail](../../../manual/src/analyses/regression-models.md#quantile-regression)
+
+**Robust regression…** fits a straight-line or multiple regression that
+gives outlying responses little or no weight (Huber or bisquare), shows it
+beside ordinary least squares and plots each row's weight, so gross errors
+stand out. *Try it:* sample *Sensor calibration*.
+[More detail](../../../manual/src/analyses/regression-models.md#robust-regression)
+
 ## Generalized, nonlinear and mixed
 
 **Generalized linear model…** handles responses a linear model cannot:
 yes/no outcomes (logistic regression), counts (Poisson regression), and
 positive skewed measurements. *Try it:* sample *Customer churn*.
 [More detail](../../../manual/src/analyses/other-models.md#generalized-linear-model)
+
+**Count regression (overdispersed, extra zeros)…** models counts that vary
+more than a Poisson model allows (negative binomial) or have more zeros
+than it expects, because some units never have an event (zero-inflated) or
+one process decides zero or not and another how many (hurdle). *Try it:*
+samples *Doctor visits* and *Fishing trips*.
+[More detail](../../../manual/src/analyses/regression-models.md#negative-binomial-regression)
+
+**Beta regression…** models rates and proportions between 0 and 1, such
+as a school's pass rate, where a linear model could predict impossible
+values. *Try it:* sample *School pass rates*.
+[More detail](../../../manual/src/analyses/regression-models.md#beta-regression)
+
+**Tweedie regression…** models amounts that are often exactly zero and
+otherwise positive and skewed, such as insurance claims or daily rainfall.
+*Try it:* sample *Storm damage*.
+[More detail](../../../manual/src/analyses/regression-models.md#tweedie-regression)
+
+**Firth logistic regression…** is logistic regression for yes/no outcomes
+with few events, or where a predictor separates the outcomes perfectly,
+when ordinary estimates are biased or run off to infinity. *Try it:*
+sample *Surgical complications*.
+[More detail](../../../manual/src/analyses/regression-models.md#firth-logistic-regression)
 
 **Ordinal or nominal logistic regression…** predicts a category with more
 than two levels: ordered ones, such as a rating from poor to excellent, or
@@ -178,6 +218,16 @@ says how sure it is everywhere: sure near your runs, less sure between and
 beyond them. It suits small experiments and computer simulations. *Try it:*
 sample *Reaction yield (simulated)*.
 [More detail](../../../manual/src/analyses/gaussian-processes.md)
+
+**Why did the model predict that?** Every predictive model report above
+(penalized regression to Gaussian process) can explain itself from its
+**⋯ Options** menu. *Partial dependence* plots show how the prediction
+changes, on average, as one predictor changes, with a thin line per row
+that shows whether the effect is the same for every row. *Shapley values*
+split each row's prediction among the predictors: how much each one pushed
+that prediction up or down from the average. *Try it:* sample *Home
+heating energy (simulated)*.
+[More detail](../../../manual/src/reports/model-explanations.md)
 
 **Discriminant analysis…** assigns rows to known groups from their
 measurements, such as telling honey's origin from its chemistry. (Also on

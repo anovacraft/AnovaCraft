@@ -239,3 +239,20 @@ fn parameter_counts_prediction_and_failures() {
     let o = MixtureOptions::new(3, C::Vvi);
     assert_eq!(fit_gaussian_mixture(&points, &o).unwrap(), fit_gaussian_mixture(&points, &o).unwrap());
 }
+
+/// Selection shares each number of components' starting partitions (and
+/// one Ward tree) across structures; every candidate equals a separate fit.
+#[test]
+fn shared_starts_equal_separate_fits() {
+    let (points, _) = data();
+    let structures = [CovarianceStructure::Vii, CovarianceStructure::Eei, CovarianceStructure::Vvv];
+    for start in [MixtureStart::KMeans, MixtureStart::Hierarchical] {
+        let base = MixtureOptions { start, starts: 3, ..MixtureOptions::new(1, CovarianceStructure::Vvv) };
+        let sel = select_gaussian_mixture(&points, &[1, 2, 3], &structures, &base).unwrap();
+        for c in &sel.candidates {
+            let alone = fit_gaussian_mixture(&points, &MixtureOptions { k: c.k, structure: c.structure, ..base })
+                .map_err(|e| e.to_string());
+            assert_eq!(c.fit, alone, "{start:?} {:?} {}", c.structure, c.k);
+        }
+    }
+}

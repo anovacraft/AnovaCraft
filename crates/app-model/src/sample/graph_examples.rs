@@ -1,13 +1,14 @@
 //! Invented samples for the graph canvas's estimation plots, significance
-//! brackets, clustered heat maps, convex hulls and flow charts.
+//! brackets, clustered heat maps, convex hulls, flow charts, empirical CDFs,
+//! margin histograms and stacked area charts.
 
 use super::{Sample, round_to, table, text};
 use crate::project::SavedReport;
 use stat_core::rng::Rng;
 use stat_data::{Column, DataTable};
 use stat_viz::{
-    BracketElement, ClusterMapSettings, EncodingPlan, EstimationSettings, FlowSettings, GraphForm, GraphSpec,
-    HullElement, JitterKind, NetworkSettings, PointsElement,
+    BracketElement, ClusterMapSettings, EcdfElement, EncodingPlan, EstimationSettings, FlowSettings, GraphForm,
+    GraphSpec, HullElement, JitterKind, LineConnect, LineElement, LineFill, NetworkSettings, PointsElement,
 };
 
 fn graph(spec: GraphSpec) -> SavedReport {
@@ -202,8 +203,85 @@ pub(super) fn regional_climate_sample() -> Sample {
                 hull: Some(HullElement::default()),
                 ..GraphSpec::default()
             }),
+            graph(GraphSpec {
+                encoding: EncodingPlan {
+                    x: vec!["Rainfall (mm)".to_owned()],
+                    color: Some("Region".to_owned()),
+                    ..Default::default()
+                },
+                points: None,
+                ecdf: Some(EcdfElement::default()),
+                ..GraphSpec::default()
+            }),
+            graph(GraphSpec {
+                encoding: EncodingPlan {
+                    x: vec!["July (°C)".to_owned()],
+                    y: vec!["Sunshine (h)".to_owned()],
+                    color: Some("Region".to_owned()),
+                    ..Default::default()
+                },
+                form: GraphForm::Margins,
+                ..GraphSpec::default()
+            }),
         ],
         table: regional_climate(),
+    }
+}
+
+/// **Invented** yearly electricity generation (TWh) of a small country from
+/// 2006 to 2025 by source. Coal falls from 60 to 8, gas rises from 30 to 45
+/// and back to 38, wind and solar grow from 2 and 0.2 along logistic
+/// curves, hydro stays near 12; each value has normal noise of 3 % (SplitMix64
+/// seeded 7), rounded to 0.1 TWh.
+#[must_use]
+pub fn energy_mix() -> DataTable {
+    let mut rng = Rng::new(7);
+    let (mut year, mut source, mut output) = (Vec::new(), Vec::new(), Vec::new());
+    for y in 2006..=2025 {
+        let t = f64::from(y - 2006);
+        let logistic = |top: f64, mid: f64, rate: f64| top / (1.0 + (-(t - mid) * rate).exp());
+        let values = [
+            ("Coal", 60.0 - 52.0 * (t / 19.0).powf(1.3)),
+            ("Gas", 30.0 + 15.0 * (std::f64::consts::PI * t / 22.0).sin() + 0.3 * t),
+            ("Wind", 2.0 + logistic(34.0, 10.0, 0.45)),
+            ("Solar", 0.2 + logistic(14.0, 13.0, 0.55)),
+            ("Hydro", 12.0),
+        ];
+        for (name, v) in values {
+            year.push(f64::from(y));
+            source.push(name.to_owned());
+            output.push(round_to((v * (1.0 + 0.03 * rng.normal())).max(0.0), 1));
+        }
+    }
+    table(
+        "Energy mix (invented)",
+        vec![Column::numeric("Year", year), text("Source", source), Column::numeric("Output (TWh)", output)],
+    )
+}
+
+pub(super) fn energy_mix_sample() -> Sample {
+    let by_source = || EncodingPlan {
+        x: vec!["Year".to_owned()],
+        y: vec!["Output (TWh)".to_owned()],
+        color: Some("Source".to_owned()),
+        ..Default::default()
+    };
+    Sample {
+        reports: vec![
+            graph(GraphSpec {
+                encoding: by_source(),
+                points: None,
+                line: Some(LineElement { connect: LineConnect::XOrder, fill: LineFill::Stacked, ..LineElement::default() }),
+                ..GraphSpec::default()
+            }),
+            graph(GraphSpec {
+                encoding: EncodingPlan { wrap: Some("Source".to_owned()), ..by_source() },
+                points: Some(PointsElement::default()),
+                line: Some(LineElement { connect: LineConnect::XOrder, fill: LineFill::Area, ..LineElement::default() }),
+                ..GraphSpec::default()
+            }),
+        ],
+        table: energy_mix(),
     }
 }
 
@@ -213,7 +291,12 @@ mod tests {
 
     #[test]
     fn graph_samples_draw_their_new_forms() {
-        for s in [super::reading_trial_sample(), super::parcel_flows_sample(), super::regional_climate_sample()] {
+        for s in [
+            super::reading_trial_sample(),
+            super::parcel_flows_sample(),
+            super::regional_climate_sample(),
+            super::energy_mix_sample(),
+        ] {
             let rows = RowStateManager::new(s.table.n_rows());
             for r in &s.reports {
                 let crate::project::SavedReport::Graph { spec } = r else { panic!() };

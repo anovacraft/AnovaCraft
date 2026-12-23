@@ -315,7 +315,7 @@ fn minimize_1d(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 ///
 /// # Errors
 /// [`StatError::InvalidArgument`] for mismatched or non-finite inputs, fewer
-/// than three usable measurements (two for no transform of a linear path),
+/// than three usable measurements,
 /// values outside a transform's domain, a threshold outside the response
 /// transform's domain, or measurements all at one time.
 pub fn fit_unit_path(
@@ -368,7 +368,14 @@ pub fn fit_unit_path(
             let a = my - b * mx;
             let sse: f64 = xs.iter().zip(&ys).map(|(x, y)| (y - a - b * x).powi(2)).sum();
             let crossing = if b * sign <= 0.0 {
-                Crossing::Never(t_last)
+                // Heading away from the threshold: failed before the first
+                // measurement if the fitted path is already past it there.
+                let x_first = time.apply(t_first).unwrap_or(f64::NAN);
+                if sign * (a + b * x_first - g) >= 0.0 {
+                    Crossing::Before(t_first.max(f64::MIN_POSITIVE))
+                } else {
+                    Crossing::Never(t_last)
+                }
             } else {
                 let h = (g - a) / b;
                 match time.invert(h) {
@@ -415,7 +422,13 @@ pub fn fit_unit_path(
             let (c, sse) = solve(s);
             let slope_sign = c * s;
             let crossing = if slope_sign * sign <= 0.0 {
-                Crossing::Never(t_last)
+                // The path starts at 0: past the threshold from the start if
+                // 0 already is.
+                if threshold * sign <= 0.0 {
+                    Crossing::Before(t_first.max(f64::MIN_POSITIVE))
+                } else {
+                    Crossing::Never(t_last)
+                }
             } else {
                 let r = threshold / c;
                 let t = match model {
@@ -953,7 +966,10 @@ impl DestructiveFit {
         let mut th = self.parameters.clone();
         let mut grad = vec![0.0; k];
         for i in 0..k {
-            let step = 1e-6 * (1.0 + self.parameters[i].abs());
+            // A thousandth of the standard error: a fixed 10⁻⁶ swamped
+            // degradation rates of 10⁻⁶ per hour and changed their sign.
+            let se = v[i][i].sqrt();
+            let step = if se.is_finite() && se > 0.0 { 1e-3 * se } else { 1e-6 * (1.0 + self.parameters[i].abs()) };
             th[i] = self.parameters[i] + step;
             let up = g(&th);
             th[i] = self.parameters[i] - step;
@@ -1041,6 +1057,19 @@ impl DestructiveFit {
         let mu = self.parameters[0] + self.rate(&self.parameters, s) * h;
         self.model.response.invert(mu).unwrap_or(f64::NAN)
     }
+
+    /// The fitted median of the response at time `t` and stress `s`, on the
+    /// response's own scale: `g⁻¹(μ(t, s) + σ·z₀.₅)`, where `z₀.₅` is the
+    /// standard distribution's median (zero for the symmetric families,
+    /// `ln ln 2` for the smallest and `−ln ln 2` for the largest extreme
+    /// value). `g` is monotone, so the median maps through it.
+    #[must_use]
+    pub fn median_at(&self, t: f64, s: Option<f64>) -> f64 {
+        let Some(h) = self.model.time.apply(t) else { return f64::NAN };
+        let th = &self.parameters;
+        let mu = th[0] + self.rate(th, s) * h + th[th.len() - 1].exp() * self.model.family.standard_quantile(0.5);
+        self.model.response.invert(mu).unwrap_or(f64::NAN)
+    }
 }
 
 #[cfg(test)]
@@ -1072,6 +1101,10 @@ mod tests {
         assert!(matches!(p.crossing, Crossing::Never(4.0)), "falls never: {:?}", p.crossing);
         let p = fit_unit_path(&times, &rising, linear, 0.5, FailureDirection::Rising).unwrap();
         assert!(matches!(p.crossing, Crossing::Before(1.0)), "already past: {:?}", p.crossing);
+        // Past a rising threshold of 10 at every measurement while drifting
+        // down: failed before the first time, not a survivor.
+        let p = fit_unit_path(&times[..3], &[12.0, 11.9, 11.8], linear, 10.0, FailureDirection::Rising).unwrap();
+        assert!(matches!(p.crossing, Crossing::Before(1.0)), "past and moving away: {:?}", p.crossing);
         // A power path a·t^b with a = 2, b = 0.5 reaches 6 at t = 9.
         let power: Vec<f64> = times.iter().map(|t| 2.0 * t.sqrt()).collect();
         let p = fit_unit_path(&times, &power, PathModel::Power, 6.0, FailureDirection::Rising).unwrap();

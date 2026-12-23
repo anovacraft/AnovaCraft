@@ -19,7 +19,9 @@
 
 use crate::constants::{ChartConstants, d2};
 use crate::rules::{RuleViolation, RunRule, check_rules};
-use stat_core::summation::{mean, sum_iter};
+use stat_core::summation::mean;
+#[cfg(test)]
+use stat_core::summation::sum_iter;
 use stat_core::{Result, StatError};
 
 /// What a chart plots.
@@ -63,8 +65,9 @@ impl ChartStatistic {
     }
 
     /// `true` for charts of spread, whose lower limit is often clipped at zero.
+    #[cfg(test)]
     #[must_use]
-    pub fn is_dispersion(self) -> bool {
+    pub(crate) fn is_dispersion(self) -> bool {
         matches!(
             self,
             Self::SubgroupRange
@@ -120,8 +123,9 @@ impl ControlChart {
     /// location charts; only points beyond the limits for dispersion charts, whose
     /// statistic is skewed so the zone tests do not have their nominal false-alarm
     /// rates.
+    #[cfg(test)]
     #[must_use]
-    pub fn default_rules(&self) -> &'static [RunRule] {
+    pub(crate) fn default_rules(&self) -> &'static [RunRule] {
         if self.statistic.is_dispersion() { &[RunRule::BeyondLimits] } else { &RunRule::ALL }
     }
 }
@@ -242,7 +246,8 @@ pub struct ChartPair {
 ///
 /// # Errors
 /// [`StatError::InvalidArgument`] if `size == 0`.
-pub fn consecutive_subgroups(values: &[f64], size: usize) -> Result<(Vec<Vec<f64>>, usize)> {
+#[cfg(test)]
+pub(crate) fn consecutive_subgroups(values: &[f64], size: usize) -> Result<(Vec<Vec<f64>>, usize)> {
     if size == 0 {
         return Err(invalid("subgroup size must be at least 1"));
     }
@@ -255,7 +260,8 @@ pub fn consecutive_subgroups(values: &[f64], size: usize) -> Result<(Vec<Vec<f64
 /// # Errors
 /// [`StatError::InvalidArgument`] for fewer than two subgroups, unequal subgroup
 /// sizes, or a size outside 2..=25; [`StatError::NonFiniteInput`] for NaN/∞.
-pub fn mean_and_range_chart(subgroups: &[Vec<f64>]) -> Result<ChartPair> {
+#[cfg(test)]
+pub(crate) fn mean_and_range_chart(subgroups: &[Vec<f64>]) -> Result<ChartPair> {
     let n = check_subgroups(subgroups)?;
     let k = ChartConstants::for_subgroup_size(n)?;
     let means = subgroup_means(subgroups);
@@ -282,7 +288,8 @@ pub fn mean_and_range_chart(subgroups: &[Vec<f64>]) -> Result<ChartPair> {
 ///
 /// # Errors
 /// As for [`mean_and_range_chart`].
-pub fn mean_and_sd_chart(subgroups: &[Vec<f64>]) -> Result<ChartPair> {
+#[cfg(test)]
+pub(crate) fn mean_and_sd_chart(subgroups: &[Vec<f64>]) -> Result<ChartPair> {
     let n = check_subgroups(subgroups)?;
     let k = ChartConstants::for_subgroup_size(n)?;
     let means = subgroup_means(subgroups);
@@ -344,6 +351,7 @@ fn chart(statistic: ChartStatistic, values: &[f64], center: f64, half_width: f64
     }
 }
 
+#[cfg(test)]
 fn check_subgroups(subgroups: &[Vec<f64>]) -> Result<usize> {
     if subgroups.len() < 2 {
         return Err(invalid("a subgroup chart needs at least two subgroups"));
@@ -358,6 +366,7 @@ fn check_subgroups(subgroups: &[Vec<f64>]) -> Result<usize> {
     Ok(n)
 }
 
+#[cfg(test)]
 fn subgroup_means(subgroups: &[Vec<f64>]) -> Vec<f64> {
     subgroups.iter().map(|g| average(g)).collect()
 }

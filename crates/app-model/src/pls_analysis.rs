@@ -220,15 +220,13 @@ impl PlsAnalysis {
             (None, FactorChoice::Fixed, (f.min(max), fold_of))
         } else if !valid.is_empty() {
             let y_valid = response_columns(&response, &valid);
+            let valid_x: Vec<Vec<f64>> = valid.iter().map(|&r| row_x(r)).collect();
             let errors: Vec<Vec<f64>> = (0..=max)
                 .map(|a| {
-                    valid
+                    fit.predict_rows(a, valid_x.iter().map(Vec::as_slice))
                         .iter()
                         .enumerate()
-                        .map(|(i, &r)| {
-                            let p = fit.predict(a, &row_x(r));
-                            y_valid.iter().zip(&p).map(|(c, pk)| (c[i] - pk).powi(2)).sum::<f64>()
-                        })
+                        .map(|(i, p)| y_valid.iter().zip(p).map(|(c, pk)| (c[i] - pk).powi(2)).sum::<f64>())
                         .collect()
                 })
                 .collect();
@@ -253,14 +251,13 @@ impl PlsAnalysis {
             Response::Continuous(_) => Predictions::Values(values.into_iter().map(|v| v[0]).collect()),
             Response::Categorical { .. } => Predictions::Probabilities(values),
         };
-        let predictions =
-            wrap(
-                (0..table.n_rows())
-                    .map(|r| {
-                        if complete(r) { to_prediction(fit.predict(factors, &row_x(r))) } else { vec![f64::NAN; width] }
-                    })
-                    .collect(),
-            );
+        let complete_rows: Vec<usize> = (0..table.n_rows()).filter(|&r| complete(r)).collect();
+        let complete_x: Vec<Vec<f64>> = complete_rows.iter().map(|&r| row_x(r)).collect();
+        let mut values = vec![vec![f64::NAN; width]; table.n_rows()];
+        for (&r, p) in complete_rows.iter().zip(fit.predict_rows(factors, complete_x.iter().map(Vec::as_slice))) {
+            values[r] = to_prediction(p);
+        }
+        let predictions = wrap(values);
         // Cross-validated predictions with the chosen number of factors (k-fold only).
         let held_out = match (&fold_of, roles.folds) {
             (Some(fold_of), Some(_)) => {

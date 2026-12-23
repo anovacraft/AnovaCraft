@@ -220,6 +220,37 @@ impl Host {
     }
 }
 
+thread_local! {
+    /// Whether analyses run from scripts on this thread write their report
+    /// numbers at full precision (`full_precision(true)`).
+    static FULL_PRECISION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether scripts on this thread run analyses at full precision.
+pub(crate) fn full_precision() -> bool {
+    FULL_PRECISION.with(std::cell::Cell::get)
+}
+
+/// Set [`full_precision`] (a notebook carries it from cell to cell).
+pub(crate) fn set_full_precision(on: bool) {
+    FULL_PRECISION.with(|c| c.set(on));
+}
+
+/// [`app_model::run_report`] for a script: at full precision when the script
+/// has called `full_precision(true)`, rounded as reports show it otherwise.
+pub(crate) fn run_report(
+    saved: &app_model::SavedReport,
+    table: &stat_data::DataTable,
+    rows: &stat_data::RowStateManager,
+) -> stat_core::Result<app_model::ComputedReport> {
+    let on = FULL_PRECISION.with(std::cell::Cell::get);
+    let computed = app_model::format::with_full_precision(on, || app_model::run_report(saved, table, rows))?;
+    if !on {
+        app_model::report_cache::offer(saved, table, rows, &computed);
+    }
+    Ok(computed)
+}
+
 /// A Rhai engine with the AnovaCraft API registered, the limits applied and
 /// `print`/`debug` output sent to `output`. No tables are open:
 /// `open_tables()` is empty and `t.show()` does nothing (see
@@ -243,6 +274,8 @@ fn new_engine_split(
     session: Rc<workspace::Session>,
 ) -> Engine {
     let mut engine = Engine::new();
+    // Each engine starts with reports rounded as shown.
+    FULL_PRECISION.with(|c| c.set(false));
     let l = options.limits;
     engine.set_max_operations(l.max_operations);
     engine.set_max_call_levels(l.max_call_levels);
@@ -269,6 +302,8 @@ fn new_engine_split(
     stats::register(&mut engine);
     signal::register(&mut engine);
     signal_processing::register(&mut engine);
+    engine.register_fn("full_precision", |on: bool| FULL_PRECISION.with(|c| c.set(on)));
+    engine.register_fn("full_precision", || FULL_PRECISION.with(std::cell::Cell::get));
     engine.register_fn("parse_json", |text: &str| -> value::ScriptResult<Dynamic> {
         stat_data::parse_json(text).map(|j| value::from_json(&j)).map_err(value::script_err)
     });

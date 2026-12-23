@@ -1,6 +1,6 @@
 # Model: nonlinear regression
 
-Model ▸ Nonlinear regression… fits a curve whose parameters do not enter
+Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression… fits a curve whose parameters do not enter
 linearly — growth that levels off, a reaction rate that saturates, a decay
 towards a floor — by least squares. Pick a curve from the library, write the
 model as a formula with named parameters, give it as a differential
@@ -68,7 +68,9 @@ curve.
     value** (empty means the smallest observed value). Each evaluation
     solves the equation from that point with an adaptive Dormand–Prince
     5(4) Runge–Kutta method (Dormand & Prince 1980) to a relative tolerance
-    of 10⁻⁸; derivatives are by central differences.
+    of 10⁻⁸; derivatives are by central differences. The data need at least
+    as many distinct predictor values as the model has parameters, and an
+    evaluation that would take more than 10,000 steps stops with an error.
   - An **implicit equation** in the response and one other column that is
     zero on the curve, for example `(X - a)**2 + (Y - b)**2 - r**2` for a
     circle. The fit minimises the sum of squared *shortest distances* from

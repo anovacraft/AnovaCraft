@@ -85,15 +85,46 @@ fn invert_cdf<D: Univariate + ?Sized>(d: &D, p: f64) -> f64 {
         hi += step;
         step *= 2.0;
     }
-    for _ in 0..200 {
+    // Regula falsi with the Illinois modification inside the bracket, and a
+    // bisection whenever two steps have not halved it: about a dozen
+    // evaluations of the cdf (each an integral for a contrast) where
+    // bisection alone takes 45. The search also ends once the cdf equals `p`
+    // to 1e-15, the most a quadrature cdf can tell apart.
+    let (mut f_lo, mut f_hi) = (d.cdf(lo) - p, d.cdf(hi) - p);
+    let mut side = 0i8;
+    let mut before = [hi - lo; 2];
+    for step in 0..200 {
+        let width = hi - lo;
         let mid = 0.5 * (lo + hi);
-        if d.cdf(mid) < p {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-        if (hi - lo) <= 1e-13 * mid.abs().max(1e-300) {
+        if width <= 1e-13 * mid.abs().max(1e-300) {
             break;
+        }
+        let secant = if f_lo.is_finite() && f_hi.is_finite() && f_hi != f_lo {
+            (lo * f_hi - hi * f_lo) / (f_hi - f_lo)
+        } else {
+            f64::NAN
+        };
+        let bisect = step >= 2 && width > 0.5 * before[0];
+        let x = if !bisect && secant > lo && secant < hi { secant } else { mid };
+        before = [before[1], width];
+        let fx = d.cdf(x) - p;
+        if fx.abs() <= 1e-15 {
+            return x;
+        }
+        if fx < 0.0 {
+            lo = x;
+            f_lo = fx;
+            if side == -1 {
+                f_hi *= 0.5;
+            }
+            side = -1;
+        } else {
+            hi = x;
+            f_hi = fx;
+            if side == 1 {
+                f_lo *= 0.5;
+            }
+            side = 1;
         }
     }
     0.5 * (lo + hi)
@@ -206,6 +237,100 @@ impl Univariate for GammaDist {
     }
     fn sd(&self) -> f64 {
         self.shape.sqrt() / self.rate
+    }
+    fn support(&self) -> (f64, f64) {
+        (0.0, f64::INFINITY)
+    }
+}
+
+/// The ratio `X₁/X₂` of two independent gamma variables (the ratio of two
+/// event rates' posteriors), in closed form.
+///
+/// With `X₁ ~ Gamma(a₁, rate r₁)` and `X₂ ~ Gamma(a₂, rate r₂)`,
+/// `W = r₁X₁/(r₁X₁ + r₂X₂) ~ Beta(a₁, a₂)`, so the ratio `c = X₁/X₂` has
+/// `P(c ≤ x) = I_w(a₁, a₂)` at `w = r₁x/(r₁x + r₂)`: a scaled F distribution,
+/// `c·(r₁a₂)/(r₂a₁) ~ F(2a₁, 2a₂)`. The mean `(a₁/r₁)·r₂/(a₂ − 1)` exists for
+/// `a₂ > 1` and the variance for `a₂ > 2` (`NaN` otherwise). Evaluating it
+/// costs one incomplete beta function, where the general two-distribution
+/// contrast integrates numerically at every call.
+#[derive(Debug, Clone)]
+pub struct GammaRatio {
+    beta: BetaDist,
+    /// `r₁/r₂`.
+    rate_ratio: f64,
+}
+
+impl GammaRatio {
+    /// The ratio `first / second`.
+    ///
+    /// # Errors
+    /// Not raised for valid gamma distributions (their shapes are positive).
+    pub fn new(first: &GammaDist, second: &GammaDist) -> Result<Self> {
+        Ok(Self { beta: BetaDist::new(first.shape, second.shape)?, rate_ratio: first.rate / second.rate })
+    }
+}
+
+impl Univariate for GammaRatio {
+    fn pdf(&self, x: f64) -> f64 {
+        if x.is_nan() || x <= 0.0 || x.is_infinite() {
+            return 0.0;
+        }
+        // w = r x/(r x + 1), dw/dx = r/(r x + 1)², with r = r₁/r₂.
+        let d = self.rate_ratio * x + 1.0;
+        self.beta.pdf(self.rate_ratio * x / d) * self.rate_ratio / (d * d)
+    }
+    fn cdf(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x <= 0.0 {
+            return 0.0;
+        }
+        if x == f64::INFINITY {
+            return 1.0;
+        }
+        self.beta.cdf(self.rate_ratio * x / (self.rate_ratio * x + 1.0))
+    }
+    fn sf(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x <= 0.0 {
+            return 1.0;
+        }
+        if x == f64::INFINITY {
+            return 0.0;
+        }
+        self.beta.sf(self.rate_ratio * x / (self.rate_ratio * x + 1.0))
+    }
+    fn quantile(&self, p: f64) -> f64 {
+        if p <= 0.0 {
+            return 0.0;
+        }
+        if p >= 1.0 {
+            return f64::INFINITY;
+        }
+        // 1 − w from the mirrored beta, so that it keeps its digits when w is near 1.
+        let w = self.beta.quantile(p);
+        let rest = BetaDist::new(self.beta.b, self.beta.a).map_or(1.0 - w, |m| m.quantile(1.0 - p));
+        w / (rest * self.rate_ratio)
+    }
+    fn mean(&self) -> f64 {
+        let (a1, a2) = (self.beta.a, self.beta.b);
+        if a2 > 1.0 { a1 / (self.rate_ratio * (a2 - 1.0)) } else { f64::NAN }
+    }
+    fn sd(&self) -> f64 {
+        let (a1, a2) = (self.beta.a, self.beta.b);
+        if a2 > 2.0 {
+            let m = a1 / (self.rate_ratio * (a2 - 1.0));
+            // Var = m²·(a₁ + a₂ − 1)/(a₁(a₂ − 2)).
+            m * ((a1 + a2 - 1.0) / (a1 * (a2 - 2.0))).sqrt()
+        } else {
+            f64::NAN
+        }
+    }
+    fn shape_at_zero(&self) -> Option<f64> {
+        Some(self.beta.a)
     }
     fn support(&self) -> (f64, f64) {
         (0.0, f64::INFINITY)
@@ -364,6 +489,9 @@ pub struct Combined<'a> {
     /// Effective range of the second posterior (its 1e-13 and 1 − 1e-13
     /// quantiles), over which the integrals run.
     range: (f64, f64),
+    /// Mean and standard deviation, kept once computed: every quantile
+    /// starts its bracket from them, and for a ratio each is an integral.
+    moments: std::sync::OnceLock<(f64, f64)>,
 }
 
 impl std::fmt::Debug for Combined<'_> {
@@ -377,7 +505,7 @@ impl<'a> Combined<'a> {
     #[must_use]
     pub fn new(first: &'a dyn Univariate, second: &'a dyn Univariate, contrast: Contrast) -> Self {
         let range = (second.quantile(1e-13), second.quantile(1.0 - 1e-13));
-        Self { first, second, contrast, range }
+        Self { first, second, contrast, range, moments: std::sync::OnceLock::new() }
     }
 
     /// For a value `y` of the second component, the value of the first at
@@ -417,21 +545,10 @@ impl Univariate for Combined<'_> {
         self.over_second(|y| self.first.cdf(self.first_at(c, y).0)).clamp(0.0, 1.0)
     }
     fn mean(&self) -> f64 {
-        match self.contrast {
-            Contrast::Difference => self.first.mean() - self.second.mean(),
-            Contrast::Ratio | Contrast::OddsRatio => self.moment(1),
-        }
+        self.moments().0
     }
     fn sd(&self) -> f64 {
-        match self.contrast {
-            Contrast::Difference => self.first.sd().hypot(self.second.sd()),
-            Contrast::Ratio | Contrast::OddsRatio => {
-                let m = self.moment(1);
-                let v = self.moment(2) - m * m;
-                // `f64::max` would turn an undefined (NaN) variance into 0.
-                if v.is_nan() { f64::NAN } else { v.max(0.0).sqrt() }
-            }
-        }
+        self.moments().1
     }
     fn support(&self) -> (f64, f64) {
         match self.contrast {
@@ -446,6 +563,19 @@ impl Univariate for Combined<'_> {
 }
 
 impl Combined<'_> {
+    /// Mean and standard deviation, computed on first use.
+    fn moments(&self) -> (f64, f64) {
+        *self.moments.get_or_init(|| match self.contrast {
+            Contrast::Difference => (self.first.mean() - self.second.mean(), self.first.sd().hypot(self.second.sd())),
+            Contrast::Ratio | Contrast::OddsRatio => {
+                let m = self.moment(1);
+                let v = self.moment(2) - m * m;
+                // `f64::max` would turn an undefined (NaN) variance into 0.
+                (m, if v.is_nan() { f64::NAN } else { v.max(0.0).sqrt() })
+            }
+        })
+    }
+
     /// `E[cᵏ]` of a ratio or odds ratio, by quadrature of the first
     /// component's moments over the second (`NaN` when it diverges).
     ///
@@ -592,6 +722,58 @@ pub fn hpd_from_draws(draws: &[f64], level: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A distribution that counts its cdf calls.
+    struct Counted<'a>(&'a dyn Univariate, std::sync::atomic::AtomicUsize);
+
+    impl Univariate for Counted<'_> {
+        fn pdf(&self, x: f64) -> f64 {
+            self.0.pdf(x)
+        }
+        fn cdf(&self, x: f64) -> f64 {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.cdf(x)
+        }
+        fn mean(&self) -> f64 {
+            self.0.mean()
+        }
+        fn sd(&self) -> f64 {
+            self.0.sd()
+        }
+        fn support(&self) -> (f64, f64) {
+            self.0.support()
+        }
+    }
+
+    /// Quantiles of a contrast by the bracketed secant steps equal those
+    /// by bisection, with far fewer cdf integrals; the moments of a ratio
+    /// are integrated once however many quantiles are asked for.
+    #[test]
+    fn contrast_quantiles_take_few_cdf_calls() {
+        let (a, b) = (BetaDist::new(12.0, 30.0).unwrap(), BetaDist::new(20.0, 25.0).unwrap());
+        for contrast in [Contrast::Difference, Contrast::Ratio, Contrast::OddsRatio] {
+            let c = Combined::new(&a, &b, contrast);
+            let counted = Counted(&c, 0.into());
+            for p in [0.025, 0.5, 0.975] {
+                counted.1.store(0, std::sync::atomic::Ordering::Relaxed);
+                let q = counted.quantile(p);
+                let calls = counted.1.load(std::sync::atomic::Ordering::Relaxed);
+                assert!(calls <= 20, "{contrast:?} {p}: {calls} cdf calls");
+                // Bisection to the same tolerance, as before.
+                let (mut lo, mut hi) = (q - 0.05 * c.sd(), q + 0.05 * c.sd());
+                assert!(c.cdf(lo) < p && c.cdf(hi) > p);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if c.cdf(mid) < p { lo = mid } else { hi = mid }
+                    if hi - lo <= 1e-13 * mid.abs() {
+                        break;
+                    }
+                }
+                assert!((q - 0.5 * (lo + hi)).abs() <= 1e-9 * q.abs(), "{contrast:?} {p}: {q} vs {lo}");
+            }
+            assert!(c.moments.get().is_some());
+        }
+    }
 
     #[test]
     fn beta_summary_and_hpd() {

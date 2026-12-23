@@ -156,20 +156,24 @@ pub fn kde_2d(x: &[f64], y: &[f64], weight: &[f64], scale: f64, nx: usize, ny: u
     let (nx, ny) = (nx.clamp(4, 400), ny.clamp(4, 400));
     let xs: Vec<f64> = (0..nx).map(|i| x0 + (x1 - x0) * i as f64 / (nx - 1) as f64).collect();
     let ys: Vec<f64> = (0..ny).map(|j| y0 + (y1 - y0) * j as f64 / (ny - 1) as f64).collect();
-    // Separable kernel: per point, its weights along each axis.
-    let kx: Vec<Vec<f64>> =
-        px.iter().map(|&a| xs.iter().map(|&g| (-0.5 * ((g - a) / hx).powi(2)).exp()).collect()).collect();
-    let ky: Vec<Vec<f64>> =
-        py.iter().map(|&b| ys.iter().map(|&g| (-0.5 * ((g - b) / hy).powi(2)).exp()).collect()).collect();
+    // Separable kernel: each point's weights along each axis, computed into
+    // two buffers reused from point to point (not kept for every point).
     let norm = 1.0 / (total * 2.0 * std::f64::consts::PI * hx * hy);
     let mut z = vec![0.0; nx * ny];
+    let (mut kx, mut ky) = (vec![0.0; nx], vec![0.0; ny]);
     for (p, &wp) in pw.iter().enumerate() {
-        for (j, &yk) in ky[p].iter().enumerate() {
+        for (k, &g) in kx.iter_mut().zip(&xs) {
+            *k = (-0.5 * ((g - px[p]) / hx).powi(2)).exp();
+        }
+        for (k, &g) in ky.iter_mut().zip(&ys) {
+            *k = (-0.5 * ((g - py[p]) / hy).powi(2)).exp();
+        }
+        for (j, &yk) in ky.iter().enumerate() {
             if yk < 1e-12 {
                 continue;
             }
             let row = &mut z[j * nx..(j + 1) * nx];
-            for (cell, &xk) in row.iter_mut().zip(&kx[p]) {
+            for (cell, &xk) in row.iter_mut().zip(&kx) {
                 *cell += wp * xk * yk;
             }
         }
@@ -207,58 +211,39 @@ pub fn mass_thresholds(grid: &Grid, fractions: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Line segments of the contour `z = level` by marching squares.
+/// The edges one marching-squares cell's contour of `level` joins.
+///
+/// `values` are the cell's corners counter-clockwise from the lower left;
+/// edge `k` joins corner `k` and corner `k + 1` (0 bottom, 1 right, 2 top,
+/// 3 left). A corner at or above `level` counts as above. Each pair is one
+/// segment; a saddle (two opposite corners above) gives two, separated as
+/// the cell mean (the centre) lies above or below `level`.
 #[must_use]
-pub fn contour_segments(grid: &Grid, level: f64) -> Vec<[[f64; 2]; 2]> {
-    let (nx, ny) = (grid.xs.len(), grid.ys.len());
-    let mut out = Vec::new();
-    if nx < 2 || ny < 2 || !level.is_finite() {
-        return out;
-    }
-    // Where the contour crosses the edge from a to b (values va, vb).
-    let cross = |a: [f64; 2], b: [f64; 2], va: f64, vb: f64| -> [f64; 2] {
-        let t = if vb != va { ((level - va) / (vb - va)).clamp(0.0, 1.0) } else { 0.5 };
-        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
-    };
-    for j in 0..ny - 1 {
-        for i in 0..nx - 1 {
-            // Corners counter-clockwise from bottom-left.
-            let p = [
-                [grid.xs[i], grid.ys[j]],
-                [grid.xs[i + 1], grid.ys[j]],
-                [grid.xs[i + 1], grid.ys[j + 1]],
-                [grid.xs[i], grid.ys[j + 1]],
-            ];
-            let v = [grid.at(i, j), grid.at(i + 1, j), grid.at(i + 1, j + 1), grid.at(i, j + 1)];
-            let case = v.iter().enumerate().fold(0usize, |acc, (k, &val)| acc | (usize::from(val >= level) << k));
-            if case == 0 || case == 15 {
-                continue;
-            }
-            // Edges: 0 bottom (p0–p1), 1 right (p1–p2), 2 top (p2–p3), 3 left (p3–p0).
-            let e = |k: usize| cross(p[k], p[(k + 1) % 4], v[k], v[(k + 1) % 4]);
-            let pairs: &[(usize, usize)] = match case {
-                1 | 14 => &[(3, 0)],
-                2 | 13 => &[(0, 1)],
-                3 | 12 => &[(3, 1)],
-                4 | 11 => &[(1, 2)],
-                6 | 9 => &[(0, 2)],
-                7 | 8 => &[(3, 2)],
-                5 | 10 => {
-                    // Saddle: decide by the cell mean.
-                    let centre_high = v.iter().sum::<f64>() / 4.0 >= level;
-                    match (case, centre_high) {
-                        (5, true) | (10, false) => &[(3, 2), (0, 1)],
-                        _ => &[(3, 0), (1, 2)],
-                    }
-                }
-                _ => &[],
-            };
-            for &(a, b) in pairs {
-                out.push([e(a), e(b)]);
+pub fn cell_edge_pairs(values: &[f64; 4], level: f64) -> &'static [(usize, usize)] {
+    let case = values.iter().enumerate().fold(0usize, |acc, (k, &val)| acc | (usize::from(val >= level) << k));
+    match case {
+        1 | 14 => &[(3, 0)],
+        2 | 13 => &[(0, 1)],
+        3 | 12 => &[(3, 1)],
+        4 | 11 => &[(1, 2)],
+        6 | 9 => &[(0, 2)],
+        7 | 8 => &[(3, 2)],
+        5 | 10 => {
+            let centre_high = values.iter().sum::<f64>() / 4.0 >= level;
+            match (case, centre_high) {
+                (5, true) | (10, false) => &[(3, 2), (0, 1)],
+                _ => &[(3, 0), (1, 2)],
             }
         }
+        _ => &[],
     }
-    out
+}
+
+/// Line segments of the contour `z = level` of `field` (the joined lines of
+/// [`crate::contour::ContourField::isolines`], two points per segment).
+#[must_use]
+pub fn grid_isoline_segments(field: &crate::contour::ContourField, level: f64) -> Vec<[[f64; 2]; 2]> {
+    field.isolines(level).iter().flat_map(|line| line.windows(2).map(|w| [w[0], w[1]])).collect()
 }
 
 /// Weighted mean vector and covariance matrix `[sxx, sxy, syy]` of the finite
@@ -332,6 +317,31 @@ pub fn density_ellipse(
 mod tests {
     use super::*;
 
+    /// Every case's segments join edges whose ends lie on opposite sides,
+    /// and every crossed edge is used exactly once (the one cell routine the
+    /// surface, profiler and density contours share; fix plan F8, 638).
+    #[test]
+    fn cell_edge_pairs_cover_the_crossed_edges() {
+        for case in 0..16usize {
+            let high = |k: usize| case >> k & 1 == 1;
+            // A high corner of 1 puts a saddle's centre above 0.5, one of
+            // 0.6 below it.
+            for top in [1.0, 0.6] {
+                let v: [f64; 4] = std::array::from_fn(|k| if high(k) { top } else { 0.0 });
+                let crossed: Vec<usize> = (0..4).filter(|&e| high(e) != high((e + 1) % 4)).collect();
+                let pairs = cell_edge_pairs(&v, 0.5);
+                let mut used: Vec<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+                used.sort_unstable();
+                assert_eq!(used, crossed, "case {case}");
+                if case == 5 {
+                    // Corners 0 and 2 high: a high centre cuts off the low corners 1 and 3.
+                    let expected: &[(usize, usize)] = if top == 1.0 { &[(3, 2), (0, 1)] } else { &[(3, 0), (1, 2)] };
+                    assert_eq!(pairs, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn bandwidth_and_1d_density() {
         let v: Vec<f64> = (0..200).map(|i| (f64::from(i) * 0.37).sin() * 2.0).collect();
@@ -354,6 +364,11 @@ mod tests {
         assert!(kde_1d(&[1.0], &[], 0.0, 0.0, 1.0, 5).is_empty());
     }
 
+    fn segments_of(g: &Grid, level: f64) -> Vec<[[f64; 2]; 2]> {
+        let z: Vec<Vec<f64>> = g.z.chunks(g.xs.len()).map(<[f64]>::to_vec).collect();
+        grid_isoline_segments(&crate::contour::ContourField::from_grid(&g.xs, &g.ys, &z), level)
+    }
+
     #[test]
     fn two_d_density_contours() {
         let n = 300;
@@ -368,7 +383,7 @@ mod tests {
         // Higher mass fractions give lower thresholds.
         let t = mass_thresholds(&g, &[0.5, 0.9]);
         assert!(t[0] > t[1] && t[1] > 0.0);
-        let segs = contour_segments(&g, t[0]);
+        let segs = segments_of(&g, t[0]);
         assert!(!segs.is_empty());
         // Every segment end lies where the interpolated surface equals the level.
         assert!(segs.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite()));
@@ -383,13 +398,13 @@ mod tests {
         let ys = xs.clone();
         let z: Vec<f64> = ys.iter().flat_map(|&y| xs.iter().map(move |&x| 1.0 - (x * x + y * y).sqrt())).collect();
         let g = Grid { xs, ys, z };
-        let segs = contour_segments(&g, 0.5);
+        let segs = segments_of(&g, 0.5);
         // Points on the 0.5 contour lie close to the circle of radius 0.5.
         for p in segs.iter().flatten() {
             let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
             assert!((r - 0.5).abs() < 0.03, "{r}");
         }
-        assert!(contour_segments(&g, 2.0).is_empty());
+        assert!(segments_of(&g, 2.0).is_empty());
         assert!(mass_thresholds(&Grid { xs: vec![0.0], ys: vec![0.0], z: vec![0.0] }, &[0.5]).is_empty());
     }
 

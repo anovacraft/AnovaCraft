@@ -78,6 +78,7 @@ fn chained_equations_keep_observed_values_and_are_reproducible() {
     options.iterations = 5;
     let a = chained_equations(&data, &KINDS, &options).unwrap();
     let b = chained_equations(&data, &KINDS, &options).unwrap();
+    record_reruns("chained equations", &a, &b, &data);
     assert_eq!(a, b);
     assert_eq!(
         options.methods,
@@ -174,7 +175,9 @@ fn data_augmentation_draws_around_the_em_fit() {
     let data: Vec<Vec<f64>> = simulated(150, &mut rng).into_iter().map(|r| r[..2].to_vec()).collect();
     let options = DataAugmentationOptions { m: 5, iterations: 20, seed: 4 };
     let a = normal_data_augmentation(&data, &options).unwrap();
-    assert_eq!(a, normal_data_augmentation(&data, &options).unwrap());
+    let b = normal_data_augmentation(&data, &options).unwrap();
+    record_reruns("normal data augmentation", &a, &b, &data);
+    assert_eq!(a, b);
     assert_eq!(a.chains.means[0].len(), 21);
     for imp in &a.imputations {
         for (orig, done) in data.iter().zip(imp) {
@@ -188,8 +191,29 @@ fn data_augmentation_draws_around_the_em_fit() {
     assert!(normal_data_augmentation(&data[..2], &options).is_err(), "too few rows");
 }
 
-/// Rubin's 95% interval from per-imputation estimates and variances.
-fn rubin_covers(q: &[f64], u: &[f64], df_complete: f64, truth: f64) -> bool {
+/// Record every imputed cell of two runs with the same seed (allowed error
+/// 0) in the validation record.
+fn record_reruns(what: &str, a: &MultipleImputation, b: &MultipleImputation, data: &[Vec<f64>]) {
+    for (k, (ia, ib)) in a.imputations.iter().zip(&b.imputations).enumerate() {
+        for (i, (ra, rb)) in ia.iter().zip(ib).enumerate() {
+            for j in 0..ra.len() {
+                if data[i][j].is_nan() {
+                    stat_core::accuracy::record_value(
+                        file!(),
+                        &format!("{what} same seed: imputation {k} row {i} column {j}"),
+                        ra[j],
+                        rb[j],
+                        0.0,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Rubin's pooled estimate and whether its 95% interval covers `truth`,
+/// from per-imputation estimates and variances.
+fn rubin_covers(q: &[f64], u: &[f64], df_complete: f64, truth: f64) -> (bool, f64) {
     let m = q.len() as f64;
     let qbar = q.iter().sum::<f64>() / m;
     let ubar = u.iter().sum::<f64>() / m;
@@ -200,7 +224,7 @@ fn rubin_covers(q: &[f64], u: &[f64], df_complete: f64, truth: f64) -> bool {
     let obs = (df_complete + 1.0) / (df_complete + 3.0) * df_complete * (1.0 - lambda);
     let df = old * obs / (old + obs);
     let half = StudentsT::new(df).unwrap().quantile(0.975).unwrap() * t.sqrt();
-    (qbar - truth).abs() <= half
+    ((qbar - truth).abs() <= half, qbar)
 }
 
 /// Mean of y (with its variance) and the slope of y on x (with its
@@ -217,10 +241,15 @@ fn estimates(d: &[Vec<f64>]) -> [(f64, f64); 2] {
 }
 
 /// Share of `reps` simulated data sets whose pooled 95% intervals cover the
-/// mean of y (1) and the slope (1), imputing with `impute`.
-fn coverage(reps: usize, mar: bool, impute: impl Fn(&[Vec<f64>], u64) -> MultipleImputation + Sync) -> [f64; 2] {
+/// mean of y (1) and the slope (1), imputing with `impute`, with the mean
+/// pooled estimate of each and its standard error over the replicates.
+fn coverage(
+    reps: usize,
+    mar: bool,
+    impute: impl Fn(&[Vec<f64>], u64) -> MultipleImputation + Sync,
+) -> [(f64, f64, f64); 2] {
     let n = 200;
-    let hits: Vec<[bool; 2]> = (0..reps)
+    let hits: Vec<[(bool, f64); 2]> = (0..reps)
         .into_par_iter()
         .map(|rep| {
             let mut rng = Rng::new(10_000 + rep as u64);
@@ -235,7 +264,13 @@ fn coverage(reps: usize, mar: bool, impute: impl Fn(&[Vec<f64>], u64) -> Multipl
             [covers(0, 1.0, n as f64 - 1.0), covers(1, 1.0, n as f64 - 2.0)]
         })
         .collect();
-    [0, 1].map(|k| hits.iter().filter(|h| h[k]).count() as f64 / reps as f64)
+    let r = reps as f64;
+    [0, 1].map(|k| {
+        let share = hits.iter().filter(|h| h[k].0).count() as f64 / r;
+        let mean = hits.iter().map(|h| h[k].1).sum::<f64>() / r;
+        let sd = (hits.iter().map(|h| (h[k].1 - mean).powi(2)).sum::<f64>() / (r - 1.0)).sqrt();
+        (share, mean, sd / r.sqrt())
+    })
 }
 
 /// Pooled 95% intervals from each engine (predictive mean matching,
@@ -271,8 +306,40 @@ fn pooled_intervals_have_nominal_coverage() {
         let norm = coverage(reps, mar, fcs(KINDS, FcsMethod::BayesianRegression));
         let da = coverage(reps, mar, da);
         for (name, c) in [("pmm", pmm), ("norm", norm), ("da", da)] {
-            for (k, v) in c.iter().enumerate() {
-                assert!((0.93..=0.97).contains(v), "{name}, MAR {mar}, estimand {k}: coverage {v}");
+            for (k, &(v, mean, se)) in c.iter().enumerate() {
+                let estimand = ["mean of y", "slope"][k];
+                let design = if mar { "MAR" } else { "MCAR" };
+                stat_core::accuracy::record_value(
+                    file!(),
+                    &format!("multiple imputation {name}, {design}: 95% coverage of the {estimand}"),
+                    v,
+                    0.95,
+                    0.02,
+                );
+                assert!((0.93..=0.97).contains(&v), "{name}, MAR {mar}, estimand {k}: coverage {v}");
+                // Bias of the pooled estimate (truth 1): within 3.5 standard
+                // errors of the replicate mean, or 1% under MCAR. Predictive
+                // mean matching draws observed values, so the few donors near
+                // the largest predicted means attenuate the slope slightly
+                // (see above): 2%. The second design is missing at random
+                // only where x is observed: where x is missing too (15% of
+                // rows), y's missingness depends on an unobserved value, so
+                // estimates may move by a little (about 2% for the mean of y);
+                // 3% there.
+                let floor = match (mar, name == "pmm") {
+                    (true, _) => 0.03,
+                    (false, true) => 0.02,
+                    (false, false) => 0.01,
+                };
+                let allowed = (3.5 * se).max(floor);
+                stat_core::accuracy::record_value(
+                    file!(),
+                    &format!("multiple imputation {name}, {design}: mean pooled {estimand}"),
+                    mean,
+                    1.0,
+                    allowed,
+                );
+                assert!((mean - 1.0).abs() <= allowed, "{name}, MAR {mar}, estimand {k}: mean estimate {mean}");
             }
         }
     }

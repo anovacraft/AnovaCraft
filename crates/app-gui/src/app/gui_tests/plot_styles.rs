@@ -205,3 +205,20 @@ fn templates_save_and_build_on_another_table() {
     let app_model::SavedReport::Graph { spec } = tables[0].reports[0].saved() else { panic!("a graph") };
     assert_eq!(spec.encoding.x, vec!["Elongation (%)".to_owned()]);
 }
+
+/// A project template opened from the Finder or Explorer (or dropped on the
+/// window) opens the New project from template dialog; it used to be read
+/// as a data file and fail.
+#[test]
+fn opening_a_template_file_offers_to_build_it() {
+    let mut gui = tensile();
+    let dir = temp_dir("template-open");
+    let path = dir.join("Tensile.acrafttemplate");
+    crate::file_io::test_save_answer::set(Some(path.clone()));
+    let a = gui.app().active;
+    gui.perform(Action::SaveTemplate(a));
+    assert!(!gui.shows("New project from template"));
+    gui.perform(Action::OpenPaths(vec![path]));
+    assert!(gui.shows("New project from template"));
+    let _ = std::fs::remove_dir_all(dir);
+}

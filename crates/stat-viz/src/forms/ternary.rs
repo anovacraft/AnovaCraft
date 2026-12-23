@@ -102,7 +102,7 @@ pub fn build_ternary_frame(
     if dropped > 0 {
         notes.push(format!("{dropped} row(s) with a missing or negative component, or a zero total, are left out."));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let names = [columns[0].clone(), columns[1].clone(), columns[2].clone()];
     let mut panel = round_panel(points, styles.groups, PanelExtra::Ternary(TernaryGeometry { names }));
     panel.labels = crate::frame::point_labels(table, plan, &panel.points);

@@ -106,6 +106,15 @@ pub struct MixedRequest {
     pub order: Vec<String>,
 }
 
+/// A variance component at or below this fraction of the residual variance
+/// is shown as 0, "at the boundary" (optimizers stop at values such as 10⁻¹⁴
+/// rather than exactly 0).
+const BOUNDARY_VARIANCE_RATIO: f64 = 1e-10;
+
+/// Satterthwaite degrees of freedom `2(σ̂²/se)²` below which a variance
+/// component's upper confidence limit is shown as "unbounded".
+const UNBOUNDED_LIMIT_DF: f64 = 0.5;
+
 /// Contrasts of a mixed model's fixed effects: F tests with Satterthwaite
 /// df for a normal response, Wald χ² otherwise ([`MixedFit::test_contrast`]).
 struct MixedInference<'a>(&'a MixedFit);
@@ -190,6 +199,19 @@ pub(crate) struct BuiltModel {
 /// Invalid columns, a response unsuited to the family, random terms with
 /// neither intercept nor slopes, or no complete rows.
 pub(crate) fn build_model(table: &DataTable, states: &RowStateManager, request: &MixedRequest) -> Result<BuiltModel> {
+    build_model_on(table, states, request, None)
+}
+
+/// [`build_model`] with the fixed-effects design (centres of continuous
+/// terms in powers and interactions, category levels) taken from
+/// `design_rows` instead of the rows fitted: pooling across imputations
+/// needs one design, so a coefficient means the same in every imputation.
+pub(crate) fn build_model_on(
+    table: &DataTable,
+    states: &RowStateManager,
+    request: &MixedRequest,
+    design_rows: Option<&[usize]>,
+) -> Result<BuiltModel> {
     if request.trials.is_some() && request.family != MixedFamily::Binomial {
         return Err(invalid("a trials column applies to the binomial family only"));
     }
@@ -249,16 +271,14 @@ pub(crate) fn build_model(table: &DataTable, states: &RowStateManager, request: 
     let freq_col = request.frequency.map(|o| numeric(o, "frequency")).transpose()?;
     let weight_col = request.weight.map(|o| numeric(o, "weight")).transpose()?;
     let res_labels = request.residual_groups.map(labels).transpose()?;
-    if let Some(f) = &freq_col {
-        if data.rows_used.iter().any(|&r| f[r].is_finite() && (f[r] < 0.0 || f[r].fract() != 0.0)) {
+    if let Some(f) = &freq_col
+        && data.rows_used.iter().any(|&r| f[r].is_finite() && (f[r] < 0.0 || f[r].fract() != 0.0)) {
             return Err(invalid("frequencies must be whole numbers, 0 or more"));
         }
-    }
-    if let Some(w) = &weight_col {
-        if data.rows_used.iter().any(|&r| w[r].is_finite() && w[r] < 0.0) {
+    if let Some(w) = &weight_col
+        && data.rows_used.iter().any(|&r| w[r].is_finite() && w[r] < 0.0) {
             return Err(invalid("weights must not be negative"));
         }
-    }
     let ok = |r: usize| {
         group_labels.iter().flatten().all(|l| !l[r].trim().is_empty())
             && slope_values.iter().flatten().all(|v| v[r].is_finite())
@@ -272,7 +292,13 @@ pub(crate) fn build_model(table: &DataTable, states: &RowStateManager, request: 
     let before = data.rows_used.len();
     data.rows_used.retain(|&r| ok(r));
     let n_missing = data.n_missing + (before - data.rows_used.len());
-    // Each row repeated by its frequency.
+    // Each row repeated by its frequency, after checking the total, so a
+    // huge frequency is refused before the repeated rows are allocated.
+    if let Some(f) = &freq_col
+        && data.rows_used.iter().map(|&r| f[r].floor()).sum::<f64>() > 5_000_000.0
+    {
+        return Err(invalid("the frequencies add up to more than 5 million observations"));
+    }
     let rows: Vec<usize> = match &freq_col {
         None => data.rows_used.clone(),
         Some(f) => data.rows_used.iter().flat_map(|&r| std::iter::repeat_n(r, f[r] as usize)).collect(),
@@ -346,7 +372,7 @@ pub(crate) fn build_model(table: &DataTable, states: &RowStateManager, request: 
         } else {
             request.effects.clone()
         };
-        let design = ModelDesign::with_effects(&preds, &rows, &effects)?;
+        let design = ModelDesign::with_effects(&preds, design_rows.unwrap_or(&rows), &effects)?;
         let m = design.matrix(&preds, &rows)?;
         // The thresholds of an ordinal model take the intercept's place.
         let mut cols: Vec<Vec<f64>> = if ordinal { Vec::new() } else { vec![vec![1.0; n]] };
@@ -370,10 +396,11 @@ pub(crate) fn build_model(table: &DataTable, states: &RowStateManager, request: 
         let codes: Vec<usize> = rows
             .iter()
             .map(|&r| {
+                let k = key(r);
                 levels
                     .binary_search_by(|l| {
                         l.iter()
-                            .zip(&key(r))
+                            .zip(&k)
                             .map(|(x, y)| natural_order(x, y))
                             .find(|o| o.is_ne())
                             .unwrap_or(std::cmp::Ordering::Equal)
@@ -458,10 +485,21 @@ impl MixedAnalysis {
     /// Invalid columns, no random effects, a response unsuited to the
     /// family, or errors from [`fit_mixed`].
     pub fn run(table: &DataTable, states: &RowStateManager, request: &MixedRequest) -> Result<Self> {
+        Self::run_on(table, states, request, None)
+    }
+
+    /// [`run`](Self::run) with the fixed-effects design built from
+    /// `design_rows` (see [`build_model_on`]).
+    pub(crate) fn run_on(
+        table: &DataTable,
+        states: &RowStateManager,
+        request: &MixedRequest,
+        design_rows: Option<&[usize]>,
+    ) -> Result<Self> {
         if request.random.is_empty() {
             return Err(invalid("add at least one random effect"));
         }
-        let BuiltModel { data, design, model, rows, n_missing } = build_model(table, states, request)?;
+        let BuiltModel { data, design, model, rows, n_missing } = build_model_on(table, states, request, design_rows)?;
         let (y, weights) = (model.y.clone(), model.weights.clone());
         let options = MixedOptions {
             reml: request.reml,
@@ -711,9 +749,14 @@ impl MixedAnalysis {
         if !self.request.predictors.is_empty() && !self.request.effects.is_empty() {
             out.extend(crate::report::hierarchy_note(&self.data.predictor_names, &self.request.effects));
         }
-        let test = if self.fit.family == MixedFamily::Normal { "F tests, Satterthwaite df" } else { "Wald χ² tests" };
+        // The caption names the tests the effect table uses.
+        let test = match (&self.fit.robust, self.fit.family == MixedFamily::Normal) {
+            (Some(_), _) => "robust HTZ tests".to_owned(),
+            (None, true) => format!("F tests, {} df", self.fit.df_label),
+            (None, false) => "Wald χ² tests".to_owned(),
+        };
         out.extend(
-            crate::report::EffectPareto::new(self.effect_tests.iter().map(|(n, t)| (n.clone(), t.p_value)), test)
+            crate::report::EffectPareto::new(self.effect_tests.iter().map(|(n, t)| (n.clone(), t.p_value)), &test)
                 .section(),
         );
         if self.is_ordinal() {
@@ -937,7 +980,8 @@ impl MixedAnalysis {
         }
         let mut t = TextTable::new(heads);
         for (j, c) in f.fixed.iter().enumerate() {
-            let mut row = vec![c.name.clone(), format_number(c.estimate, DIGITS), format_number(c.std_error, DIGITS)];
+            let name = self.design.as_ref().map_or(c.name.as_str(), |d| d.column_label(&c.name));
+            let mut row = vec![name.to_owned(), format_number(c.estimate, DIGITS), format_number(c.std_error, DIGITS)];
             if let Some(r) = &f.robust {
                 row.push(format_number(r.model_std_errors[j], DIGITS));
             }
@@ -980,6 +1024,9 @@ impl MixedAnalysis {
                 .collect();
             if !refs.is_empty() {
                 title = format!("{title}; reference levels: {}", refs.join(", "));
+            }
+            if let Some(note) = d.centering_note() {
+                title = format!("{title}; {note}");
             }
         }
         ReportSection { kind: SectionKind::ParameterEstimates, title, content: SectionContent::Table(t) }
@@ -1033,27 +1080,56 @@ impl MixedAnalysis {
         if simple {
             heads.push("% of total".into());
         }
+        // A component the fit drove to zero sits on the boundary of the
+        // parameter space: its large-sample standard error and χ² limits mean
+        // nothing there, so the table shows 0 without them. The scale to judge
+        // "zero" against is the residual variance (1 on the link scale of a
+        // model without one).
+        let scale = f.residual.as_ref().map_or(1.0, |r| r.variance).max(f64::MIN_POSITIVE);
+        let mut any_boundary = false;
+        let mut any_unbounded = false;
         let mut t = TextTable::new(heads);
         for c in f.variance_components.iter().chain(residuals) {
-            let mut row = vec![
-                c.group.clone(),
-                c.effect.clone(),
-                format_number(c.variance, DIGITS),
-                format_number(c.std_dev, DIGITS),
-                c.std_error.map_or("—".to_owned(), |v| format_number(v, 4)),
-                c.interval.map_or("—".to_owned(), |v| format_number(v.0, DIGITS)),
-                c.interval.map_or("—".to_owned(), |v| format_number(v.1, DIGITS)),
-            ];
+            let at_boundary = c.group != "Residual" && c.variance <= BOUNDARY_VARIANCE_RATIO * scale;
+            // Satterthwaite's limits use df = 2(σ̂²/se)²; with df well below 1
+            // the upper limit runs to astronomically large values that only
+            // say the data put no upper bound on the component.
+            let df = c.std_error.filter(|se| *se > 0.0).map(|se| 2.0 * (c.variance / se).powi(2));
+            let unbounded = !at_boundary
+                && c.interval.is_some_and(|v| !v.1.is_finite() || df.is_some_and(|d| d < UNBOUNDED_LIMIT_DF));
+            any_boundary |= at_boundary;
+            any_unbounded |= unbounded;
+            let mut row = if at_boundary {
+                vec![c.group.clone(), c.effect.clone(), "0".to_owned(), "0".to_owned(), "—".to_owned(), "—".to_owned(), "—".to_owned()]
+            } else {
+                vec![
+                    c.group.clone(),
+                    c.effect.clone(),
+                    format_number(c.variance, DIGITS),
+                    format_number(c.std_dev, DIGITS),
+                    c.std_error.map_or("—".to_owned(), |v| format_number(v, 4)),
+                    c.interval.map_or("—".to_owned(), |v| format_number(v.0, DIGITS)),
+                    if unbounded {
+                        "unbounded".to_owned()
+                    } else {
+                        c.interval.map_or("—".to_owned(), |v| format_number(v.1, DIGITS))
+                    },
+                ]
+            };
             if simple {
-                row.push(format_number(100.0 * c.variance / total, 4));
+                row.push(format_number(100.0 * if at_boundary { 0.0 } else { c.variance } / total, 4));
             }
             t.push(row);
         }
-        ReportSection {
-            kind: SectionKind::VarianceComponents,
-            title: "Random Effects (variance components, Satterthwaite limits)".to_owned(),
-            content: SectionContent::Table(t),
+        let mut title = "Random Effects (variance components, Satterthwaite limits".to_owned();
+        if any_boundary {
+            title.push_str("; a variance of 0 is at the boundary and has no interval");
         }
+        if any_unbounded {
+            title.push_str("; \"unbounded\": too little information for an upper limit");
+        }
+        title.push(')');
+        ReportSection { kind: SectionKind::VarianceComponents, title, content: SectionContent::Table(t) }
     }
 
     fn correlation_table(&self) -> ReportSection {
@@ -1198,8 +1274,13 @@ impl crate::surface_profiler::SurfaceModel for MixedAnalysis {
         // Observations on the modelled scale (proportions for a binomial
         // response with trials).
         let mut obs = self.data.observations(d);
+        // First position of each row in the rows used, found once.
+        let mut first: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for (i, &r) in self.rows_used.iter().enumerate() {
+            first.entry(r).or_insert(i);
+        }
         for o in &mut obs {
-            if let Some(i) = self.rows_used.iter().position(|&r| r == o.row) {
+            if let Some(&i) = first.get(&o.row) {
                 o.response = self.y[i];
             }
         }
@@ -1451,6 +1532,21 @@ mod tests {
         assert_eq!(m.columns(), [10, 11, 12, 13, 14, 15]);
     }
 
+    /// Frequencies adding up to more than 5 million are refused before the
+    /// repeated rows are built (a count of 10¹² in one row asked for 8 TB).
+    #[test]
+    fn huge_frequencies_are_refused_before_expanding() {
+        let t = dyestuff();
+        let mut freq = vec![1.0; 30];
+        freq[4] = 1e12;
+        let mut cols: Vec<Column> = (0..3).map(|c| t.column(c).unwrap().clone()).collect();
+        cols.push(Column::numeric("Count", freq));
+        let with_freq = DataTable::new("f", cols).unwrap();
+        let req = MixedRequest { frequency: Some(3), ..request(vec![RandomEffectSpec::intercept(1)]) };
+        let e = MixedAnalysis::run(&with_freq, &RowStateManager::new(30), &req).unwrap_err().to_string();
+        assert!(e.contains("more than 5 million"), "{e}");
+    }
+
     /// A frequency column gives the same fit as repeating the rows.
     #[test]
     fn frequencies_repeat_rows_and_weights_reach_the_fit() {
@@ -1594,10 +1690,14 @@ mod tests {
         assert!(est.columns.contains(&"Model-based Std Error".to_owned()));
         let tests = s.iter().find(|x| x.kind == SectionKind::EffectTests).unwrap();
         assert!(tests.title.contains("HTZ"));
+        // The Effect Pareto names the same tests (fix-plan D28, 437).
+        let pareto = |s: &[ReportSection]| s.iter().find(|x| x.kind == SectionKind::EffectPareto).unwrap().title.clone();
+        assert!(pareto(&s).contains("HTZ"), "{}", pareto(&s));
         // Between–within: light hours vary within greenhouses.
         let bw = MixedRequest { df_method: DfMethod::BetweenWithin, ..base.clone() };
         let b = MixedAnalysis::run(&t, &rows, &bw).unwrap();
         assert_eq!(b.fit().df_label, "between–within");
+        assert!(pareto(&b.sections()).contains("between–within df"), "{}", pareto(&b.sections()));
         assert!(b.sections().iter().any(|x| x.title.contains("between–within")));
         // Normal-only options are refused for other families.
         let bad = MixedRequest { family: MixedFamily::Poisson, robust: true, ..base };

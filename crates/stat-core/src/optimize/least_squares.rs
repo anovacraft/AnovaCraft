@@ -510,6 +510,10 @@ fn attempt(
         });
     }
     let mut sse = sum_sq(&r);
+    // A sum of squares this far below the starting one is zero to rounding
+    // error: data the model fits exactly leave residuals of a few ulps of
+    // the responses, whose size depends on the platform's maths library.
+    let rounding_floor = n as f64 * f64::EPSILON * f64::EPSILON * sse;
     let mut jac = Matrix::zeros(n, p);
     if !jacobian_at(&mut c, &theta, &r, options, &mut jac) {
         return Err(StatError::InvalidArgument {
@@ -638,6 +642,9 @@ fn attempt(
             break Termination::SmallStep;
         }
         if !accepted {
+            if sse <= rounding_floor {
+                break Termination::ZeroResidual;
+            }
             if offset >= 1e-3 {
                 break Termination::NoProgress;
             }

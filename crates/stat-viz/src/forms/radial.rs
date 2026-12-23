@@ -37,7 +37,7 @@ use crate::element::{Element, ElementKind};
 use crate::encoding::{EncodingPlan, invalid, is_continuous};
 use crate::frame::{
     ColorKey, Frame, FrameOptions, GroupStyle, Legend, Panel, PanelExtra, PanelPoint, ParallelAxis, RowSet, Styles,
-    filter_note, levels_of, row_styles, select_rows,
+    blank_group_note, drop_blank_groups, filter_note, levels_of, row_styles, select_rows,
 };
 use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, MarkShape, Region, Rgba, TextAnchor};
 use crate::palette;
@@ -92,6 +92,15 @@ fn fan(vertices: &[[f64; 2]], fill: Rgba, name: &str) -> Mark {
 /// `true` if row `r` is selected.
 fn is_selected(state: &RowStateManager, r: usize) -> bool {
     r < state.len() && state.is_selected(r)
+}
+
+/// The speed bin of `x` with bins `step` wide: a value on an edge goes up
+/// into the bin it starts, however binary arithmetic rounds the quotient
+/// (0.6 / 0.2 is 2.9999999999999996).
+fn wind_bin(x: f64, step: f64) -> usize {
+    let q = x / step;
+    let near = q.round();
+    (if (q - near).abs() <= 1e-9 * near.abs().max(1.0) { near } else { q.floor() }) as usize
 }
 
 /// `true` if row `r` is excluded.
@@ -288,7 +297,7 @@ pub fn build_pie_frame(
         }),
         ..Legend::default()
     };
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let panel = round_panel(points, Vec::new(), PanelExtra::Pie(PieGeometry { column, slices, total, settings }));
     Ok(single_panel_frame(panel, legend, notes, rs.pages, rs.page))
 }
@@ -467,9 +476,10 @@ pub fn build_radar_frame(
             "a radar chart needs three or more continuous columns on the axis shelves (one per spoke)",
         ));
     }
-    let rs = select_rows(table, state, plan, options);
+    let mut rs = select_rows(table, state, plan, options);
     let style = options.style.for_panel(0);
     let styles = row_styles(table, state, plan, &rs.rows, &style);
+    let blank_groups = drop_blank_groups(&mut rs, &styles);
     let data: Vec<&[f64]> = columns.iter().map(|c| numeric(table, Some(c)).unwrap_or(&[])).collect();
     let mut spokes = Vec::new();
     for (c, v) in columns.iter().zip(&data) {
@@ -479,7 +489,13 @@ pub fn build_radar_frame(
             .filter_map(|&r| v.get(r).copied().filter(|x| x.is_finite()))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
         let (lo, hi) = if lo.is_finite() { (lo, hi) } else { (0.0, 0.0) };
-        spokes.push(ParallelAxis { name: (*c).clone(), low: lo, high: hi, levels: Vec::new() });
+        spokes.push(ParallelAxis {
+            name: (*c).clone(),
+            low: lo,
+            high: hi,
+            levels: Vec::new(),
+            time: crate::view::column_time(table, c),
+        });
     }
     let scale = |k: usize, x: f64| {
         let s = &spokes[k];
@@ -548,11 +564,12 @@ pub fn build_radar_frame(
     if incomplete > 0 {
         notes.push(format!("{incomplete} row(s) lack a value on some spoke and are left out."));
     }
+    notes.extend(blank_group_note(blank_groups));
     if !skipped.is_empty() {
         let names: Vec<&str> = skipped.iter().map(|s| s.as_str()).collect();
         notes.push(format!("Categorical columns are left out of the spokes: {}.", names.join(", ")));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let geometry = RadarGeometry { spokes, polygons, settings };
     let panel = round_panel(points, styles.groups, PanelExtra::Radar(geometry));
     Ok(single_panel_frame(panel, styles.legend, notes, rs.pages, rs.page))
@@ -599,7 +616,12 @@ impl Element for RadarElement {
             });
             layer.marks.push(Mark::Text {
                 at: compass_point(1.18, angle(k)),
-                text: format!("{}\n{} – {}", s.name, format_value(s.low), format_value(s.high)),
+                text: format!(
+                    "{}\n{} – {}",
+                    s.name,
+                    crate::view::value_text(s.low, s.time),
+                    crate::view::value_text(s.high, s.time)
+                ),
                 color: palette::LABEL,
                 anchor: TextAnchor::Centre,
                 movable: None,
@@ -792,9 +814,10 @@ pub fn build_polar_frame(
         let (t, d) = (a.get(row).copied().unwrap_or(f64::NAN), r.get(row).copied().unwrap_or(f64::NAN));
         (t.is_finite() && d.is_finite() && d >= 0.0).then_some((t, d))
     };
-    let rs = select_rows(table, state, plan, options);
+    let mut rs = select_rows(table, state, plan, options);
     let style = options.style.for_panel(0);
     let styles = row_styles(table, state, plan, &rs.rows, &style);
+    let blank_groups = drop_blank_groups(&mut rs, &styles);
     let largest = rs.rows.iter().filter_map(|&row| valid(row)).map(|v| v.1).fold(0.0_f64, f64::max);
     let (r_max, ticks) = radial_ticks(largest);
     let mut dropped = 0;
@@ -823,7 +846,8 @@ pub fn build_polar_frame(
     if dropped > 0 {
         notes.push(format!("{dropped} row(s) with a missing angle or a missing or negative radius are left out."));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
+    notes.extend(blank_group_note(blank_groups));
     let geometry = PolarGeometry {
         r_max,
         rings: ticks.iter().map(|&t| (t / r_max, format_value(t))).collect(),
@@ -1024,8 +1048,7 @@ pub fn build_wind_rose_frame(
             let (top, edges) = radial_ticks(largest);
             let step = top / edges.len().max(1) as f64;
             let n = edges.len().max(1);
-            let codes =
-                (0..table.n_rows()).map(|r| value(r).map(|x| ((x / step).floor() as usize).min(n - 1))).collect();
+            let codes = (0..table.n_rows()).map(|r| value(r).map(|x| wind_bin(x, step).min(n - 1))).collect();
             let labels = (0..n)
                 .map(|k| format!("{} – {}", format_value(k as f64 * step), format_value((k + 1) as f64 * step)))
                 .collect();
@@ -1082,7 +1105,7 @@ pub fn build_wind_rose_frame(
             "{dropped} row(s) with a missing direction or a missing or negative magnitude are left out."
         ));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let geometry = WindRoseGeometry { pieces, bins, rings, magnitude, total, settings };
     let panel = round_panel(points, Vec::new(), PanelExtra::WindRose(geometry));
     Ok(single_panel_frame(panel, Legend::default(), notes, rs.pages, rs.page))
@@ -1188,6 +1211,15 @@ impl Element for WindRoseElement {
 mod tests {
     use super::*;
     use stat_data::{Column, SelectionMode};
+
+    /// Values on a bin edge go up into the bin they start.
+    #[test]
+    fn edge_speeds_fall_in_the_upper_bin() {
+        for (x, k) in [(0.2, 1), (0.4, 2), (0.6, 3), (0.8, 4), (0.59, 2)] {
+            assert_eq!(wind_bin(x, 0.2), k, "{x}");
+        }
+        assert_eq!(wind_bin(0.3, 0.1), 3);
+    }
 
     fn text(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

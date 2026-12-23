@@ -63,7 +63,6 @@ pub struct BestSubsetsAnalysis {
     result: BestSubsetsResult,
     response_name: String,
     parents_added: Vec<String>,
-    exclusion_revision: u64,
 }
 
 /// A model of `effects` using only the predictors those effects use, with
@@ -139,7 +138,6 @@ impl BestSubsetsAnalysis {
             result,
             response_name: coded.response_name,
             parents_added,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -147,12 +145,6 @@ impl BestSubsetsAnalysis {
     #[must_use]
     pub fn request(&self) -> &BestSubsetsRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion has changed since the search.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title.

@@ -1,0 +1,106 @@
+{
+  "mac": [
+    {
+      "shot": "response-surface",
+      "heading": "Design of Experiments",
+      "sub": "Factorial, response-surface, mixture and optimal designs, with contour maps and canonical analysis."
+    },
+    {
+      "shot": "response-explorer",
+      "heading": "Fitted Models",
+      "sub": "Slice plots with confidence bands update live as you change each setting."
+    },
+    {
+      "shot": "brushing-fit",
+      "heading": "Linked Views",
+      "sub": "Rows picked in the data grid are ringed in every plot of every report."
+    },
+    {
+      "shot": "mixed-model",
+      "heading": "Linear and Mixed Models",
+      "sub": "REML with Satterthwaite tests, variance components, random slopes and GLMMs."
+    },
+    {
+      "shot": "control-chart-dark",
+      "heading": "Quality",
+      "sub": "Shewhart, EWMA, CUSUM and multivariate charts, by phase, with capability and gauge studies."
+    },
+    {
+      "shot": "survival",
+      "heading": "Reliability and Survival",
+      "sub": "Kaplan–Meier, proportional hazards, life distributions, growth and warranty models."
+    },
+    {
+      "shot": "discriminant",
+      "heading": "Multivariate",
+      "sub": "PCA, discriminant and factor analysis, clustering, MANOVA, t-SNE and UMAP."
+    },
+    {
+      "shot": "arima",
+      "heading": "Series and Signals",
+      "sub": "Seasonal ARIMA, exponential smoothing, spectra, filters and wavelets."
+    },
+    {
+      "shot": "bayes-model",
+      "heading": "Bayesian",
+      "sub": "Hierarchical models with R̂, effective sample size, trace plots and LOO."
+    },
+    {
+      "shot": "notebook",
+      "heading": "Automation",
+      "sub": "Notebooks and scripts run the same analyses as the menus and save every report."
+    }
+  ],
+  "ipad": [
+    {
+      "shot": "response-surface",
+      "heading": "Design of Experiments",
+      "sub": "Factorial, response-surface, mixture and optimal designs with contour maps."
+    },
+    {
+      "shot": "response-explorer",
+      "heading": "Fitted Models",
+      "sub": "Slice plots with confidence bands update live as you change each setting."
+    },
+    {
+      "shot": "brushing-fit",
+      "heading": "Linked Views",
+      "sub": "Rows picked in the data are ringed in every plot of every report."
+    },
+    {
+      "shot": "mixed-model",
+      "heading": "Linear and Mixed Models",
+      "sub": "REML with Satterthwaite tests, variance components and random slopes."
+    },
+    {
+      "shot": "control-chart-dark",
+      "heading": "Quality",
+      "sub": "Shewhart, EWMA, CUSUM and multivariate charts, capability and gauge studies."
+    },
+    {
+      "shot": "survival",
+      "heading": "Reliability and Survival",
+      "sub": "Kaplan–Meier, proportional hazards, life distributions and growth models."
+    },
+    {
+      "shot": "discriminant",
+      "heading": "Multivariate",
+      "sub": "PCA, discriminant and factor analysis, clustering, t-SNE and UMAP."
+    },
+    {
+      "shot": "arima",
+      "heading": "Series and Signals",
+      "sub": "Seasonal ARIMA, exponential smoothing, spectra, filters and wavelets."
+    },
+    {
+      "shot": "bayes-model",
+      "heading": "Bayesian",
+      "sub": "Hierarchical models with R̂, effective sample size and LOO."
+    },
+    {
+      "shot": "notebook",
+      "heading": "Automation",
+      "sub": "Notebooks run the same analyses as the menus and save every report."
+    }
+  ]
+}

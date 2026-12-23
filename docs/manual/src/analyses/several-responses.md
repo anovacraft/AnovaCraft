@@ -1,6 +1,6 @@
 # Model: several responses
 
-Model ▸ Several responses (desirability, simulation)… fits a model to each
+Model ▸ Compare and optimize ▸ Several responses (desirability, simulation)… fits a model to each
 of several responses on shared factors (main effects, with interactions, or
 quadratic, either in full or with each response's own terms chosen
 stepwise), and lets you explore and optimise them together.
@@ -22,7 +22,7 @@ criterion (p-values, AIC or BIC); under **More options** set the heredity
 rule (strong by default: an interaction or square enters only with the main
 effects it is built from) and the p-value thresholds (enter below 0.15,
 remove above 0.15 by default). To pick the candidates one by one (cubes
-included), use Model ▸ Stepwise selection… and tick **Several responses,
+included), use Model ▸ Linear models ▸ Stepwise selection… and tick **Several responses,
 each with its own search**: it opens the same report.
 
 ![The Several responses dialog with Select terms stepwise for each response](../images/dialog-several-responses-stepwise.png)
@@ -61,8 +61,14 @@ Suich, 1980). The current predictions and desirabilities update live.
 
 Maximizes the overall desirability within the factor ranges, using
 Nelder–Mead from a Latin hypercube of starting points, and searching every
-combination of categorical levels. The five best distinct solutions are
+combination of categorical levels when there are at most 64 (above that the
+categorical factors stay at their current levels, and the title says so).
+The five best distinct solutions are
 listed, each with a **Set to** button that moves the explorer there.
+
+The search runs in the background: the report stays usable, a spinner shows
+how many starts (or level combinations) are done, and **Cancel** stops it.
+Find robust settings works the same way.
 
 ### Constraints on the factors
 

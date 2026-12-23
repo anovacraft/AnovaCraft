@@ -128,7 +128,7 @@ impl MultivariateDialog {
         });
         kit::more_options(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.use_reference, "Estimate from the first");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.use_reference, "Estimate from the first"));
                 ui.add_enabled(self.use_reference, egui::DragValue::new(&mut self.reference).range(3..=100_000));
                 ui.label("points; monitor the rest");
             });

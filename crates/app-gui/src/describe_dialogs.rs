@@ -280,6 +280,11 @@ impl Remember for BivariateDialog {
 
     fn set_edit(&mut self, report: Option<u64>) {
         self.edit = report;
+        // The edited report's pairwise choice (set from its Options menu,
+        // with no control here) does not carry over to new reports.
+        if report.is_none() {
+            self.pairwise = None;
+        }
     }
 
     fn prefill(&mut self, columns: &[usize], _table: &DataTable) {
@@ -356,14 +361,14 @@ impl DistributionFitDialog {
         });
         egui::Grid::new("fit_families").num_columns(2).show(ui, |ui| {
             for (i, (family, on)) in self.families.iter_mut().enumerate() {
-                ui.checkbox(on, family.label());
+                ui.add(crate::dialog_kit::CheckBox::new(on, family.label()));
                 if i % 2 == 1 {
                     ui.end_row();
                 }
             }
         });
         kit::more_options(ui, |ui| {
-            ui.checkbox(&mut self.transformations, "Also try Johnson and Box–Cox transformations to normality");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.transformations, "Also try Johnson and Box–Cox transformations to normality"));
             ui.horizontal(|ui| {
                 ui.label("Quantile plots for the best");
                 ui.add(egui::DragValue::new(&mut self.plots).range(0..=FitFamily::ALL.len()));
@@ -400,5 +405,31 @@ impl Remember for DistributionFitDialog {
         if let Some(&c) = columns.iter().find(|&&c| kit::is_continuous(table, c)) {
             self.column = Some(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dialog that edited a report with Games–Howell comparisons makes
+    /// new reports with the default comparisons again.
+    #[test]
+    fn edited_pairwise_choice_does_not_carry_over() {
+        let table = DataTable::new(
+            "t",
+            vec![
+                stat_data::Column::text("g", vec!["a".into(), "b".into()]),
+                stat_data::Column::numeric("y", vec![1.0, 2.0]),
+            ],
+        )
+        .unwrap();
+        let mut request = app_model::BivariateRequest::new(0, 1);
+        request.pairwise = Some(app_model::ComparisonMethod::GamesHowell);
+        let mut dialog = BivariateDialog::from_saved(&SavedReport::Bivariate { request }, &table).unwrap();
+        dialog.set_edit(Some(4));
+        assert!(dialog.pairwise.is_some(), "kept while editing that report");
+        dialog.set_edit(None);
+        assert!(dialog.pairwise.is_none());
     }
 }

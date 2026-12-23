@@ -26,6 +26,13 @@ use crate::dialog_kit::{self as kit, Dialog, Outcome, Readiness, Remember};
 /// Rows shown in the preview.
 const PREVIEW_ROWS: usize = 20;
 
+/// Columns shown in the preview (a transposed table can have thousands).
+const PREVIEW_COLUMNS: usize = 50;
+
+/// Seconds the settings must rest before the operation runs again for the
+/// preview.
+const SETTLE_SECONDS: f64 = 0.4;
+
 /// Which operation a dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableOpKind {
@@ -162,9 +169,16 @@ pub struct TableOpDialog {
     /// Distance matrix: the measure and whether to standardize first.
     metric: DistanceMetric,
     standardize: bool,
+    /// The open tables' names by position, and the joined table's column
+    /// names, when `others`, `other` and `join_keys` were chosen: the
+    /// choices follow their tables when tables are opened or closed.
+    chosen_among: (Vec<String>, Vec<String>),
     /// Key of the request the preview was computed for, and the preview.
     preview_key: String,
     preview: Option<Result<DerivedDocument, String>>,
+    /// A changed request and when it last changed: the operation runs once
+    /// the settings rest, not at every keystroke or step of a number.
+    pending: Option<(String, f64)>,
 }
 
 impl TableOpDialog {
@@ -208,8 +222,10 @@ impl TableOpDialog {
             include_excluded: false,
             metric: DistanceMetric::Euclidean,
             standardize: false,
+            chosen_among: (Vec::new(), Vec::new()),
             preview_key: String::new(),
             preview: None,
+            pending: None,
         }
     }
 
@@ -343,13 +359,39 @@ impl TableOpDialog {
 
     /// Show the dialog. `docs` are all open documents; `active` is the one the
     /// operation starts from.
+    /// Keep the Combine and Join choices on the same tables (by name) after
+    /// tables were opened or closed, and drop join keys whose table's
+    /// columns changed.
+    fn follow_tables(&mut self, docs: &[Source<'_>]) {
+        let names: Vec<String> = docs.iter().map(|d| d.table.name().to_owned()).collect();
+        let (before, other_columns) = std::mem::take(&mut self.chosen_among);
+        if !before.is_empty() && before != names {
+            let was = |i: usize| before.get(i).map(String::as_str);
+            let chosen: Vec<&str> = (0..self.others.len()).filter(|&i| self.others[i]).filter_map(was).collect();
+            self.others = names.iter().map(|n| chosen.contains(&n.as_str())).collect();
+            self.other = self.other.and_then(was).and_then(|n| names.iter().position(|m| m == n));
+        }
+        self.others.resize(docs.len(), false);
+        let columns: Vec<String> = self
+            .other
+            .and_then(|o| docs.get(o))
+            .map(|d| d.table.columns().iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        if !other_columns.is_empty() && other_columns != columns {
+            for key in &mut self.join_keys {
+                key.1 = None;
+            }
+        }
+        self.chosen_among = (names, columns);
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, docs: &[Source<'_>], active: usize) -> Outcome<TableOpAction> {
         let Some(primary) = docs.get(active).copied() else { return Outcome::Cancel };
         let table = primary.table;
         for v in [&mut self.columns, &mut self.columns2, &mut self.strata] {
             v.resize(table.n_cols(), false);
         }
-        self.others.resize(docs.len(), false);
+        self.follow_tables(docs);
         let in_place = self.in_place();
         let mut dialog = Dialog::new(self.kind.title()).creates().default_width(560.0);
         match self.kind {
@@ -388,7 +430,10 @@ impl TableOpDialog {
         }
         ui.separator();
         let request = self.request(table, docs, active);
-        self.preview_section(ui, docs, active, &request);
+        if !self.preview_section(ui, docs, active, &request) {
+            request?;
+            return Err("Working out the result…".into());
+        }
         let (op, others) = request?;
         let result = match &self.preview {
             Some(Ok(doc)) => &doc.table,
@@ -475,11 +520,30 @@ impl TableOpDialog {
         docs: &[Source<'_>],
         active: usize,
         request: &Result<(TableOperation, Vec<usize>), String>,
-    ) {
-        // Recompute only when the request changes (or the data does).
+    ) -> bool {
+        // Recompute only when the request changes (or the data does), and,
+        // for the operations that can take long (transposing, distances),
+        // after the first preview once the settings have rested a moment.
         let revisions: Vec<(u64, u64)> = docs.iter().map(|d| (d.table.revision(), d.rows.revision())).collect();
         let key = format!("{request:?}{revisions:?}");
+        let slow = matches!(request, Ok((TableOperation::Transpose { .. } | TableOperation::DistanceMatrix { .. }, _)));
+        if key != self.preview_key && self.preview.is_some() && slow {
+            let now = ui.input(|i| i.time);
+            match &self.pending {
+                Some((k, at)) if *k == key && now - at >= SETTLE_SECONDS => {}
+                Some((k, at)) if *k == key => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECONDS - (now - at)));
+                    return false;
+                }
+                _ => {
+                    self.pending = Some((key, now));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECONDS));
+                    return false;
+                }
+            }
+        }
         if key != self.preview_key {
+            self.pending = None;
             self.preview_key = key;
             self.preview = Some(match request {
                 Err(missing) => Err(missing.clone()),
@@ -499,20 +563,27 @@ impl TableOpDialog {
             Some(Ok(doc)) => {
                 let t = &doc.table;
                 let shown = t.n_rows().min(PREVIEW_ROWS);
-                if shown < t.n_rows() {
-                    ui.label(RichText::new(format!("First {shown} rows")).weak().small());
+                let columns = &t.columns()[..t.n_cols().min(PREVIEW_COLUMNS)];
+                let cut = match (shown < t.n_rows(), columns.len() < t.n_cols()) {
+                    (true, true) => Some(format!("First {shown} rows and {} of {} columns", columns.len(), t.n_cols())),
+                    (true, false) => Some(format!("First {shown} rows")),
+                    (false, true) => Some(format!("First {} of {} columns", columns.len(), t.n_cols())),
+                    (false, false) => None,
+                };
+                if let Some(cut) = cut {
+                    ui.label(RichText::new(cut).weak().small());
                 }
                 for note in &doc.notes {
                     kit::note(ui, note);
                 }
                 egui::ScrollArea::both().id_salt("table_op_preview").max_height(kit::em(ui) * 15.0).show(ui, |ui| {
                     egui::Grid::new("table_op_preview_grid").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
-                        for c in t.columns() {
+                        for c in columns {
                             ui.label(RichText::new(&c.name).strong());
                         }
                         ui.end_row();
                         for r in 0..shown {
-                            for c in t.columns() {
+                            for c in columns {
                                 let text = c.cell_text(r);
                                 if let (Some(values), None) = (c.as_numeric(), c.temporal()) {
                                     // Rounded for reading; the table keeps the full value.
@@ -529,10 +600,14 @@ impl TableOpDialog {
                             ui.end_row();
                         }
                     });
+                    kit::overflow_cues(ui);
+                    kit::horizontal_overflow_cues(ui);
                 });
             }
         }
+        true
     }
+
     fn options(&mut self, ui: &mut egui::Ui, docs: &[Source<'_>], active: usize) {
         let primary = docs[active];
         let table = primary.table;
@@ -556,18 +631,18 @@ impl TableOpDialog {
                 if ui.button("Add a sort key").clicked() {
                     self.keys.push((None, false));
                 }
-                ui.checkbox(
+                ui.add(crate::dialog_kit::CheckBox::new(
                     &mut self.new_table,
                     "Put the result in a new table (otherwise this table is sorted; Undo restores it)",
-                );
+                ));
             }
             TableOpKind::RemoveDuplicates => {
                 ui.label("Rows are duplicates when they agree on these columns (none ticked: all columns):");
                 column_checks(ui, "dup_columns", table, &mut self.columns);
-                ui.checkbox(
+                ui.add(crate::dialog_kit::CheckBox::new(
                     &mut self.new_table,
                     "Put the result in a new table (otherwise rows are deleted here; Undo restores them)",
-                );
+                ));
             }
             TableOpKind::Subset => {
                 let counts = primary.rows.counts();
@@ -587,7 +662,7 @@ impl TableOpDialog {
                 }
                 ui.label("Columns to keep:");
                 column_checks(ui, "subset_columns", table, &mut self.columns);
-                ui.checkbox(&mut self.sample, "Take a random sample of these rows");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.sample, "Take a random sample of these rows"));
                 if self.sample {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut self.by_count, false, "Percent");
@@ -610,14 +685,14 @@ impl TableOpDialog {
                 for (i, doc) in docs.iter().enumerate() {
                     if i != active {
                         any = true;
-                        ui.checkbox(&mut self.others[i], doc.table.name());
+                        ui.add(crate::dialog_kit::CheckBox::new(&mut self.others[i], doc.table.name()));
                     }
                 }
                 if !any {
                     ui.label(RichText::new("Open another table first (File ▸ Open…).").weak());
                 }
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.source_column, "Record each row's table in a column named");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.source_column, "Record each row's table in a column named"));
                     ui.add_enabled(
                         self.source_column,
                         egui::TextEdit::singleline(&mut self.source_name).desired_width(kit::em(ui) * 9.0),
@@ -643,8 +718,13 @@ impl TableOpDialog {
                 };
                 ui.label("Rows match when every pair of key columns holds equal values (missing values never match):");
                 let mut remove = None;
-                for (k, (a, b)) in self.join_keys.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                // Each column of pickers headed by its table's name.
+                egui::Grid::new("join_key_pairs").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new(table.name()).strong());
+                    ui.label("");
+                    ui.label(RichText::new(right.name()).strong());
+                    ui.end_row();
+                    for (k, (a, b)) in self.join_keys.iter_mut().enumerate() {
                         column_combo(ui, ("join_left", k), table, a, None);
                         ui.label("=");
                         column_combo(ui, ("join_right", k), right, b, None);
@@ -655,8 +735,9 @@ impl TableOpDialog {
                         if k > 0 && ui.small_button("Remove").clicked() {
                             remove = Some(k);
                         }
-                    });
-                }
+                        ui.end_row();
+                    }
+                });
                 if let Some(k) = remove {
                     self.join_keys.remove(k);
                 }
@@ -732,7 +813,7 @@ impl TableOpDialog {
                 });
                 column_checks(ui, "distance_columns", table, &mut self.columns);
                 if matches!(self.metric, DistanceMetric::Euclidean | DistanceMetric::Manhattan) {
-                    ui.checkbox(&mut self.standardize, "Standardize columns first (recommended when units differ)");
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut self.standardize, "Standardize columns first (recommended when units differ)"));
                 }
                 ui.horizontal(|ui| {
                     ui.label("Name the rows and columns by");
@@ -758,7 +839,7 @@ impl TableOpDialog {
                 ui.label("Statistics:");
                 ui.horizontal_wrapped(|ui| {
                     for (on, (_, label)) in self.statistics.iter_mut().zip(STATISTICS) {
-                        ui.checkbox(on, label);
+                        ui.add(crate::dialog_kit::CheckBox::new(on, label));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -769,7 +850,10 @@ impl TableOpDialog {
                             .desired_width(kit::em(ui) * 8.0),
                     );
                 });
-                ui.checkbox(&mut self.include_excluded, "Include excluded rows");
+                // The rows used, set apart from the statistics above.
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.include_excluded, "Include excluded rows"));
                 kit::more_options(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Quantile definition:");
@@ -794,7 +878,13 @@ impl Remember for TableOpDialog {
         self.kind.title().into()
     }
 
-    fn set_edit(&mut self, _report: Option<u64>) {}
+    /// Called on the copy kept for next time: it keeps the settings, not
+    /// the previewed table.
+    fn set_edit(&mut self, _report: Option<u64>) {
+        self.preview = None;
+        self.preview_key.clear();
+        self.pending = None;
+    }
 
     /// The grid's selected columns become the sort keys, or the columns to
     /// compare, keep, stack, transpose, summarize or unstack.
@@ -861,7 +951,7 @@ fn conditions_editor(ui: &mut egui::Ui, table: &DataTable, conditions: &mut Vec<
                     ui.horizontal_wrapped(|ui| {
                         for level in all {
                             let mut on = levels.contains(&level);
-                            if ui.checkbox(&mut on, &level).changed() {
+                            if ui.add(crate::dialog_kit::CheckBox::new(&mut on, &level)).changed() {
                                 if on {
                                     levels.push(level);
                                 } else {
@@ -886,5 +976,37 @@ fn conditions_editor(ui: &mut egui::Ui, table: &DataTable, conditions: &mut Vec<
         && let Some(c) = table.column(i).and_then(|c| FilterCondition::for_column(table, &c.name))
     {
         conditions.push(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stat_data::{Column, RowStateManager};
+
+    /// Combine and Join choices stay on their tables when another table
+    /// closes; join keys go when the joined table's columns change.
+    #[test]
+    fn choices_follow_their_tables() {
+        let t = |name: &str, col: &str| DataTable::new(name, vec![Column::numeric(col, vec![1.0])]).unwrap();
+        let (a, b, c) = (t("a", "k"), t("b", "k"), t("c", "k"));
+        let rows = RowStateManager::new(1);
+        fn src<'a>(t: &'a DataTable, rows: &'a RowStateManager) -> Source<'a> {
+            Source { table: t, rows }
+        }
+        let mut d = TableOpDialog::new(TableOpKind::Join, &a, 3, 0);
+        d.follow_tables(&[src(&a, &rows), src(&b, &rows), src(&c, &rows)]);
+        d.others = vec![false, false, true];
+        d.other = Some(2);
+        d.join_keys = vec![(Some(0), Some(0))];
+        d.follow_tables(&[src(&a, &rows), src(&b, &rows), src(&c, &rows)]);
+        assert_eq!(d.join_keys, [(Some(0), Some(0))], "nothing changed");
+        d.follow_tables(&[src(&a, &rows), src(&c, &rows)]);
+        assert_eq!(d.others, [false, true]);
+        assert_eq!(d.other, Some(1));
+        assert_eq!(d.join_keys, [(Some(0), Some(0))]);
+        let c2 = t("c", "other");
+        d.follow_tables(&[src(&a, &rows), src(&c2, &rows)]);
+        assert_eq!(d.join_keys, [(Some(0), None)]);
     }
 }

@@ -213,7 +213,7 @@ impl SequentialDialog {
                 );
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.fix_nugget, "Fix the nugget at").on_hover_text(
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.fix_nugget, "Fix the nugget at")).on_hover_text(
                     "The noise variance as a fraction of each response's variance (10⁻⁶ for a deterministic \
                      simulator); otherwise it is estimated",
                 );
@@ -314,7 +314,7 @@ fn goal_ui(ui: &mut egui::Ui, c: usize, goal: &mut Goal) {
 fn range_ui(ui: &mut egui::Ui, table: &DataTable, c: usize, range: &mut Option<(f64, f64)>) {
     let (lo, hi) = observed_range(table, c);
     let mut on = range.is_some();
-    if ui.checkbox(&mut on, kit::name(table, c)).changed() {
+    if ui.add(crate::dialog_kit::CheckBox::new(&mut on, kit::name(table, c))).changed() {
         *range = on.then_some((lo, hi));
     }
     let (mut a, mut b) = range.unwrap_or((lo, hi));
@@ -333,7 +333,7 @@ fn limits_ui(ui: &mut egui::Ui, table: &DataTable, c: usize, g: &mut ResponseGoa
     ui.label(kit::name(table, c));
     for (slot, default, text) in [(&mut g.low, lo, "Low"), (&mut g.high, hi, "High")] {
         let mut on = slot.is_some();
-        if ui.checkbox(&mut on, text).changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut on, text)).changed() {
             *slot = on.then_some(default);
         }
         let mut v = slot.unwrap_or(default);
@@ -394,7 +394,7 @@ fn proposal_settings(ui: &mut egui::Ui, r: &mut SequentialRequest, several: bool
         let mut v = r.stop_value.unwrap_or(if several { 0.9 } else { 0.0 });
         let text =
             if several { "Stop when the best overall desirability reaches" } else { "Stop when the best run reaches" };
-        if ui.checkbox(&mut on, text).on_hover_text("For a target, the distance from it").changed() {
+        if ui.add(crate::dialog_kit::CheckBox::new(&mut on, text)).on_hover_text("For a target, the distance from it").changed() {
             r.stop_value = on.then_some(v);
         }
         if ui.add_enabled(on, egui::DragValue::new(&mut v).speed(0.1)).changed() && on {

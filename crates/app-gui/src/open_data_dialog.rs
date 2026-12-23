@@ -166,7 +166,7 @@ pub struct OpenDataDialog {
 }
 
 /// What a readiness summary was made for: the sheet shown, its settings,
-/// and the stacking and same-settings choices.
+/// and two choices that change it (see `readiness`).
 type SummaryKey = (usize, OpenSettings, bool, bool);
 
 impl OpenDataDialog {
@@ -288,8 +288,25 @@ impl OpenDataDialog {
         Ok(())
     }
 
+    /// Everything the user chooses that decides what opens.
+    fn choices(&self) -> (Vec<(bool, OpenSettings)>, usize, bool, String, Option<Separator>) {
+        (
+            self.sheets.iter().map(|s| (s.open, s.settings.clone())).collect(),
+            self.current,
+            self.stack,
+            self.missing.clone(),
+            self.text.as_ref().map(|t| t.separator),
+        )
+    }
+
     fn missing_list(&self) -> Vec<String> {
         self.missing.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned).collect()
+    }
+
+    /// The block of sheet `i`.
+    #[cfg(test)]
+    pub fn block_of(&self, i: usize) -> Block {
+        self.sheets[i].settings.block
     }
 
     /// The block of the sheet shown in the preview.
@@ -399,7 +416,12 @@ impl OpenDataDialog {
         let title = self.title();
         let em = ctx.style().text_styles.get(&egui::TextStyle::Body).map_or(14.0, |f| f.size);
         let dialog = Dialog::new(title).id_salt("open-data").creates().action("Open").default_width(em * 62.0);
+        let before = self.choices();
         let outcome = dialog.show(ctx, |ui| self.contents(ui));
+        // A failed attempt's message goes once the settings change.
+        if self.choices() != before {
+            self.error = None;
+        }
         match outcome {
             Outcome::Open => OpenDataOutcome::Open,
             Outcome::Cancel => OpenDataOutcome::Cancel,
@@ -440,7 +462,7 @@ impl OpenDataDialog {
     fn contents(&mut self, ui: &mut egui::Ui) -> kit::Readiness<()> {
         let em = kit::em(ui);
         if let Some((_, name, on)) = &mut self.join {
-            ui.checkbox(on, format!("Add to the open project “{name}”")).on_hover_text(
+            ui.add(crate::dialog_kit::CheckBox::new(on, format!("Add to the open project “{name}”"))).on_hover_text(
                 "Ticked: the tables join that project and are saved with it. Cleared: they start a project of \
                  their own.",
             );
@@ -489,7 +511,7 @@ impl OpenDataDialog {
                 .small(),
             );
             if n_rows > PREVIEW_ROWS {
-                ui.checkbox(&mut self.show_all, "Show every row");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.show_all, "Show every row"));
             }
         });
         ui.add_space(4.0);
@@ -510,11 +532,16 @@ impl OpenDataDialog {
     fn sheet_list(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Sheets").strong());
         let mut select = None;
+        let mut ticked = None;
         ui.horizontal_wrapped(|ui| {
             for (i, s) in self.sheets.iter_mut().enumerate() {
                 let blank = s.sheet.is_blank();
                 ui.add_enabled_ui(!blank, |ui| {
-                    ui.checkbox(&mut s.open, "").widget_info(|| {
+                    let tick = ui.add(crate::dialog_kit::CheckBox::new(&mut s.open, ""));
+                    if tick.changed() && s.open {
+                        ticked = Some(i);
+                    }
+                    tick.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::Checkbox,
                             !blank,
@@ -538,13 +565,17 @@ impl OpenDataDialog {
                 ui.add_space(8.0);
             }
         });
+        // A sheet ticked while one setting serves them all takes that setting.
+        if let Some(i) = ticked.filter(|&i| self.same_for_all && i != self.current) {
+            self.sheets[i].settings = self.sheets[self.current].settings.clone();
+        }
         if let Some(i) = select {
             self.current = i;
         }
         let several = self.sheets.iter().filter(|s| !s.sheet.is_blank()).count() > 1;
         if several {
             let before = self.same_for_all;
-            ui.checkbox(&mut self.same_for_all, "Use the same settings for every chosen sheet")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.same_for_all, "Use the same settings for every chosen sheet"))
                 .on_hover_text("Off: each sheet keeps its own header row, first row of values and columns");
             if self.same_for_all && !before {
                 let settings = self.sheets[self.current].settings.clone();
@@ -553,10 +584,10 @@ impl OpenDataDialog {
                 }
             }
             ui.horizontal(|ui| {
-                ui.checkbox(
+                ui.add(crate::dialog_kit::CheckBox::new(
                     &mut self.stack,
                     "Stack the chosen sheets into one table, with their names in a column called",
-                )
+                ))
                 .on_hover_text("Columns are matched by name; a sheet without a column leaves it blank");
                 ui.add_enabled(
                     self.stack,
@@ -629,7 +660,7 @@ impl OpenDataDialog {
         let before = b;
         egui::Grid::new("open-data-block").num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
             let mut names = b.header_row.is_some();
-            ui.checkbox(&mut names, "Column names in row");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut names, "Column names in row"));
             let mut row = b.header_row.unwrap_or(b.data_start.saturating_sub(1).max(1));
             let field = ui.add_enabled(names, egui::DragValue::new(&mut row).range(1..=n_rows));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, names, "Column names in row"));
@@ -652,7 +683,7 @@ impl OpenDataDialog {
                 b.set_data_start(start);
             }
             let mut stop = b.data_end.is_some();
-            ui.checkbox(&mut stop, "to row");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut stop, "to row"));
             let mut end = b.data_end.unwrap_or(n_rows);
             ui.add_enabled(stop, egui::DragValue::new(&mut end).range(b.data_start..=n_rows))
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, stop, "Last row of values"));
@@ -669,7 +700,7 @@ impl OpenDataDialog {
                 }
             }
             let mut stop = b.last_column.is_some();
-            ui.checkbox(&mut stop, "to column");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut stop, "to column"));
             let mut last = b.last_column.unwrap_or(n_cols);
             ui.add_enabled(stop, egui::DragValue::new(&mut last).range(b.first_column..=n_cols))
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, stop, "Last column"));
@@ -751,6 +782,9 @@ fn preview(ui: &mut egui::Ui, sheet: &RawSheet, block: &Block, show_all: bool, e
     let mut clicked = None;
     egui::Frame::group(ui.style()).inner_margin(2.0).show(ui, |ui| {
         let height = (row_height * (n_rows as f32 + 1.0)).clamp(row_height * 4.0, em * 22.0);
+        // `show_rows` places rows with this spacing: set it here, not only
+        // inside, or it counts rows 8 points apart that are drawn touching.
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         egui::ScrollArea::both().id_salt("open-data-preview").max_height(height).auto_shrink([false, true]).show_rows(
             ui,
             row_height,
@@ -834,6 +868,8 @@ fn preview(ui: &mut egui::Ui, sheet: &RawSheet, block: &Block, show_all: bool, e
                         }
                     });
                 }
+                crate::dialog_kit::overflow_cues(ui);
+                crate::dialog_kit::horizontal_overflow_cues(ui);
             },
         );
     });

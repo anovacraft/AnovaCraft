@@ -310,3 +310,21 @@ fn gradients_stay_finite_when_exp_overflows() {
         }
     }
 }
+
+/// With many distinct x the segmented line's starting breakpoint comes from
+/// every √m-th gap and then each gap around the best of those, which finds
+/// the same gap as trying them all on a clear break (5000 points), and the
+/// few-points path still tries every gap.
+#[test]
+fn segmented_start_with_many_distinct_x() {
+    let mut rng = stat_core::rng::Rng::new(8);
+    let x: Vec<f64> = (0..5000).map(|i| f64::from(i) * 0.01 + 0.001 * rng.next_f64()).collect();
+    let y: Vec<f64> = x.iter().map(|&v| 3.0 + 0.5 * v + 1.5 * (v - 31.7).max(0.0) + 0.05 * rng.normal()).collect();
+    let start = CurveForm::Segmented.starting_values(&x, &y).unwrap();
+    assert!((start[3] - 31.7).abs() < 0.05, "{start:?}");
+    assert!((start[1] - 0.5).abs() < 0.01 && (start[2] - 2.0).abs() < 0.01, "{start:?}");
+    let few: Vec<f64> = (0..40).map(f64::from).collect();
+    let y: Vec<f64> = few.iter().map(|&v| 1.0 - v + 3.0 * (v - 17.5).max(0.0)).collect();
+    let start = CurveForm::Segmented.starting_values(&few, &y).unwrap();
+    assert!((start[3] - 17.5).abs() < 1e-9, "{start:?}");
+}

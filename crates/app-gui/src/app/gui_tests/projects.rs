@@ -306,6 +306,37 @@ fn unreadable_report_is_left_out_with_a_note() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Saving a report the file cannot hold (one naming a column its table does
+/// not have) says so instead of leaving it out silently.
+#[test]
+fn saving_says_which_report_was_left_out() {
+    let mut gui = plants();
+    let index = gui.app().active;
+    let broken = app_model::project::SavedReport::Distribution {
+        request: app_model::DistributionRequest {
+            column: 999,
+            quantile_method: Default::default(),
+            censoring: None,
+        },
+        options: app_model::DistributionOptions::default(),
+    };
+    gui.app_mut().documents[index].reports.push(crate::report_view::Report::new_waiting(9_999, broken));
+    let project = gui.app().documents[index].project;
+    let dir = temp_dir("left-out-report");
+    let path = dir.join("plants.acraft");
+    {
+        let p = gui.app_mut().project_mut(project).unwrap();
+        p.path = Some(path.clone());
+        p.sample = false;
+    }
+    assert!(gui.app_mut().save(index, false), "the rest is saved");
+    let (message, error) = gui.app().message.clone().expect("a message");
+    assert!(error, "shown as a problem: {message}");
+    assert!(message.contains("not all of it") && message.contains("could not be saved"), "{message}");
+    assert!(path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Double-click at `at` with the primary button, then let the UI settle.
 fn double_click_at(gui: &mut Gui, at: egui::Pos2) {
     let event = |pressed| egui::Event::PointerButton {
@@ -468,4 +499,22 @@ fn modified_mark_follows_saved_changes_not_selection() {
     table.set_value(0, 1, stat_data::CellValue::Number(1.5)).unwrap();
     gui.run();
     assert!(gui.app().project_shows_modified(project), "a new value is a change to save");
+}
+
+/// A change to a project that is neither shown nor active (a script, an
+/// agent or Update from source) marks its tab and sidebar entry at once.
+#[test]
+fn modified_mark_follows_projects_in_the_background() {
+    let mut gui = Gui::with_sample("Silicon resistivity");
+    let first = gui.app().active;
+    let project = gui.app().documents[first].project;
+    let plant = app_model::sample::catalog().iter().position(|s| s.name.starts_with("Plant growth")).unwrap();
+    gui.perform(Action::OpenSample(plant));
+    assert_ne!(gui.app().active, first);
+    gui.app_mut().mark_project_saved(project);
+    gui.run();
+    assert!(!gui.app().project_shows_modified(project));
+    gui.app_mut().documents[first].rows.set_excluded([3], true);
+    gui.run();
+    assert!(gui.app().project_shows_modified(project), "the other project shows its change");
 }

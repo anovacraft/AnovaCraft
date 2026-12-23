@@ -434,7 +434,8 @@ fn validate(y: &[f64], spec: &EtsSpec, period: usize) -> Result<()> {
 ///   values outside `[0, 1]` (`φ` in `(0, 1]`), fixed parameters given for
 ///   components the model lacks, fixed initial states of the wrong shape, or
 ///   fixed values at which the multiplicative recursions break down
-///   (non-positive one-step forecasts).
+///   (non-positive one-step forecasts), or an estimated model that fits the
+///   series exactly (no one-step error left).
 /// * [`StatError::ConvergenceFailure`] when no admissible start is found.
 pub fn fit_ets(y: &[f64], spec: EtsSpec, options: &EtsOptions) -> Result<EtsFit> {
     validate(y, &spec, options.period)?;
@@ -443,6 +444,21 @@ pub fn fit_ets(y: &[f64], spec: EtsSpec, options: &EtsOptions) -> Result<EtsFit>
     let out = filter(y, &spec, &coefficients, state).ok_or_else(|| StatError::InvalidArgument {
         message: "the multiplicative recursions break down (a one-step forecast or state is not positive)".into(),
     })?;
+    // No one-step error left (a constant series): the likelihood is +∞, so
+    // there is no estimate (a model with everything fixed is only evaluated).
+    // Multiplicative errors are relative (no unit), additive ones are in the
+    // series' unit.
+    let scale = match spec.error {
+        ErrorType::Additive => y.iter().fold(0.0_f64, |m, v| m.max(v.abs())),
+        ErrorType::Multiplicative => 1.0,
+    };
+    if estimated > 0 && out.sse <= 1e-24 * scale * scale * y.len() as f64 {
+        return Err(StatError::InvalidArgument {
+            message: "the model fits the series exactly (no residual variation is left), so its likelihood has no \
+                      maximum; the series may be constant or follow an exact pattern"
+                .into(),
+        });
+    }
     Ok(assemble(y, spec, options.period, &coefficients, initial, estimated, out))
 }
 

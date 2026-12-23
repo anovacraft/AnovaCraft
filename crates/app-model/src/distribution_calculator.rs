@@ -163,19 +163,35 @@ fn below_strict(d: &Distribution, x: f64) -> f64 {
     if d.family().is_discrete() { if x.ceil() - 1.0 < 0.0 { 0.0 } else { d.cdf(x.ceil() - 1.0) } } else { d.cdf(x) }
 }
 
-/// Probability of `region` with bounds `(a, b)`.
+/// `P(X ≥ x)` for a discrete distribution, `P(X > x)` otherwise, from the
+/// upper tail so that small probabilities keep their precision.
+fn at_or_above(d: &Distribution, x: f64) -> f64 {
+    if d.family().is_discrete() { d.sf(x.ceil() - 1.0) } else { d.sf(x) }
+}
+
+/// Probability of `region` with bounds `(a, b)`. Upper-tail quantities come
+/// from the survival function, and a region above the median is measured
+/// from the upper tail, so that probabilities far below 1e-16 survive.
 fn region_probability(d: &Distribution, region: ProbabilityRegion, (a, b): (f64, f64)) -> f64 {
     match region {
         ProbabilityRegion::Below => d.cdf(a),
-        ProbabilityRegion::Above => {
-            if d.family().is_discrete() {
-                1.0 - below_strict(d, a)
-            } else {
-                d.sf(a)
-            }
+        ProbabilityRegion::Above => at_or_above(d, a),
+        ProbabilityRegion::Between => {
+            let p = if d.cdf(a) > 0.5 { at_or_above(d, a) - d.sf(b) } else { d.cdf(b) - below_strict(d, a) };
+            p.max(0.0)
         }
-        ProbabilityRegion::Between => (d.cdf(b) - below_strict(d, a)).max(0.0),
         ProbabilityRegion::Outside => (below_strict(d, a) + d.sf(b)).min(1.0),
+    }
+}
+
+/// Probability of the region's complement, computed from the complementary
+/// region rather than as 1 − p.
+fn complement_probability(d: &Distribution, region: ProbabilityRegion, (a, b): (f64, f64)) -> f64 {
+    match region {
+        ProbabilityRegion::Below => d.sf(a),
+        ProbabilityRegion::Above => below_strict(d, a),
+        ProbabilityRegion::Between => region_probability(d, ProbabilityRegion::Outside, (a, b)),
+        ProbabilityRegion::Outside => region_probability(d, ProbabilityRegion::Between, (a, b)),
     }
 }
 
@@ -261,7 +277,8 @@ impl CalculatorReport {
         let p = self.request.probability;
         let mut probs = TextTable::new(["Quantity", "Value"]);
         probs.push([format!("P({})", self.region_text()), format_number(self.probability, DIGITS)]);
-        probs.push(["Complement".to_owned(), format_number(1.0 - self.probability, DIGITS)]);
+        let complement = complement_probability(d, self.request.region, self.request.values);
+        probs.push(["Complement".to_owned(), format_number(complement, DIGITS)]);
         let f = if discrete { "P(X = x)" } else { "Density f(x)" };
         probs.push([format!("{f} at a = {}", format_number(a, DIGITS)), format_number(d.density(a), DIGITS)]);
         if self.request.region.two_sided() {
@@ -411,6 +428,42 @@ mod tests {
         assert!(s.iter().any(|x| x.kind == SectionKind::CalculatorPlot));
         assert!(CalculatorReport::run(&CalculatorRequest { values: (3.0, 1.0), ..binom.clone() }).is_err());
         assert_eq!(CalculatorRequest::from_json(&binom.to_json()).unwrap(), binom);
+    }
+
+    /// Small upper-tail probabilities keep their precision (fix-plan D27,
+    /// 239). References from mpmath at 40 digits: P(X ≥ 40) for Poisson(5)
+    /// = 8.550023756842887e-23; P(9 ≤ Z ≤ 10) = 1.128512207423599e-19;
+    /// P(Z > 9) = 1.1285884059538324e-19 (SciPy `norm.sf(9)`).
+    #[test]
+    fn small_tail_probabilities() {
+        let rel = |a: f64, b: f64| (a - b).abs() / b;
+        let poisson = CalculatorRequest {
+            family: Family::Poisson,
+            params: vec![5.0],
+            region: ProbabilityRegion::Above,
+            values: (40.0, 0.0),
+            probability: 0.05,
+        };
+        let r = CalculatorReport::run(&poisson).unwrap();
+        assert!(rel(r.probability, 8.550_023_756_842_887e-23) < 1e-9, "{}", r.probability);
+        let normal = CalculatorRequest {
+            region: ProbabilityRegion::Between,
+            values: (9.0, 10.0),
+            ..CalculatorRequest::new(Family::Normal)
+        };
+        let r = CalculatorReport::run(&normal).unwrap();
+        assert!(rel(r.probability, 1.128_512_207_423_599e-19) < 1e-9, "{}", r.probability);
+        // The complement of "below 9" is the upper tail, not 1 − p = 0.
+        let below = CalculatorRequest { region: ProbabilityRegion::Below, ..normal };
+        let r = CalculatorReport::run(&below).unwrap();
+        let s = r.sections();
+        let probs = s.iter().find_map(|x| match &x.content {
+            SectionContent::Table(t) if t.rows.iter().any(|r| r[0] == "Complement") => Some(t),
+            _ => None,
+        });
+        let c = &probs.unwrap().rows.iter().find(|r| r[0] == "Complement").unwrap()[1];
+        let got: f64 = c.parse().unwrap();
+        assert!(rel(got, 1.128_588_405_953_832_4e-19) < 1e-3, "{c}");
     }
 
     /// SciPy 1.18: `binom.cdf(4, 10, 0.3)` and `binom.cdf(1, 10, 0.3)`.

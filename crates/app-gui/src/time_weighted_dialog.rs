@@ -94,7 +94,7 @@ impl TimeWeightedDialog {
                 }
             }
             ui.add_space(4.0);
-            ui.checkbox(&mut self.known_target, "Use a known target mean and σ");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.known_target, "Use a known target mean and σ"));
             ui.add_enabled_ui(self.known_target, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Mean:");

@@ -24,6 +24,10 @@ pub struct SeriesSettings {
     period: usize,
     horizon: usize,
     levels: String,
+    /// The period the time column implies, kept for (time column, table
+    /// revision): working it out copies and sorts the column, too slow for
+    /// every frame.
+    implied: std::cell::Cell<Option<(Option<usize>, u64, usize)>>,
 }
 
 fn levels_text(levels: &[f64]) -> String {
@@ -52,6 +56,20 @@ impl SeriesSettings {
             period: default_period(table, time).max(2),
             horizon: ForecastSettings::DEFAULT_HORIZON,
             levels: levels_text(&ForecastSettings::DEFAULT_LEVELS),
+            implied: std::cell::Cell::new(None),
+        }
+    }
+
+    /// The seasonal period the time column `time` implies (cached).
+    fn implied_period(&self, table: &DataTable, time: Option<usize>) -> usize {
+        let key = (time, table.revision());
+        match self.implied.get() {
+            Some((t, r, p)) if (t, r) == key => p,
+            _ => {
+                let p = default_period(table, time);
+                self.implied.set(Some((key.0, key.1, p)));
+                p
+            }
         }
     }
 
@@ -63,6 +81,7 @@ impl SeriesSettings {
             period: series.period.unwrap_or_else(|| default_period(table, series.time).max(2)),
             horizon: forecast.horizon,
             levels: levels_text(&forecast.levels),
+            implied: std::cell::Cell::new(None),
         }
     }
 
@@ -85,7 +104,7 @@ impl SeriesSettings {
         kit::column_list(ui, "forecast_series", table, &mut self.chosen, |i| {
             kit::is_numeric(table, i) && Some(i) != time
         });
-        let suggested = default_period(table, self.time);
+        let suggested = self.implied_period(table, self.time);
         egui::Grid::new("forecast_series_settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("Time (optional):");
             kit::column_choice(
@@ -236,9 +255,9 @@ impl SmoothingDialog {
         let model = self.model.unwrap_or(SmoothingModel::Custom(self.custom));
         match model.spec() {
             None => {
-                ui.checkbox(&mut self.allow_multiplicative, "Consider multiplicative errors and seasonality")
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.allow_multiplicative, "Consider multiplicative errors and seasonality"))
                     .on_hover_text("Used only when every value is above zero");
-                ui.checkbox(&mut self.allow_damped, "Consider damped trends");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.allow_damped, "Consider damped trends"));
             }
             Some(spec) => {
                 kit::note(ui, &format!("{} — {}", spec.label(), spec.name()));
@@ -257,7 +276,7 @@ impl SmoothingDialog {
                                 continue;
                             }
                             let (on, value) = &mut self.fixed[k];
-                            ui.checkbox(on, *name);
+                            ui.add(crate::dialog_kit::CheckBox::new(on, *name));
                             ui.add_enabled(
                                 *on,
                                 egui::DragValue::new(value).range(0.0001..=1.0).speed(0.01).max_decimals(4),
@@ -270,7 +289,7 @@ impl SmoothingDialog {
         }
         let (columns, time, period, forecast) = self.series.read()?;
         if model.spec().is_some_and(|s| s.seasonal != SeasonalType::None)
-            && period.unwrap_or_else(|| default_period(table, time)) < 2
+            && period.unwrap_or_else(|| self.series.implied_period(table, time)) < 2
         {
             return Err("A seasonal model needs a seasonal period of at least 2".into());
         }
@@ -437,7 +456,7 @@ impl ArimaDialog {
                         let o = &mut self.input_orders[c];
                         ui.label(kit::name(table, c));
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut o.delay_from_data, "From the data");
+                            ui.add(crate::dialog_kit::CheckBox::new(&mut o.delay_from_data, "From the data"));
                             ui.add_enabled(!o.delay_from_data, egui::DragValue::new(&mut o.delay).range(0..=100))
                                 .on_hover_text(format!("Delay of {}", kit::name(table, c)));
                         });
@@ -470,8 +489,8 @@ impl ArimaDialog {
             ui.radio_value(&mut self.automatic, false, "Choose");
         });
         if self.automatic {
-            ui.checkbox(&mut self.stepwise, "Stepwise search (otherwise every model up to order 5)");
-            ui.checkbox(&mut self.allow_constant, "Consider a mean or drift term");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.stepwise, "Stepwise search (otherwise every model up to order 5)"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.allow_constant, "Consider a mean or drift term"));
             kit::note(ui, "Differencing is chosen by KPSS tests and the strength of seasonality; orders by AICc.");
         } else {
             egui::Grid::new("arima_orders").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -499,7 +518,7 @@ impl ArimaDialog {
                 1 => "Include a drift (trend per observation)",
                 _ => "Include a constant (not allowed with d + D ≥ 2)",
             };
-            ui.add_enabled(total_d <= 1, egui::Checkbox::new(&mut self.constant, what));
+            ui.add_enabled(total_d <= 1, crate::dialog_kit::CheckBox::new(&mut self.constant, what));
             if total_d > 1 {
                 self.constant = false;
             }
@@ -522,7 +541,7 @@ impl ArimaDialog {
         } else {
             let [p, d, q] = self.regular;
             let [sp, sd, sq] = self.seasonal;
-            if sp + sd + sq > 0 && period.unwrap_or_else(|| default_period(table, time)) < 2 {
+            if sp + sd + sq > 0 && period.unwrap_or_else(|| self.series.implied_period(table, time)) < 2 {
                 return Err("A seasonal part needs a seasonal period of at least 2".into());
             }
             ArimaOrders::Chosen { regular: (p, d, q), seasonal: (sp, sd, sq), constant: self.constant }

@@ -10,6 +10,7 @@ use app_model::report::ReportSection;
 use eframe::egui::{self, Align2, FontFamily, FontId, Pos2, Sense, Stroke, vec2};
 use stat_data::{RowStateManager, SelectionMode};
 
+use crate::menus::ContextMenuExt as _;
 use crate::theme;
 
 /// Draw the cloud, scaled to the available width (never above the text
@@ -42,13 +43,27 @@ pub(crate) fn show(
     let origin = Pos2::new(rect.left() - w.bounds[0] as f32 * scale, rect.top() - w.bounds[1] as f32 * scale);
     let strong = w.words.len().div_ceil(10);
     let n = rows.len();
+    // Which words have a selected document, worked out once per selection
+    // and per set of words (a re-run can reuse the address).
+    let words = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for word in &w.words {
+            (&word.text, word.rows.len()).hash(&mut h);
+        }
+        h.finish()
+    };
+    let key = (rows.revision(), words, w.words.as_ptr() as usize, crate::report_view::results_installed());
+    let marked = crate::dialog_kit::cached(ui.ctx(), egui::Id::new(("word_cloud_selected", report)), key, || {
+        w.words.iter().map(|word| word.rows.iter().any(|&row| row < n && rows.is_selected(row))).collect::<Vec<bool>>()
+    });
     let mut hovered = None;
     for (i, word) in w.words.iter().enumerate() {
         let center = origin + vec2(word.center[0] as f32, word.center[1] as f32) * scale;
         let font = FontId::new(word.size as f32 * scale, FontFamily::Proportional);
         let color = if i < strong { pal.fit_line } else { visuals.text_color() };
         let r = painter.text(center, Align2::CENTER_CENTER, &word.text, font, color);
-        if word.rows.iter().any(|&row| row < n && rows.is_selected(row)) {
+        if marked.get(i).copied().unwrap_or(false) {
             let y = r.bottom() - 1.0;
             painter.line_segment(
                 [Pos2::new(r.left(), y), Pos2::new(r.right(), y)],
@@ -79,7 +94,7 @@ pub(crate) fn show(
             rows.select(word.rows.iter().copied().filter(|&r| r < n), mode);
         }
     }
-    response.context_menu(|ui| {
+    response.styled_context_menu(|ui| {
         crate::report_view::save_figure_items(ui, report, &section.title, "The word cloud as shown.", &|format| {
             app_model::report_figure::section_figure(section, None, format)
         });

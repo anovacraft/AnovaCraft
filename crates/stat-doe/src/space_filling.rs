@@ -353,7 +353,7 @@ pub fn fill_distance(design: &[Vec<f64>], region: &[Vec<f64>]) -> f64 {
 
 const PRIMES: [u64; MAX_FACTORS] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71];
 
-fn radical_inverse(mut i: u64, base: u64) -> f64 {
+pub(crate) fn radical_inverse(mut i: u64, base: u64) -> f64 {
     let (mut f, mut r) = (1.0, 0.0);
     while i > 0 {
         f /= base as f64;
@@ -500,7 +500,23 @@ fn anneal_phi_p(n: usize, k: usize, p: f64, rng: &mut Rng) -> (Vec<Vec<f64>>, us
     let per_level = (budget / levels).max(1);
     let cooling = 1e-3_f64.powf(1.0 / (levels - 1) as f64);
     let mut temperature = mean_worse / std::f64::consts::LN_2;
+    // Σ d^−p from the stored distances. The running sum falls by many orders
+    // of magnitude during the search (about 1 for a random hypercube, 1e−17
+    // to 1e−36 for a good one), and adding changes leaves a round-off residue
+    // of about 1e−16 of the largest value it has held, which would swamp it
+    // (and could turn it negative). So it is recomputed whenever it has
+    // fallen a millionfold since the last recomputation, and at every level.
+    let exact_sum = |d2: &[f64]| -> f64 {
+        let mut total = 0.0;
+        for a in 0..n {
+            for b in a + 1..n {
+                total += d2[a * n + b].powf(-q);
+            }
+        }
+        total
+    };
     let (mut best, mut best_sum) = (x.clone(), sum);
+    let mut peak = sum;
     for _ in 0..levels {
         for _ in 0..per_level {
             let (a, b, j) = random_swap(n, k, rng);
@@ -509,12 +525,19 @@ fn anneal_phi_p(n: usize, k: usize, p: f64, rng: &mut Rng) -> (Vec<Vec<f64>>, us
             if l <= 0.0 || rng.next_f64() < (-l / temperature).exp() {
                 apply(&mut x, &mut d2, a, b, j);
                 sum += change;
+                peak = peak.max(sum);
+                if sum < peak * 1e-6 {
+                    sum = exact_sum(&d2);
+                    peak = sum;
+                }
                 if sum < best_sum {
                     best_sum = sum;
                     best.clone_from(&x);
                 }
             }
         }
+        sum = exact_sum(&d2);
+        peak = sum;
         temperature *= cooling;
     }
     (best, levels * per_level)
@@ -1056,6 +1079,19 @@ mod tests {
         // Two points in a cube: opposite corners.
         let x = unit(&maximin_distance(2, 3, 5).unwrap());
         assert!((min_distance(&x) - 3.0_f64.sqrt()).abs() < 1e-9);
+    }
+
+    /// The φ_p sum falls from about 1 to 1e−17 or less during the search; kept
+    /// as a running total, its round-off went negative and the search stopped
+    /// improving (smallest distance 0.158 for 20 runs in 2 factors, where the
+    /// same search with exact sums reaches about 0.2).
+    #[test]
+    fn maximin_latin_hypercube_keeps_improving_as_the_sum_shrinks() {
+        for seed in 1..=3 {
+            let d = maximin_latin_hypercube(20, 2, seed).unwrap();
+            let m = min_distance(&unit(&d));
+            assert!(m > 0.19, "seed {seed}: smallest distance {m}");
+        }
     }
 
     /// Fill distance of minimax designs with known optima: one point (the

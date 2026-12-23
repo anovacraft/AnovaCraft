@@ -1,5 +1,6 @@
 //! Sample for screening many responses.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, col, table};
 use crate::project::SavedReport;
 use crate::{ScreeningModel, ScreeningRequest};
@@ -10,7 +11,7 @@ pub const COUNT_GENES: usize = 40;
 
 /// A Poisson draw by inversion (means here stay below a few hundred).
 fn poisson(rng: &mut stat_core::rng::Rng, mean: f64) -> f64 {
-    let (mut k, mut p) = (0.0, (-mean).exp());
+    let (mut k, mut p) = (0.0, (-mean).p_exp());
     let mut cdf = p;
     let u = rng.next_f64();
     while u > cdf && k < 10_000.0 {
@@ -34,7 +35,7 @@ pub fn transcript_counts() -> DataTable {
     let mut rng = stat_core::rng::Rng::new(0xC0DE5);
     let n = 24;
     let treated = |i: usize| i >= 12;
-    let liver = |i: usize| i % 2 == 0;
+    let liver = |i: usize| i.is_multiple_of(2);
     let batch = |i: usize| i % 3;
     let mut columns = vec![
         Column::text("Sample", (1..=n).map(|i| format!("S{i:02}")).collect()),
@@ -45,7 +46,7 @@ pub fn transcript_counts() -> DataTable {
     let both = [2.5, 2.2, 2.0, 1.8, 0.5];
     let shape = 4.0;
     for g in 0..COUNT_GENES {
-        let base = (3.0 + 0.8 * rng.normal()).exp();
+        let base = (3.0 + 0.8 * rng.normal()).p_exp();
         let values = (0..n)
             .map(|i| {
                 let effect = match g {
@@ -105,7 +106,26 @@ mod tests {
             .map(|r| r.name.as_str())
             .collect();
         // Four of the five genes that respond in both tissues, and nothing else.
-        assert_eq!(found, ["T01", "T02", "T04", "T05"]);
+        // On failure, list what each gene's test saw, so a platform difference
+        // can be traced to the data (count totals) or to the fits.
+        let detail: Vec<String> = a.screens()[0]
+            .responses
+            .iter()
+            .zip(&s.table.columns()[4..])
+            .map(|(r, c)| {
+                let total: f64 = c.as_numeric().map_or(f64::NAN, |v| v.iter().sum());
+                let e = r.effects[0].as_ref();
+                format!(
+                    "{} total {total} chi2 {:?} p {:?} q {:?} theta {:?}",
+                    r.name,
+                    e.map(|e| e.statistic),
+                    e.map(|e| e.p_value),
+                    e.map(|e| e.q_value),
+                    r.theta
+                )
+            })
+            .collect();
+        assert_eq!(found, ["T01", "T02", "T04", "T05"], "{}", detail.join("\n"));
         let SavedReport::Screening { request } = &s.reports[1] else { panic!() };
         let b = crate::ScreeningAnalysis::run(&s.table, &rows, request).unwrap();
         assert_eq!(b.screens().len(), 2);

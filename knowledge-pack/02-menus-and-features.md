@@ -70,7 +70,7 @@ any data of your own.
    beside the table (the **Results** tab above shows the reports alone). The
    *Summary by Group* table gives each fertilizer's average height. The
    *Tests of Equal Centers* table asks whether those averages differ by
-   more than chance: a small *p-value* (below 0.05, marked ★) says they
+   more than chance: a small *p-value* (below 0.05, marked with \*) says they
    do. Further down, *All Pairs* says which fertilizers differ from which,
    and a plot shows every plant's height by group. See the
    Glossary for the words in the report.
@@ -89,7 +89,8 @@ fill in the dialog, read the report.
 ### Finding your way around
 
 When nothing is open, the window shows the **start page**: buttons to make
-a new table, open a file, import or paste data; your recent projects with
+a new table, open a file, import data (text, a spreadsheet, a Parquet,
+Stata or SAS file, a database or a web page) or paste it; your recent projects with
 their notes; six cards for common tasks ("What do you want to do?"; with
 no table open, a card first asks you to open a file, start an empty table
 or pick a sample, then opens its dialog); and
@@ -98,19 +99,36 @@ links to the sample data and the manuals, with a tip of the day.
 (Picture: The parts of the main window)
 
 - **Menu bar** (top). Every command lives here, grouped by what you want to
-  do. The Menus chapter goes through them one by one.
-- **Sidebar** (left). Your open tables, each with its reports and graphs
+  do: File, Edit, Data, Analyze, Design, Visualize, Scripts and Help, in a
+  row under the window's title bar. **Analyze** holds the analysis menus
+  (Describe, Compare, Model, Multivariate, Quality, Reliability, Series and
+  Signals), each opening when you rest the pointer on it; this guide gives
+  each its own page. The Menus chapter goes through them
+  one by one. Drag the title bar above the menus to move the window. (On a
+  Mac, Settings can put the menus in the menu bar at the top of the screen
+  instead, where each analysis menu is a menu of its own.) In every menu
+  the item under the pointer turns blue, a tick (✓) marks the choice that
+  is on, and › means the item opens another menu.
+- **Sidebar** (left, in light grey). Your open tables, the one you are
+  looking at filled in blue, each with its reports and graphs
   listed under it (click one to go to it), then the columns of the current
   table. To tidy a project, right-click its name ▸ **New folder** and drag
   tables, reports or dashboards onto the folder; click a folder to bring
   its windows to the front. The small icon beside each column says what kind of values it
   holds: a ruler for measurements, a tag for categories, a numbered list for
-  ordered categories. Under the columns, the row counts say how many rows
+  ordered categories. At the bottom of the sidebar, the row counts say how many rows
   there are and how many are selected or left out of analyses. Below them,
-  **Notes** is a free-text box saved with the project, for reminders about
-  where the data came from or what you found.
-- **Workspace** (middle). Three tabs along the top: **Data** shows the
-  table, **Results** shows the reports, and **Side by side** shows both.
+  **Notes** (click it to open) is a free-text box saved with the project, for
+  reminders about where the data came from or what you found; drag the bar
+  at the top of the box up or down to make it taller or shorter. Drag the
+  sidebar's right edge to make it narrower or wider; long names are then
+  shortened with "…", and AnovaCraft remembers the width next time.
+- **Toolbar** (above the middle). The table's name at the left, and a
+  three-part switch in the middle: **Data** shows the table, **Results**
+  shows the reports, and **Side by side** shows both. **Open in window** at the
+  right moves the table or the reports into a window of their own.
+- **Workspace** (middle). The table or the reports. Each report starts with
+  a small blue label saying what kind of analysis it is, over its title.
 - **Table tabs** (very bottom). One tab per open table. Click to switch, × to
   close.
 - **Status bar** (just above the table tabs). What just happened, and a reminder of how
@@ -120,6 +138,9 @@ links to the sample data and the manuals, with a tip of the day.
 
 - **Hover over things.** Most buttons and menu items explain themselves in
   a tooltip.
+- **Move dialogs aside.** Each dialog is a window of its own: drag its
+  title bar to move it next to the app, or onto a second screen, so you can
+  see your data while you fill it in.
 - **Right-click things.** Columns, report sections and plots all have menus
   of their own: rename a column, save a plot as a picture, copy a table.
 - **Put a plot in a document or slide.** Right-click the plot and choose
@@ -127,8 +148,8 @@ links to the sample data and the manuals, with a tip of the day.
   vector PDF). **Save plot as…** lets you set its size on paper (for
   example 89 mm, one journal column), a serif font, bigger text or a clear
   background; the plot remembers those choices.
-- **Fold what you are not reading.** Click any report heading to fold it
-  away; **Collapse all** folds everything.
+- **Fold what you are not reading.** Click any report heading (or the
+  chevron before it) to fold it away; **Collapse all** folds everything.
 - **Undo.** ⌘Z (Ctrl+Z on Windows and Linux) undoes edits to the table.
 - **Resize plots.** Drag the strip under a plot to make it taller, the
   strip on its right edge to make it wider, or the corner for both.
@@ -148,8 +169,11 @@ links to the sample data and the manuals, with a tip of the day.
   colours and markers, reference lines, key) and paste onto that plot,
   every plot in the report, or every plot in the project.
 - **The ⋯ Options button** on each report adds or removes extra tables
-  and plots without running the analysis again. Its **Duplicate on another
-  table…** puts the same report, with its look, on another open table.
+  and plots without running the analysis again: each one is a switch
+  under **Show in report** (on when the knob sits at the right, in blue).
+  **Save to the table** adds the report's columns to your data, and
+  **Duplicate on another table…** puts the same report, with its look, on
+  another open table. **Remove report**, in red, is at the bottom.
 - **Drop a column on an axis.** Drag a column from the variables list onto
   the axis of a report's plot that shows the analysed column, and the
   report re-runs on the new column.
@@ -193,15 +217,17 @@ Menus pages say more about each one.
 
 #### "What drives the result?"
 
-- A measurement explained by one or more other columns: **Model ▸ Linear
+- A measurement explained by one or more other columns: **Model ▸ Linear models ▸ Linear
   model…**.
-- A yes/no outcome, or a count: **Model ▸ Generalized linear model…**.
-- Many possible predictors and you want the useful ones: **Model ▸
+- A yes/no outcome, or a count: **Model ▸ Generalized, nonlinear and mixed ▸ Generalized linear model…**.
+- Many possible predictors and you want the useful ones: **Model ▸ Linear models ▸
   Stepwise selection…** or **Model ▸ Penalized regression…**.
 - Prediction is what matters, not explanation: the decision tree, forest
-  and boosting items under **Model**.
+  and boosting items under **Model**. To see afterwards what such a model
+  learned, turn on partial dependence or Shapley values in its report's
+  **⋯ Options** menu.
 - A curve that bends or levels off (growth, decay, a dose–response curve):
-  **Model ▸ Nonlinear regression…**, or **Model ▸ Curve templates…** for a
+  **Model ▸ Generalized, nonlinear and mixed ▸ Nonlinear regression…**, or **Model ▸ Generalized, nonlinear and mixed ▸ Curve templates…** for a
   laboratory assay such as an immunoassay standard curve or enzyme
   kinetics.
 
@@ -213,38 +239,38 @@ Menus pages say more about each one.
 
 #### "How do many columns relate?"
 
-- Which columns move together: **Multivariate ▸ Correlations…**.
-- Boil many columns down to a few: **Multivariate ▸ Principal
+- Which columns move together: **Multivariate ▸ Relationships ▸ Correlations…**.
+- Boil many columns down to a few: **Multivariate ▸ Reduce dimensions ▸ Principal
   components…**.
 - Find natural groups of rows: the clustering items under **Multivariate**.
 
 #### "What are people saying?"
 
-- The words and themes in a column of comments: **Multivariate ▸ Text
-  exploration…** or **Multivariate ▸ Topic model…**.
-- Whether the comments are positive or negative: **Multivariate ▸
+- The words and themes in a column of comments: **Multivariate ▸ Text ▸ Text
+  exploration…** or **Multivariate ▸ Text ▸ Topic model…**.
+- Whether the comments are positive or negative: **Multivariate ▸ Text ▸
   Sentiment scores…**.
 
 #### "How should I run my experiment?"
 
 Use the **Design** menu. It makes a new table listing the runs to do. You
 do not need any data to start. After the experiment, fill in the results
-and analyse them, usually with **Model ▸ Linear model…** or **Model ▸
+and analyse them, usually with **Model ▸ Linear models ▸ Linear model…** or **Model ▸ Linear models ▸
 Response surface (second-order model)…**.
 
 #### "Is my process stable and capable?"
 
-- Watch a process over time: **Quality ▸ Control chart…**.
-- Does it meet its specification limits: **Quality ▸ Process
+- Watch a process over time: **Quality ▸ Control charts ▸ Control chart…**.
+- Does it meet its specification limits: **Quality ▸ Process capability ▸ Process
   capability…**.
 - Can we trust our measuring device: the gauge study items under
   **Quality**.
 
 #### "How long until it fails?"
 
-- Time until an event, with some units still running: **Reliability ▸
+- Time until an event, with some units still running: **Reliability ▸ Life data ▸
   Survival curves…**.
-- Fit a life distribution (such as Weibull): **Reliability ▸ Life
+- Fit a life distribution (such as Weibull): **Reliability ▸ Life data ▸ Life
   distributions…**.
 
 #### "What happens next month?"
@@ -268,7 +294,10 @@ name) if it does not start in the top-left corner, choose the sheets to
 open, and press **Open**. Pictures (PNG, JPEG, TIFF, BMP) open as a table
 with one row per pixel: its position `x` and `y` and its brightness, or
 red, green and blue. A large picture asks whether to shrink it, cut out a
-part, or keep every pixel. New data opens showing just the table; no
+part, or keep every pixel. Data files from other statistics programs open
+straight away as a table: Parquet (`.parquet`), Stata (`.dta`) and SAS
+transport (`.xpt`) files. Stata's value labels come along, so a column coded
+1, 2, 3 shows its levels as "Control", "Low dose" and so on. New data opens showing just the table; no
 analysis runs until you pick one from a menu. Saved projects and sample
 data open with their reports, as they were saved.
 
@@ -352,12 +381,17 @@ More detail: Dashboards.
 
 **Settings…** changes the colour scheme (light, dark, or follow the system), the text size,
 how long the pointer rests on something before its explanation pops up, how numbers and p-values are shown in reports, whether the
-getting-started tips appear, and whether simple files open without the
-preview.
+getting-started tips appear, whether simple files open without the
+preview, and (on a Mac) whether the menus sit in the window or in the menu
+bar at the top of the screen. Its **AI agents…** button lets an AI assistant
+such as Claude open data, run analyses and read the results in this window
+(off until you turn it on). On the iPad, Settings offers, in place of AI agents, **How to use AI with AnovaCraft…**, which
+explains the Shortcuts and Siri actions.
 
 **Quit AnovaCraft** closes the app, asking first about unsaved work.
 
-More detail: Settings.
+More detail: Settings,
+AI agents and Shortcuts.
 
 ### Edit
 
@@ -528,6 +562,8 @@ Multiple imputation.
 
 ### Describe
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Getting to know your data before testing anything: what is typical, how
 spread out it is, what shape it has.
 
@@ -555,7 +591,7 @@ sample *Seal strength*.
 More detail
 
 **Bivariate…** looks at two columns together: a scatter plot and the
-correlation for two measurements (for a fitted line, use **Model ▸ Linear
+correlation for two measurements (for a fitted line, use **Model ▸ Linear models ▸ Linear
 model…**), a
 side-by-side comparison for a measurement and a category, or a table of
 counts for two categories. *Try it:* sample *Norris calibration*.
@@ -599,6 +635,8 @@ distribution lies above 2?". It draws the curve and shades the area.
 More detail
 
 ### Compare
+
+*In the window's menu bar, find this menu under **Analyze**.*
 
 Testing whether there is a real difference: between a group and a target,
 between groups, or before and after. Each report gives the size of the
@@ -725,12 +763,17 @@ More detail
 
 ### Model
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Explaining or predicting one column (the *response*) from others (the
 *predictors* or *factors*). A model is an equation; the report says how
 well it fits, which predictors matter, and lets you try "what if"
 settings.
 
 (Picture: The Model menu)
+
+Each heading below is a submenu of the Model menu: rest the pointer on its
+name to see its items.
 
 #### Linear models
 
@@ -777,11 +820,46 @@ effect against its strength of evidence; any response's full report opens
 from ⋯ Options. *Try it:* sample *Transcript counts*.
 More detail
 
+**Quantile regression…** fits lines for the median or other quantiles of
+the response instead of its mean, such as the 10th and 90th percentiles of
+food spending at each income, and shows how each slope changes across the
+quantiles. *Try it:* sample *Food spending*.
+More detail
+
+**Robust regression…** fits a straight-line or multiple regression that
+gives outlying responses little or no weight (Huber or bisquare), shows it
+beside ordinary least squares and plots each row's weight, so gross errors
+stand out. *Try it:* sample *Sensor calibration*.
+More detail
+
 #### Generalized, nonlinear and mixed
 
 **Generalized linear model…** handles responses a linear model cannot:
 yes/no outcomes (logistic regression), counts (Poisson regression), and
 positive skewed measurements. *Try it:* sample *Customer churn*.
+More detail
+
+**Count regression (overdispersed, extra zeros)…** models counts that vary
+more than a Poisson model allows (negative binomial) or have more zeros
+than it expects, because some units never have an event (zero-inflated) or
+one process decides zero or not and another how many (hurdle). *Try it:*
+samples *Doctor visits* and *Fishing trips*.
+More detail
+
+**Beta regression…** models rates and proportions between 0 and 1, such
+as a school's pass rate, where a linear model could predict impossible
+values. *Try it:* sample *School pass rates*.
+More detail
+
+**Tweedie regression…** models amounts that are often exactly zero and
+otherwise positive and skewed, such as insurance claims or daily rainfall.
+*Try it:* sample *Storm damage*.
+More detail
+
+**Firth logistic regression…** is logistic regression for yes/no outcomes
+with few events, or where a predictor separates the outcomes perfectly,
+when ordinary estimates are biased or run off to infinity. *Try it:*
+sample *Surgical complications*.
 More detail
 
 **Ordinal or nominal logistic regression…** predicts a category with more
@@ -904,6 +982,16 @@ beyond them. It suits small experiments and computer simulations. *Try it:*
 sample *Reaction yield (simulated)*.
 More detail
 
+**Why did the model predict that?** Every predictive model report above
+(penalized regression to Gaussian process) can explain itself from its
+**⋯ Options** menu. *Partial dependence* plots show how the prediction
+changes, on average, as one predictor changes, with a thin line per row
+that shows whether the effect is the same for every row. *Shapley values*
+split each row's prediction among the predictors: how much each one pushed
+that prediction up or down from the average. *Try it:* sample *Home
+heating energy (simulated)*.
+More detail
+
 **Discriminant analysis…** assigns rows to known groups from their
 measurements, such as telling honey's origin from its chemistry. (Also on
 the Multivariate menu.) *Try it:* sample *Honey origins*.
@@ -929,10 +1017,16 @@ sample *Coating formulation*. More detail
 
 ### Multivariate
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Looking at many columns at once: how they move together, how to sum them
 up in a few numbers, and how rows fall into groups.
 
 (Picture: The Multivariate menu)
+
+Each heading below except *Curves* is a submenu of the Multivariate menu:
+rest the pointer on its name to see its items. **Functional data…**, the
+only item under *Curves*, sits in the menu itself.
 
 #### Relationships
 
@@ -1046,17 +1140,21 @@ Planning an experiment: which combinations of settings to run so that a
 small number of runs tells you as much as possible. Each design item makes
 a new table listing the runs in a random order, with an empty column for
 each result. You need no data to start. Run the experiment, type in the
-results, then analyse them with **Model ▸ Linear model…**, **Response
+results, then analyse them with **Model ▸ Linear models ▸ Linear model…**, **Response
 surface**, **Mixture model** or **Several responses** (a split-plot design
-fills in **Model ▸ Mixed model…** for you). The items under *This table*
+fills in **Model ▸ Generalized, nonlinear and mixed ▸ Mixed model…** for you). The items under *This table*
 work on a table you already have.
+
+Each group of designs (Factorial, Screening, Response surface, Optimal,
+Space filling, Mixture) is a submenu: rest the pointer on its name to see
+its designs.
 
 (Picture: The Design menu)
 
 More detail on everything here: Design in the Reference
 Manual.
 
-#### Factorial and screening designs
+#### Factorial
 
 **Full factorial (2 levels)…** tries every combination of a low and a high
 setting of each factor. Clear and simple for up to about five factors.
@@ -1070,6 +1168,8 @@ settings, which shows curvature.
 **Full factorial (mixed levels)…** allows a different number of settings
 per factor (for example, 3 machines × 2 temperatures × 4 materials).
 
+#### Screening
+
 **Plackett–Burman…** and **Definitive screening…** check many factors in
 very few runs, to find the handful that matter. Definitive screening also
 spots curvature; you can add a few extra runs or center runs, and compare
@@ -1079,14 +1179,14 @@ the choices, for a more reliable answer.
 are categories, such as three suppliers or two machines, mixed with
 numeric ones.
 
-#### Response surface designs
+#### Response surface
 
 **Central composite…** and **Box–Behnken…** are designs for fitting a
 curved model and finding the best settings, once you know which factors
-matter. Analyse them with **Model ▸ Response surface (second-order
+matter. Analyse them with **Model ▸ Linear models ▸ Response surface (second-order
 model)…**.
 
-#### Custom designs
+#### Optimal
 
 **D-optimal (coordinate exchange)…** and **I-optimal (coordinate
 exchange)…** build a design for exactly the model, number of runs and
@@ -1097,7 +1197,7 @@ estimating effects, I-optimal for predicting.
 factor, such as an oven temperature, is slow to change, so runs are
 grouped by it.
 
-#### Space-filling designs
+#### Space filling
 
 For computer simulations and other experiments with no random error, these
 spread the runs evenly through the region: **Latin hypercube
@@ -1109,16 +1209,16 @@ spread the runs evenly through the region: **Latin hypercube
 For recipes whose ingredients add up to 100%: **Simplex lattice…** and
 **Simplex centroid…** cover the whole range of blends, and **Extreme
 vertices…** handles lower and upper limits on each ingredient. Analyse
-them with **Model ▸ Mixture model…**.
+them with **Model ▸ Linear models ▸ Mixture model…**.
 
-#### Robust design
+#### Robust design and measurement
+
+These two sit in the Design menu itself, below the submenus.
 
 **Robust design (orthogonal arrays)…** plans an experiment to find
 settings that work well despite noise you cannot control, such as
 humidity. **Signal-to-noise analysis…** analyses it. *Try it:* sample
 *Moulding shrinkage*.
-
-#### Measurement
 
 **Gauge study worksheet…** makes the run sheet for a measurement-system
 study: which operator measures which part, and when. (Also on the Quality
@@ -1153,10 +1253,17 @@ More detail
 
 ### Quality
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Keeping a process stable, checking it meets its specifications, and making
 sure your measurements can be trusted.
 
 (Picture: The Quality menu)
+
+Each heading below except *Acceptance sampling* is a submenu of the
+Quality menu: rest the pointer on its name to see its items. **Acceptance
+sampling plan…**, the only item under *Acceptance sampling*, sits at the
+end of the menu itself.
 
 #### Control charts
 
@@ -1280,11 +1387,17 @@ More detail
 
 ### Reliability
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 How long things last, and when they fail. Life data are special because
 some units are often still working when the study ends (*censored*): we
 know they lasted at least that long. These methods use those rows too.
 
 (Picture: The Reliability menu)
+
+Each heading below except *Planning* is a submenu of the Reliability menu:
+rest the pointer on its name to see its items. **Test plans…**, the only
+item under *Planning*, sits at the end of the menu itself.
 
 #### Life data
 
@@ -1349,6 +1462,8 @@ More detail
 
 ### Series and Signals
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Data recorded in order: series over time (daily sales, monthly demand),
 signals sampled along an axis (spectra, vibration traces) and images.
 Describe the pattern, forecast what comes next, filter out noise and find
@@ -1356,6 +1471,9 @@ the frequencies hidden in the data. The rows must be in time (or x)
 order.
 
 (Picture: The Series and Signals menu)
+
+Each heading below is a submenu of the Series and Signals menu: rest the
+pointer on its name to see its items.
 
 #### Explore
 
@@ -1479,14 +1597,25 @@ menu is for pictures you design yourself.)
 
 (Picture: The Visualize menu)
 
-**Graph canvas…** opens a blank graph. Drag columns onto the X and Y
-shelves, and onto colour, size or panel shelves to split the picture by
-group. Then add layers such as points, lines, box plots, histograms or a
-fitted curve. Points you select are highlighted everywhere, as in reports.
+**Graph canvas…** opens a blank graph: an empty plot area waiting for
+data. Drag a column from the Variables list and drop it on the plot: on the
+strip at its left for the vertical axis, on the strip below or anywhere
+else for the horizontal axis, and the graph appears. Or press **Choose
+variables…**, pick the columns from lists and press **Draw**. You can also
+drag columns onto the boxes along the top: X axis, Y axis, Color and
+Facets (small panels, one per group); **More encodings** shows the rest,
+such as marker size and shape. Then add layers with the buttons in the
+**Layers** row (points, smoother, fit line, box plot, violin, bars,
+histogram, contours; **More…** has the rest). Each layer that is on gets a
+chip whose ⚙ holds its settings. Points you select are highlighted everywhere, as in reports.
 You can also drop a column straight onto the graph: while you drag, the
 edges and centre light up (bottom for the horizontal axis, left for the
 vertical axis, top and right to split into panels, centre for colour).
-The **Row filter** can step through a column one level at a time, with a
+To take a column off again, drag its chip on the shelf (or its axis title
+on the graph) away from the graph and let go; drag it onto another shelf or
+edge to move it instead. Graphs with several columns up the side stack
+their panels with the plot areas lined up on the left.
+The **Filter** in the row under the layers can step through a column one level at a time, with a
 **▶ Play** button, to watch the graph change level by level.
 The canvas's **Chart** list also offers pie and donut charts, radar,
 polar and ternary charts, wind roses, waterfall charts, ridgeline plots and
@@ -1509,14 +1638,21 @@ On the canvas, the **Chart** list also offers ready-made pictures: a
 put together), an *estimation plot* (how far each group's average is from a
 reference group, with a range of plausible values), and *Sankey*, *chord*
 and *network* diagrams of flows between categories. The *Brackets* layer
-marks which groups differ, with p-values or stars (its **…** menu picks
+marks which groups differ, with p-values or stars (its ⚙ settings pick
 which pairs to show, the star cut-offs and an "ns" label); the *Hulls* layer draws
-an outline around each group of points. *Try them:* samples *Reading
-trial*, *Parcel flows* and *Regional climate*.
+an outline around each group of points. *Scatter with margin histograms*
+adds a histogram of each axis's column beside a scatter plot. Under one
+column, the *ECDF* layer shows the share of rows at or below each value,
+and the *Line* layer's ⚙ settings can shade under the lines or stack the
+groups as a stacked area chart. *Try them:* samples *Reading trial*,
+*Parcel flows*, *Regional climate* and *Energy mix*.
 
 Right-click a graph to **add text, an arrow, a line or a rectangle**; drag
 it to move it, double-click to edit it, or click it and nudge it with the
-arrow keys. **Drawing order** (at the end of the layers) puts one layer in
+arrow keys. The *Summary* layer's ⚙ settings can write numbers beside each
+group's point (mean, standard deviation, standard error, confidence
+interval, median, n and others); summary points are drawn on top of the
+data. **Drawing order** (in the ⋯ at the end of the layers) puts one layer in
 front of another, and **Edit key…** renames, hides or reorders the entries
 of the key.
 
@@ -1588,6 +1724,15 @@ More detail: Scripting and recording.
 
 (Picture: The Help menu)
 
+**Ask the manual…** (F1) answers a question typed in your own words,
+such as *how do I compare two groups?* or *bell curve*. It lists the five
+sections of this guide and the Reference Manual that fit best, with the
+matching sentence, and shows the one you click in full. Everyday words
+work: *average* also finds *mean*, and small spelling slips are fixed. When
+a section describes a menu item, a button opens that item's dialog straight
+away. It works offline and uses no AI: the answers are the manuals' own
+words. More detail
+
 **Quick guide** opens this guide as a PDF in your computer's PDF viewer
 (Preview on a Mac, your default PDF app on Windows or Linux). The guide is
 built into AnovaCraft, so it needs no internet connection and always matches
@@ -1598,15 +1743,23 @@ Reference Manual the same way: a PDF that
 describes every option, report section and method in detail. Its contents
 page and bookmarks link to every chapter.
 
+**Validation study** opens a paper, also as a PDF, that reports how the
+accuracy of AnovaCraft's results was checked: every analysis compared with
+certified or independently computed reference values, how many digits agree,
+and the problems the checks found and fixed. It describes the version you
+have. More detail
+
 **Keyboard shortcuts** lists every shortcut key.
 
 **Show crash reports** opens the folder where AnovaCraft writes a short
 report each time it stops on an internal error. If you report a problem,
 attach the newest file there.
 
-If AnovaCraft ever closes unexpectedly, your work is not lost: every couple
-of minutes it keeps a copy of each project with unsaved changes, and the next
-time it starts it offers **Restore unsaved work**. Click **Restore** to open
+If AnovaCraft ever closes unexpectedly, your work is not lost: a couple of
+seconds after each change (and at once when you switch to another app) it
+keeps a copy of each project with unsaved changes and of unsaved text in the
+Script window, and the next time it starts it offers **Restore unsaved
+work**. Click **Restore** to open
 the copies (save them to keep the changes), **Discard** to delete them, or
 **Decide later** to be asked again next time.
 
@@ -1653,7 +1806,8 @@ easily be due to chance alone.
 
 **p-value.** How surprising the data would be if there were really no
 effect. Small p-values (by convention, below 0.05) suggest a real effect.
-The app marks them with ★. A p-value is not the size or importance of an
+The app marks them with stars: \* below 0.05, \*\* below 0.01 and
+\*\*\* below 0.001. A p-value is not the size or importance of an
 effect.
 
 **Confidence interval.** A range of plausible values for something
@@ -1716,7 +1870,15 @@ downwards) it calls the evidence at least moderate.
 
 What the application does today, organized by menu. Each analysis opens a
 report of collapsible sections; the sections listed as *options* are added or
-removed in place from the report's **⋯ Options** menu. Every plot takes part in
+removed in place from the report's **⋯ Options** menu, where each on/off option is a
+switch (label at the left, switch at the right; the knob sits at the right
+end when on) under a **Show in report** heading, followed by **Save to the
+table ›** (the columns the report can add), the report's actions (Edit
+analysis…, Open in window, Add to dashboard, Duplicate on another table…,
+Filter rows…, Export report…, Copy as script, Bootstrap a table), Collapse /
+Expand all sections, Reset all plot views and, in red at the foot, Remove
+report; options that fit only some models (the one-way options of a linear
+model) are listed only for them. Every plot takes part in
 linked brushing: selecting rows anywhere highlights them everywhere.
 Right-clicking any plot (or its section heading) saves it as a PNG picture
 (drawn from the plot itself at 300 ppi, not a screenshot) or as an SVG, PDF or
@@ -1733,17 +1895,32 @@ for a spreadsheet or document, or saves it as a data table in the current
 project or in a new tab, or
 bootstraps it (**Bootstrap this table…**, also under ⋯ Options ▸ Bootstrap a
 table; see Compare ▸ Bootstrap of any report table); numeric
-columns in report tables are right-aligned (Settings can add thousands
-separators and line up decimal points; copies keep the plain numbers). Collapse all and Expand all above
-the reports close every report to its title or open everything; a report's
-⋯ Options menu collapses or expands its sections, and the **Export…** button
-beside it (also ⋯ Options ▸ Export report…) saves the report as a document
+columns in report tables are right-aligned with their decimal points lined
+up (Settings can turn that off and add thousands separators; copies keep the
+plain numbers); a table's rules run under all of its columns, and contents
+cut off at the pane's edge fade there with a ▸. Collapse all and Expand all,
+buttons on a bar above the reports (a rule under it), close every report to
+its title or open everything; a folded report is one line, its kind in
+semibold before its title; a report's
+⋯ Options menu (with Export… and ×, on a row of their own above an open
+report's title, so the title has the whole width) collapses or expands its
+sections, and the **Export…** button beside it (also ⋯ Options ▸ Export report…) saves the report as a document
 (see Reports as documents under Data and documents), and the × beside it removes
-the report (Undo remove in the status bar puts it back for 30 seconds). A
+the report (not shown on a dashboard tile or in a report's own window, where
+Remove report stays in ⋯ Options) (Undo remove, in a note floating just above the status bar, puts it back for 30 seconds). A
 faint note beside each report says how many rows are excluded; clicking it
 selects them. With two to four reports, a Go to line lists their titles and
-scrolls to the one clicked; with more, a Go to ▾ list holds them. The line
+scrolls to the one clicked; with more, a Go to ▾ list holds them. Long
+titles there and long table and report names in the sidebar are shortened so
+that they stay told apart: where two share their start, the kind is kept with
+the words where they differ ("Linear Model: …Time + Pressure"), otherwise
+the end is cut; numbers are never cut in two. The line
 on how to work plots shows only while the getting-started tips are on.
+The results scroll up and down only: reports keep to the width of their
+window. Long section titles wrap onto more lines, rows of controls (plot
+settings, graph canvas shelves and choices) wrap where they run out of
+room, and anything that cannot shrink (a table of many columns, a diagram
+sized by its text) scrolls sideways inside its own section.
 **Report row filter:** ⋯ Options ▸ Filter rows… gives any analysis report
 its own filter (ticked levels of categorical columns, intervals of
 continuous ones, shown as editable chips under the title); the report
@@ -1767,8 +1944,11 @@ capability, bivariate Y, multi-vari, analysis of means) step through other
 columns of the same kind with Previous / Next or a list, keeping every other
 setting; capability studies keep specification limits per column, edited in
 place beside the picker.
-P-values below 0.05 are marked with a ★ in strong
-text (Settings can turn this off).
+P-values below 0.05 are marked with stars after the value (*** p < 0.001,
+** p < 0.01, * p < 0.05, as in the Effect Pareto) in strong text, with a key
+under the table (Settings can turn this off); where a table also has adjusted
+p-values the stars mark the adjusted ones (key "Adjusted p: *** < 0.001, …"),
+and a table of several adjustments side by side marks none.
 
 Every dialog works the same way: it opens centred but can be moved and
 resized (and reopens where it was left); column roles are chosen from lists
@@ -1778,14 +1958,14 @@ the grid; a list with more entries than it shows fades out under a ▾ (▴ once
 scrolled) and scroll bars are always drawn wherever there is more to see; the foot says what is missing (⚠, also on the button's hover) or
 what will run on how many rows (excluded rows counted); **Run** for analyses,
 **Create** for designs and tables, Cancel and Reset; Enter runs
-(⌘/Ctrl+Enter in a text field) and Escape cancels; settings most people leave
+(⌘/Ctrl+Enter in a text field, or presses Cancel or Reset when it has focus) and Escape cancels; settings most people leave
 alone sit under a closed **More options**; and each dialog remembers its last
 settings per document while the app runs, including a dialog left open when
 switching to another document. Analysis dialogs have a **Script** toggle
 showing the Rhai call their settings make, live, with Copy script. The dialog
 in front dims the workspace behind it (clicks and drops still reach it).
 Random seeds are entered up to 2⁵³ − 1 (and
-clamped there when read from a file or script), so every seed saves exactly. **Edit analysis…** in a report's
+clamped there when read from a file or script), so every seed saves exactly, and a seed gives the same draws (and the same sample data) on macOS, Windows and Linux. **Edit analysis…** in a report's
 ⋯ Options menu reopens its dialog filled from the report: **Update**
 replaces it in place, keeping its display options and plot sizes, **Run as
 new** keeps both.
@@ -1796,8 +1976,266 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
 
 ---
 
+### Platforms
+
+- Desktop app for macOS, Windows and Linux.
+- Read-only web dashboard viewer (Publish as web app…).
+- **iPhone app** (on the App Store in the same app as the iPad version, or
+  built from `ios/AnovaCraft.xcodeproj`, see `docs/developer/iphone-build.md`;
+  the manual's "The iPhone app" page): a
+  companion built with native iPhone controls on the same engine. Projects
+  (every table) and data files open from Files and iCloud Drive and reopen
+  from Recent; New project and New design head the Projects tab, the
+  sample datasets are grouped by topic and open with their reports, and a
+  tip of the day (Next tip; off from its ✕ or Settings) tops the tab. Open documents autosave a few seconds
+  after each change and when the app leaves the screen, and reopen with their
+  unsaved work after a force close or crash (a copy that cannot be read goes to
+  the Recovered folder in the Files app). Reports show as
+  collapsible cards: tables with aligned numbers and wrapped row labels
+  (wide ones shrink, then scroll sideways), the Effect Pareto as labelled
+  bars with the p = 0.05 rule, and every plot drawn natively (scatter and
+  fit plots, control charts, bars, box plots, survival curves, Pareto charts,
+  heat maps, word clouds, images, decision trees, cause-and-effect diagrams)
+  with the desktop's gestures: draggable axis rulers, box, lasso and tap selection
+  linked through the row states to every plot and the data grid, double-tap
+  or Reset view, and full screen. Tapping a point shows its row, its values
+  and the columns chosen for tapped points (the desktop's Show on hover in
+  plots). Each plot card's ⋯ menu has Copy plot (PNG and PDF), Save plot
+  as… (PNG, SVG, PDF or EPS at a size on paper with journal column widths,
+  resolution, font, text size and transparent background, with a preview),
+  Add to figure page, Plot settings… (titles, axis ranges, tick spacing,
+  grid lines, minor ticks, tick marks, number format, key, equal scale,
+  reference lines and bands at typed values or statistics) and Copy and
+  Paste plot style (onto the plot, its report or every plot of the
+  project), also in the full-screen plot's menu, all kept in the report's
+  plot styles so the desktop shows the same; axis breaks and typed tick
+  labels from the desktop are drawn on the phone. Each card's ⋯ menu (and the toolbar's)
+  holds, in submenus, the report's "Save to the table" columns (predicted values, residuals,
+  prediction formulas, scores, …), its "Show in report" switches, Settings… (the
+  report's choices, numbers and lists edited in place: pairwise, Dunnett and Hsu
+  comparisons, chart type and run rules, tolerance and outlier tests, a
+  comparison's level and alternative, …), Edit analysis… (the report's form
+  filled from its settings: Update or Run as new), the row commands
+  (exclude, include, hide, invert) and the rest of the desktop report menu:
+  open listed models as reports, add proposed runs, save forecasts/limits/stacked/report tables as data
+  tables, collapse or expand all, add to dashboard, duplicate on another table, copy as script, export
+  as each report format and remove the report (also by swiping it on the table page); Refresh from
+  source in the Data menu; sample projects under Sample data; the Response Explorer has a draggable
+  setting line and a slider or level picker per factor, typed values, Reset
+  settings and Save as figure (PNG, SVG, PDF, EPS); the 3-D surface
+  profiler turns under one finger after a touch and hold (with a haptic tap; a swipe scrolls the page), pinches to zoom and follows the explorer's settings, with
+  observed rows tappable to select them, typed factor settings, grid
+  divisions, contour levels, contours on the surface and floor, grid lines
+  and Save as figure; predictive model reports have the desktop's model
+  explanations (partial dependence with ICE curves, Shapley values for the
+  selected row, Save Shapley values); several-responses reports have the
+  linked Response Explorer, goals, constraints, Find best settings, the
+  simulation setup with its specification region, Find robust settings and
+  Save simulated runs as a new table;
+  3-D scatter reports and the 3-D
+  Surface of Contour and surface plot reports turn under a finger the same
+  way (angle saved, tap to select), and contour plots have *Contour look…*
+  (filled or lines, colours, reverse, centre, levels, fixed range, opacity); a table's ⋯ menu offers
+  Bootstrap; double-tapping a
+  tree node hides its branches. Share makes a PDF. A table's rows scroll in
+  an editable grid with level icons, excluded rows marked and selected rows
+  highlighted: cells edit in a bar above the keyboard (Return moves down),
+  tapping row numbers and column headings selects rows and columns (Select
+  mode for several), and the selected columns start the next analysis or
+  Data operation form in its main roles; pressing column names and row
+  numbers opens insert and delete menus (one or several rows or columns, formula
+  columns before or after, delete the selected rows or columns), a column editor sets name, data type, measurement level,
+  formula, value labels and a date column's display (decimals of seconds, offset
+  from UTC, swap day and month), Rename table in the Data menu, an Edit menu and held-cell menu cut, copy (with or
+  without column names), paste, clear and fill down blocks of cells, a find bar finds,
+  replaces and selects matching rows, column charts above the names select a bar's
+  rows, a Whole text editor shows long cells, and Undo/Redo
+  cover every change made on the phone. Every analysis has a phone
+  form with its dialog's settings and defaults (listed by menu, searchable).
+  The Data menu opens as a half-height sheet over the grid and has the
+  desktop's: row states (select all, select
+  rows where by conditions or a formula, exclude and include, select
+  excluded, hide and show, colour and marker by column with its key), row
+  subsets, sort, remove duplicates, subset and sample, use row as column
+  names, stack, unstack, transpose, distance matrix, combine rows, join,
+  summarize by group, recode values, impute, new random and rank columns,
+  each with a preview; tables made by an operation open beside their
+  source, say when a source changed, and update from it. New design makes every design
+  the Design menu creates (factorial, screening, response-surface, optimal
+  and split-plot, space-filling, mixture, robust-design arrays, gauge
+  worksheets) from a form with its dialog's settings, previewed as they
+  change, and opens it as a new table; a table also offers Augment design
+  and Simulate responses.
+  The Scripts tab has the script editor (Rhai highlighting,
+  line numbers, error lines marked and tapped to from the output log,
+  matching brackets, ⊟/⊞ block folding with Fold all and Unfold all,
+  completion of script functions and column names above the keyboard, find
+  and replace, unsaved text kept as a draft), runs a script or its selection on the open tables in the
+  background with Stop (the table `current_table()` returns shown as
+  Runs on: under the title and picked there, named with its project;
+  Run script on a table's screen starts one on that table), keeps the edits as one undoable change (a table
+  edited meanwhile keeps its edits and gets the script's version as a new
+  table), the scripts folder (Files) and scripts kept in projects (offered
+  to run when the project opens), notebooks (cells sharing variables until
+  Restart, outputs as text, tables and links to new reports, saved in the
+  project file), Record actions (opens the recorded script in the editor)
+  and formula columns with function and column browsers, a live preview,
+  the formula set out as mathematics and the stored type.
+  A new graph opens on a page laid out like its finished report, with a
+  blank plot taking dropped columns (left strip Y, bottom strip or plot X)
+  or Choose variables…. The graph builder puts columns on shelves by drag and drop (or by
+  tapping), with every chart form, layer and layer setting, scales, titles,
+  key (rename, hide, reorder) and row filter (stepped with ◀ ▶ and Play),
+  axis settings (range, ticks, grid, axis break), reference lines and bands,
+  notes (text, arrow, line, rectangle), column pickers, Tap/Box/Lasso row
+  selection on the picture and graph files (save and open pipeline JSON);
+  graphs save as reports, export as PNG, SVG, PDF or
+  EPS and join the figure page (panels, page size, letters, PNG/SVG/PDF/EPS
+  with CMYK and transparency). New dashboard opens a setup page (name, reports to pick, text tiles,
+  order, Create dashboard). Dashboards show their tiles in reading order (report tiles live,
+  with plot gestures, Response Explorer and 3-D surface)
+  with shared filters and column switchers, add and arrange report, graph
+  and text tiles (graph canvas tiles edited in the graph builder), undo and
+  redo their changes, export as a web page and publish as a web app. Reports take a
+  row filter, a column switcher and (capability) specification limits from
+  their ⋯ menu, shown as chips under the title. Forms have Copy script,
+  Show in report… switches set before running and Recode values…;
+  Nonlinear regression offers the curve templates. Open also takes
+  pictures (grey or colour, shrink, cut out or keep all), Parquet, Stata,
+  SAS transport, .xlsm and .xlsb; projects keep folders (Folders page:
+  new, rename, nest, move, remove); Scripts runs a script over a folder of
+  files into a Batch results table; Help lists crash reports and has the
+  AI and Shortcuts page; a hardware keyboard has ⌘1–4, ⌘O, ⌘S, ⌘Z/⇧⌘Z and
+  ⌘↩. File: new tables (empty, from
+  the clipboard, from a template), import from the web and databases,
+  choosing where a table starts when opening, Save and Save as of the whole
+  project (data, row states, reports, dashboards, notes), templates, adding
+  and removing tables, export of data, image columns and all reports, and
+  project notes. Settings for appearance, text size, report numbers,
+  opening data and report export. The Manual tab has the iPhone app's own
+  Quick Guide (a first analysis, the four tabs, every analysis menu in plain
+  language) and Reference Manual (every screen, menu and gesture, and every
+  analysis form's fields), searched offline and opened as PDFs with the
+  Validation Study, plus About and the open-source licences.
+- **iPad app** (on the App Store, one purchase with the iPhone and Mac App
+  Store versions; or built from source with
+  `scripts/build-ios-app.sh` or `ios/AnovaCraft.xcodeproj`, installed with
+  Xcode on one's own iPad or run in the iPad Simulator, or archived and
+  uploaded to TestFlight with `scripts/archive-ios-app.sh`, see
+  `docs/developer/ipad-build.md`; the manual's "The iPad app" page). The whole app runs, drawn with Metal, as a scene-based iPad
+  app. On the iPad, File ▸ Open and the import items show the system's
+  document picker (On My iPad, iCloud Drive and other storage), and files
+  open where they are, so Save writes back to them; saving under a new name
+  writes to On My iPad ▸ AnovaCraft (numbered rather than replacing a file),
+  and the picker then offers a copy anywhere else; Help ▸ Quick guide and
+  Reference manual open in the system's document preview; reports and grids
+  opened in a window of their own float inside the app's one window; Open
+  script, templates and graph pipelines use the same picker. AnovaCraft
+  projects open from the Files app (Open in AnovaCraft), as do data files;
+  the window follows Split View and Stage Manager sizes, with a compact
+  layout below 700 points wide (the sidebar shown on request over the
+  workspace, menus scrolling sideways) and the screen's safe area kept
+  clear; after iPadOS ends the app in the background, the next launch
+  reopens the projects that were open and restores unsaved changes without
+  asking. Copy plot,
+  reading other apps' clipboard text, choosing a folder and Publish as web
+  app… are not available there yet. The iPad version has the same design
+  as the desktop app in a touch layout (two-finger scrolling on a trackpad
+  or Magic Keyboard and mouse wheels scroll lists, reports and the grid;
+  Settings ▸ AI and Shortcuts explains the Shortcuts and Siri actions):
+  slightly larger text (Large matches the iPad's own body text), controls
+  and menu rows at least 38 points tall, 12-point small print, larger check boxes,
+  rounder corners, always-shown scroll bars, a wider sidebar, dialogs that
+  open as wider sheets in the middle of the window, the data grid's extra
+  commands under "⋯ More", report commands under the title in a narrow
+  pane, and tables opening on Results rather than Side by side in portrait;
+  the analysis menus folded under one Analyze menu (File, Edit, Data,
+  Analyze, Design, Visualize, Scripts, Help), and menus that still do not
+  fit scroll sideways behind a ▸ cue. A view opened in a new window fills
+  the workspace under a "‹ Back" header instead of floating; sheets have
+  a finger-sized close button and keep Reset, Cancel and Run in view.
+
 ### Data and documents
 
+- **Window layout and look:** a grey source-list sidebar (the shown table
+  filled in the accent blue, its reports and graphs listed under it with
+  chevrons to fold them, then the variables; at its foot one line of row
+  counts, the row subset and the project's Notes, folded unless the project
+  has notes; drag its right edge to make it as narrow as 100 points, long
+  table and report names then shortened in the middle with "…" so their
+  start and end both stay readable (the whole name on hover), and the width
+  is kept for the next start);
+  a toolbar over the center area with the table's name, its row
+  and report counts, a segmented Data / Results / Side by side switch in the
+  middle and Open in window (a window glyph and its label, grey under the
+  pointer) at the right; reports laid out as document pages
+  with side margins, each headed by its kind in small blue capitals over a
+  large title (click it or its chevron to fold), sections with chevrons and
+  space between them, and tables ruled with hairlines under a semibold grey
+  heading row; document tabs and the status line on a quiet grey strip;
+  plots on a softly tinted canvas with rounded corners and the Effect Pareto
+  on a card of the same tint, its bars thick with rounded corners.
+  Type is Inter at 13 pt with Inter SemiBold for headings. Dialogs put Reset
+  and Script at the left and Cancel then the main button (filled in the
+  accent blue) at the right.
+- **Dialogs in windows of their own:** on macOS, Windows and Linux every
+  dialog and tool window (analysis and design dialogs, Settings, About, the
+  Script and Notebook windows, Save plot, Figure page, the key and note
+  editors) opens as a window of its own with the system's title bar, so it
+  can be moved anywhere on the screen, outside the app's window or onto
+  another display. It opens centred over the app's window (or where it was
+  left earlier in the session), sizes itself to its contents and follows
+  them as they grow or shrink (drag its edges to make it larger), and closes
+  with its close button, ⌘/Ctrl+W or Escape (dialogs with Cancel). On macOS
+  it floats in front of the app's other windows and hides while another app
+  is active, as utility panels do. Columns dragged from the sidebar drop
+  into its lists. Questions answered by their own buttons (unsaved changes,
+  restore unsaved work) stay inside the main window, as do dialogs asked for
+  from a view in a window of its own (they open in that window). Where a
+  dialog is drawn inside a window (and on the iPad and the web) it has a
+  plain title bar in the window's own colour, the title centred in 14 pt
+  Inter SemiBold and a small grey × that gets a round grey fill under the
+  pointer, a hairline edge and wider margins.
+- **Menus and title bar by system:** on every system (as on the iPad) the
+  menus are in a row under the title bar, with the analysis menus folded
+  under one Analyze menu: File, Edit, Data, Analyze, Design, Visualize,
+  Scripts, Help. Moving the pointer quickly between submenus lights only
+  one row at a time. On macOS the app draws the window's title in the
+  transparent title bar, right of the close, minimise and zoom buttons;
+  dragging the title bar moves the window, a double click zooms it, and in
+  full screen the menu row moves to the top. The system menu bar keeps an
+  AnovaCraft menu (About, Settings… ⌘, and Quit ⌘Q) and a Window menu.
+  Settings ▸ "Show the menus in the Mac menu bar" puts the app's menus
+  there instead (each analysis menu a menu of its own), with their
+  shortcuts and check marks and a Window menu before Help, kept up to date
+  as items are enabled, checked or renamed; a shortcut picked there reaches
+  the window in front as its key press, so it acts on that window. The
+  window's content then runs under the title bar: the close, minimise and
+  zoom buttons sit at the top of the sidebar, and dragging the toolbar's
+  empty part (or the strip at the top of the start page) moves the window,
+  a double click zooms it. On Windows the app draws the title bar: its mark
+  and the window's title at the left, Minimize, Maximize (or Restore) and
+  Close at the right; dragging the empty part moves the window, a double
+  click maximizes it, and the window's edges resize it. On Linux the
+  system's title bar stays. Below the menu row the window is the same
+  everywhere.
+- **Menus inside the window:** the drawn menus, ⋯ Options, right-click
+  menus and drop-down lists open on one raised panel (its own colour, large
+  rounded corners, a hairline edge, a soft shadow) with 24-point rows; the
+  row under the pointer is filled in the accent blue with white text,
+  shortcuts sit at the right end of their row, and submenus end in a
+  chevron (›). On/off items of the menu bar, choices among several and
+  lists to pick from show a tick before the entries that are on; a report's
+  on/off options are switches that turn white on the highlighted row.
+  Remove report is red, and red under the pointer.
+- **Grouped menus:** Model, Multivariate, Design, Quality, Reliability and
+  Series and Signals show each group of items as a submenu (Model ▸ Linear
+  models ▸ Linear model…), so no menu is longer than about 15 rows; a
+  group of a single item stays in the menu itself, and Design's *This
+  table* items stay at its top level. **Menus taller than the window**
+  (any menu, submenu or right-click menu) fit inside it and scroll with no
+  scroll bar: the cut-off edge fades with ▾ (▴), and resting the pointer
+  there scrolls steadily; menu bar menus never cover the bar.
 - **Documents and projects:** several projects open at once, each holding one
   or more tables, as tabs along the bottom edge and in the left sidebar
   (right-click a table: save its project, export, close; right-click a
@@ -1812,7 +2250,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   clears the mark). Asks once before closing
   a project with unsaved changes; closing one table of a project removes it
   from the project, asking first if other tables were made from it. File ▸ Open recent lists
-  the last 10 files opened or saved. Tables and projects are renamed in place
+  the last 10 files opened or saved (files with the same name are shown with
+  their folders). Tables and projects are renamed in place
   (double-click the name in the sidebar or on a tab, or right-click ▸
   Rename…; Enter keeps, Escape drops): a table's new name is an undoable
   edit, a project's is saved in its file (`name`) and offered by Save project
@@ -1829,15 +2268,17 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   `.acrafttemplate` file (the project's reports, graph canvases, dashboards,
   scripts, notes and plot styles, and per table the columns they read and
   the formula columns they use, without data, row states, layout or derived
-  tables). File ▸ New project from template… builds it on an open table or a
+  tables). File ▸ New project from template… (or opening a template file
+  from the Finder, Explorer or a drop) builds it on an open table or a
   data file per template table, or for a one-table template on each data
   file in a folder (one project, a table per file), with the same column
   mapping; formula columns are recomputed and renamed columns followed in
-  formulas, reports and dashboard filters. Sample project: Tensile tests
+  formulas, reports and dashboard filters (with several tables, only when
+  every table gives the column the same name; a note otherwise). Sample project: Tensile tests
   (invented).
 - **Project tree and folders:** each table in the sidebar lists its reports
   and graph canvases under it (click one to show it, scrolled into view or
-  its window brought forward; the ▾ before the table folds them away), and a
+  its window brought forward; the chevron before the table folds them away), and a
   project's notebooks are listed with its dashboards. Folders group a
   project's tables, reports, canvases, dashboards and notebooks: right-click
   the project's name ▸ New folder, or any item ▸ Move to folder ▸ New folder
@@ -1850,7 +2291,7 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   open unchanged).
 - **Start page:** shown at startup and whenever nothing is open (every menu
   stays in the menu bar). Start: New data table, Open a file or project,
-  Import (text, spreadsheet workbook, database, web page), Paste from
+  Import (text, spreadsheet workbook, Parquet/Stata/SAS file, database, web page), Paste from
   clipboard. Recent projects, most recent first, each with when it was last
   opened or saved ("Today, 14:32"), its tables and the first line of its
   notes; data files show rows and columns; Show all recent lists the rest.
@@ -1862,12 +2303,18 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   dialog on the table that opens; cards in a row share one height at any
   window width and the badge never wraps. Learn: Sample data (every sample by topic), Quick guide, Reference manual, and a
   rotating tip with Next (on its own line when the window is narrow). Icons are Lucide's, in light and dark.
-- **Project notes:** free-text notes in the sidebar below the row counts,
+  On first opening, the window grows just enough to show the whole page
+  (whose height changes with the tip and the recent projects), up to the
+  screen's height; it is not resized again after that.
+- **Project notes:** free-text notes at the foot of the sidebar below the row
+  counts (folded under their heading unless the project has notes), in a
+  box 240 points tall that the grip at its top edge drags taller or
+  shorter (the height is remembered),
   saved in the project file (version 3 form), following the project of the
   table you work in; they can move into a window of their own, which follows
   the project too.
-- **Views in windows of their own:** a dataset's data grid (New window beside
-  the Data / Results / Side by side tabs, with Data shown), its results (New
+- **Views in windows of their own:** a dataset's data grid (Open in window at the
+  toolbar's right end, with Data shown), its results (New
   window with Results or Side by side shown) or a single report (Open in new
   window in its ⋯ Options and title right-click menus) opens in a native
   window titled "dataset · view · AnovaCraft", with Back to main window. The
@@ -1878,8 +2325,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   main window) puts the view back; closing the dataset closes its windows.
   Menus, dialogs and the sidebar act on the dataset of the window used last
   (the sidebar and status bar name it); shortcuts work in every window on its
-  dataset; selections show in every window at once; dialogs open in the main
-  window. A graph canvas in its own window lists the columns to drag onto its
+  dataset; selections show in every window at once; dialogs open in windows
+  of their own (see above). A graph canvas in its own window lists the columns to drag onto its
   shelves. The window layout (table shown, each table's view, windows with
   position and size) is saved in the project; reopening puts windows back,
   moved onto the screen if saved on a monitor that is not there.
@@ -1892,7 +2339,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   existing dashboard of its project or a new one) make them. A report tile is
   its own copy of a report bound to one table (its display options change
   the tile only); + Add tile adds a copy of any of the project's reports, an
-  empty graph canvas, a heading or a note (double-click to edit). Tiles move
+  empty graph canvas, a heading or a note (double-click to edit; text longer
+  than its tile scrolls inside it). Tiles move
   by dragging their strip and resize by dragging their corner, on whole grid
   cells (an outline shows where; overlapping places are refused), and are
   removed with their ×; every change (tiles, filters, pickers, text,
@@ -1910,7 +2358,7 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   choosing the picker's own column shows them as before; the HTML export
   lists the switched columns. Selecting points in a tile
   selects those rows in its own table only. A dashboard opens in a window of
-  its own (New window) and comes back (Back to main window, ⌘/Ctrl+W).
+  its own (Open in window) and comes back (Back to main window, ⌘/Ctrl+W).
   Export as HTML… writes one self-contained page with the tiles on the same
   grid (CSS grid), each report's open sections in its tile and plots as SVG.
   Dashboards, the one shown and their windows are saved in the project.
@@ -1919,9 +2367,11 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   dashboards read-only, recomputed there, with filters, column pickers,
   selections and display options still working (nothing is saved); tiles
   cannot be added, moved, resized or edited. The viewer is the app built
-  for WebAssembly (`scripts/build-web-viewer.sh`, which Publish offers to
-  run when the viewer has not been built yet; `--serve` publishes the
-  sample and serves it locally); `app-gui --viewer project.acraft` shows the
+  for WebAssembly; the Mac and Windows downloads and the Mac App Store
+  build carry it (the release scripts build it with
+  `scripts/build-web-viewer.sh --copy-to`), and a copy built from source
+  offers to build it when it is missing (`--serve` publishes the sample and
+  serves it locally); `app-gui --viewer project.acraft` shows the
   same viewer on the desktop.
   Sample: Greenhouse trial (File ▸ Open sample data ▸ Projects).
 - **Crash safety:** a panic inside one analysis becomes that report's error
@@ -1930,22 +2380,49 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   stop, a crash report (message, place and backtrace) is written to
   `~/Library/Logs/AnovaCraft` (`%LOCALAPPDATA%\AnovaCraft\Logs` on Windows,
   `~/.local/state/anovacraft/logs` on Linux; the newest 20 are kept), and
-  Help ▸ Show crash reports opens that folder. Every two minutes, projects
-  with changes since they were opened or saved get a recovery copy (written
-  on a background thread, without row selections or window layout); saving
-  removes it, and a normal exit removes all of them. After a run that ended
-  abnormally (a crash, a forced quit, a power cut) the next launch offers
+  Help ▸ Show crash reports opens that folder. About two seconds after a
+  project stops changing (at once on switching apps, leaving the screen on
+  iPad or closing; at least every 30 s while changes continue), projects with
+  changes since they were opened or saved get a recovery copy, written on a
+  background thread, with the window layout kept beside it (no row
+  selections). The Script window's unsaved text is kept the same way. Saving
+  removes a copy, and a normal exit removes all of them. Each running program
+  locks its recovery folder, so a run that ended abnormally (a crash, a forced
+  quit, a power cut) is recognised even when the app is started again
+  straight away, and the next launch offers
   **Restore unsaved work**: Restore opens the copies as projects with unsaved
-  changes (saving writes to the file each came from), Discard deletes them,
+  changes (saving writes to the file each came from) and the script text in
+  the Script window. The copies are deleted once the restored work has new
+  ones, except those with parts that could not be read, which are named, and
+  further script texts, which are offered at the next launch. Discard deletes them,
   Decide later asks again next time, and Show crash report opens the report.
 - **Getting-started tips** above the workspace on first use (Got it hides
   them; Settings brings them back).
+- **Ask the manual** (Help ▸ Ask the manual…, F1, or the start page's
+  button): an offline search of both manuals for a question in everyday
+  words, with no AI model. Pages are split into heading-sized sections,
+  ranked by Okapi BM25 over Porter stems with heading, page-title and
+  two-word phrase weights; an everyday-word table widens the question
+  (average → mean, bell curve → normal distribution, line of best fit →
+  linear regression), the word being typed completes, and spelling slips
+  within one or two edits are corrected (both shown under the box). The five
+  best sections are listed with their best-matching sentence marked; the
+  chosen one is shown in full with links between pages followed in place
+  (Back returns), a button for each menu item it names that runs that item
+  (greyed out while it cannot be used), and a button opening the book's PDF.
 - **Help:** Help ▸ Quick guide (every menu item in plain language) and
   Reference manual (every option and method in detail): both manuals are
   built into the app as PDFs (with linked contents and bookmarks), written to
   the app's data folder and opened in the system's PDF viewer, so they work
   offline and match the installed version; About links to them and to their
-  pages online. Keyboard
+  pages online. Help ▸ Validation study opens, the same way, the paper
+  reporting how the accuracy of the results was validated (NIST certified
+  values, independent references, Wilkinson's quiz, a distribution sweep to
+  10⁻³⁰⁰, a random-number battery, report values as shown and at full
+  precision) and the accuracy reached on Linux, macOS and Windows, for the
+  installed version; its appendices list every routine with its reference
+  and test, every black-box case with its reference value, the reference
+  software, and the protocol for repeating the study. Keyboard
   shortcuts (a window listing every shortcut), Show crash reports and About. Shortcuts include
   ⌘/Ctrl+N new table, ⌘/Ctrl+Shift+S Save as, ⌘/Ctrl+F Find, and ⌘/Ctrl+1/2/3
   for the Data, Results and side-by-side views.
@@ -1954,7 +2431,13 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   64-bit Windows folder (`AnovaCraft-<version>-windows-x64.zip`), built by
   `scripts/build-macos-app.sh universal` and `scripts/build-windows-exe.sh`.
   Neither is code-signed yet (README.md says how to open them the first
-  time).
+  time). `build-macos-app.sh` can sign the app with a Developer ID
+  certificate and notarize and staple it when `ANOVACRAFT_SIGN_IDENTITY` and
+  `ANOVACRAFT_NOTARY_PROFILE` are set (ad-hoc signature otherwise).
+  `scripts/archive-macos-app.sh` builds the sandboxed Mac App Store version
+  (`macos/AnovaCraft.xcodeproj`, bundle ID `com.anovacraft.ipad` shared with
+  the iPad app) and exports a signed installer package or uploads it for
+  TestFlight.
 - **Licences:** AnovaCraft is licensed under Apache-2.0 or MIT, at the
   user's option (`COPYRIGHT`, `LICENSE-APACHE`, `LICENSE-MIT`). About names
   the licence, notes that AnovaCraft is independent of any commercial
@@ -1968,7 +2451,7 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   writes.
   `scripts/build-notices.py` regenerates them; a test fails when Cargo.lock
   changes without them.
-- **Knowledge pack for chat assistants** (`knowledge-pack/` in the repository):
+- **Knowledge pack for chat assistants** (`knowledge-pack/` in each public release):
   Markdown files with an `llms.txt` index that a user can attach to any web
   chat assistant so it can answer questions about using, designing,
   coding and developing AnovaCraft: the whole pack as one self-contained
@@ -1988,6 +2471,24 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   A newly opened or imported table opens on the Data tab with no reports;
   nothing runs until the user chooses an analysis (projects and samples
   open with their saved reports).
+- **Statistics files** (File ▸ Open, or the start page's Import ▸ Parquet,
+  Stata, SAS chip), read-only, each opening as a new table without the Open
+  Data dialog: Apache Parquet (`.parquet`, `.parq`; Snappy, Zstandard, gzip
+  or uncompressed pages; integers, floats, decimals, booleans as 0/1, dates,
+  timestamps including legacy INT96, times of day, strings; struct fields as
+  `group.field`; list and map columns left out with a note), Stata (`.dta`
+  formats 113–119, Stata 8 onwards, either byte order; long `strL` strings;
+  `%td`/`%tc`/`%tw`/`%tm`/`%tq`/`%th`/`%ty` dates; missing and extended
+  missing values `.a`–`.z` as missing; value labels kept as the column's
+  value labels, so analyses name levels by label while cells keep the codes)
+  and SAS transport (`.xpt` XPORT version 5 and 8, IBM floating point, SAS
+  date, time and date-time formats; a library with several data sets opens
+  as one project with a table per data set). Notes say what was converted
+  (variable labels are not kept). Scripts: `open_table(path)`,
+  `open_table("lib.xpt", "DATASET")` or `#{ member: … }`, and
+  `open_workbook(path)` for every data set. Checked against pandas and
+  pyreadstat reading the same files. Example files:
+  `examples/data/clinic_study.dta`, `.parquet` and `.xpt`.
 - **Open Data dialog** (every text file, workbook, web-page table or web
   text, and File ▸ New table from clipboard): a preview of the raw cells with
   row and column numbers that shades the column names and the values; the
@@ -2057,7 +2558,10 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   default), the format, and for PDF and Word the paper size (Letter or A4;
   the format and paper are remembered). Each export starts with a heading
   naming the table, its row counts and the date:
-  - **PDF:** paged, plots as vector graphics, bundled fonts embedded (subset),
+  - **PDF:** paged, plots as vector graphics (untitled under their section
+    heading; the Effect Pareto as horizontal bars like the app's, with labelled
+    p = .05 and p = .01 guides inside the frame; confidence bands dashed and
+    residual zero lines grey, as on screen), bundled fonts embedded (subset),
     bookmarks for every report and section, page numbers; numeric columns
     right-aligned in the monospace font; long tables repeat their header row
     on each page; wide tables are set smaller, then wrap their text columns,
@@ -2099,7 +2603,7 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   observed-vs-imputed densities and category shares. **Make stacked table**
   (also a tick in the dialog, on by default) adds a table to the project with
   the original rows (Imputation 0) and every completed copy, linked to its
-  source (Update remakes it from the same seed).
+  source (Update remakes it from the same seed; at most 200 million cells).
 - **Pooled analyses across imputations:** linear models, GLMs and logistic
   regression, mixed models, one-sample, two-group and paired comparisons and
   correlations on a stacked imputation table pool across the imputations
@@ -2120,6 +2624,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   A report that cannot be restored (a hand-edited file naming a missing
   column) is left out with a note, and formula columns that cannot be
   computed keep their saved values, so the rest of the project opens.
+  Saving names any report or dashboard tile it had to leave out (one naming
+  a column its table does not have), on desktop, iPad and iPhone; folders
+  and report windows keep pointing at the right reports.
   Projects can carry Rhai scripts (Script window ▸ Keep in project), listed
   under Scripts in the table's right-click menu and the File menu; scripts
   set to run when the project opens are run only after asking (Run, Don't
@@ -2163,10 +2670,14 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   projects; set from scripts (`t.set_value_labels`). **Show on hover in
   plots** (column heading menu) adds a column's value to every point tooltip
   in report plots and on the graph canvas, which now has point tooltips.
-  **Column charts** (grid toolbar) draws a small chart under each heading: a
+  **Column charts** (grid toolbar; on by default, the toggle turns them off)
+  draws a small chart under each heading: a
   histogram of a continuous column, level counts of a categorical one (at
   most eight bars, the rest pooled) or the values in row order for a date
-  column, over the rows analyses use; clicking a bar selects its rows. Column
+  column, over the rows analyses use; the bar under the pointer lights up
+  (full colour on a tinted slot) and clicking it selects its rows. The grid
+  toolbar's round help button (**Editing tips**) shows the editing keys when
+  pointed at, and keeps them open when clicked. Column
   headings can be dragged onto dialog and canvas drop targets.
   Recode values… (column heading menu, sidebar, or Data menu): a list of each
   distinct value with its row count and a new value, merging values given the
@@ -2248,7 +2759,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   of open tables (columns matched by name, optional source column) and join on
   key columns (inner, left, right, full outer; many-to-one and one-to-one
   checks; a missing key never matches; a join with no matching rows stops; a clashing right column gets its
-  table's name in parentheses).
+  table's name in parentheses). Previews show at most 50 columns; transpose
+  and distance matrix previews wait for the settings to stop changing.
   *Summarize by group* — N, missing, mean, SD, min, max, median, quantiles
   and sum per column, one row per group (columns to summarize listed on the
   left, grouping columns on the right, the order every two-list dialog
@@ -2296,7 +2808,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
 - **Text pane** (Text pane toggle in the grid's toolbar): the cursor cell's
   whole value in a multi-line editor above the grid, for long text such as
   comments; Save (⌘/Ctrl+Enter), Revert, or moving to another cell stores the
-  edit as one undoable cell edit, checked against the column's type.
+  edit as one undoable cell edit, checked against the column's type. Saving,
+  exporting or closing, and inserting, deleting or sorting rows or columns,
+  store it first, as they do a cell being typed in.
 - **Settings:** colour scheme (follow the system, light or dark); text size
   (standard, large, extra large); tooltip delay (½, 1 or 2 seconds, default 1); report tables: mark significant p-values,
   separate thousands, line up decimal points; getting-started tips; open
@@ -2312,7 +2826,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   so edits, exclusions and filters never wait for an analysis; a slow report
   shows **Updating…** (with a step count for forests, boosting, Bayesian
   sampling, bootstrap and model search) over its dimmed previous result, and
-  **Cancel** keeps that result with **Compute again**; an analysis that fails
+  **Cancel** (which also stops predictive model fits and their tuning) keeps
+  that result with **Compute again**; an analysis that fails
   unexpectedly keeps the previous result and shows the error.
 - **Grid headings:** a measurement-level icon (Lucide ruler, tag or numbered
   list) and the whole column name, with level and data type on hover; columns
@@ -2335,7 +2850,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   giving the same sections as its dialog, and change or close a table's
   reports (listed newest first, as in the app); read report sections as data
   (tables as row maps, plots as points), single values by row label, and the
-  request; save reports as PDF, Word, PowerPoint, Excel, HTML or Markdown
+  request; `full_precision(true)` makes the analyses a script runs write every
+  computed digit instead of rounded figures (for comparing with reference
+  values); save reports as PDF, Word, PowerPoint, Excel, HTML or Markdown
   (`r.save("x.pdf")`, every report of a table with `t.save_reports("x.docx")`,
   paper size with `#{ paper: "a4" }`), sections as CSV/TSV, any report
   plot or graph canvas as PNG/SVG/PDF/EPS, the columns a report offers (predicted
@@ -2429,6 +2946,51 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   or is written as CSV, TSV, JSON or `.xlsx` from the command line. A failed
   run is recorded and the batch carries on; Stop ends it between files.
 
+### AI agents and Shortcuts
+
+- **AI agents (Model Context Protocol)**: 26 tools let AI assistants such as
+  Claude Desktop and Claude Code list and open data (samples, files,
+  pasted text), describe and read tables, summarize columns, run any
+  analysis and read its report back (as text, or a section as data), update
+  or close reports, save report columns, edit data (including a column's
+  data type and date display in place, value labels and clearing a
+  formula), set row states (colours, markers, colour by a column, row
+  subsets, rows picked by a formula condition), make new tables as the Data
+  menu does (subset, sort, stack, unstack, transpose, remove duplicates,
+  summarize, join, combine rows, distance matrix, multiple imputation),
+  undo their own last data edit, create
+  designed experiments, export reports, plots and tables, search the
+  manuals and get the steps as a Rhai script; `run_script` only when
+  allowed. Resources: the scripting and formula references and the list of
+  analyses; prompts: explore a table, fit and check a model, design an
+  experiment, check process capability.
+- **Settings ▸ AI agents** (desktop; off by default): an MCP server on
+  `127.0.0.1` (port 47821) with a bearer token, refusing requests from web
+  pages, working on the tables open in the window; each change is one
+  undoable step and new tables open as tabs. Allowed folders (default
+  Documents/AnovaCraft/Agent), a question before each file is read or
+  written (Allow, Allow for this session, Don't allow), scripts off unless
+  allowed, a status-bar note naming the connected assistant, and copyable
+  Claude Code and Claude Desktop set-ups.
+- **`AnovaCraft mcp`**: assistants start the app itself (no separate
+  helper is installed) to get the same tools over stdio without a window
+  (`--folder`, `--allow-scripts`), or `mcp connect` to relay to the
+  window's server; an MCP bundle (`.mcpb`) for Claude Desktop, with a small
+  `anovacraft-mcp` program of its own, from `scripts/build-mcpb.sh`. In the
+  Mac App Store version, sandboxed, it starts AnovaCraft's window in the
+  background when needed and works through the app's server (on for that
+  run even when the setting is off), and AnovaCraft asks once for each
+  `--folder` not yet allowed ("AI agent access": Allow… opens the system's
+  folder picker on that folder), remembering confirmed folders in later
+  runs, and once whether `--allow-scripts` may turn on scripts (Allow
+  scripts / Don't allow scripts, remembered).
+- **Shortcuts actions** (iPad and Mac App Store builds; part of the app
+  itself, which the system starts in the background to run one): Describe Data,
+  Summarize Column, Fit Linear Model, Compare Groups, Check Process
+  Stability, Correlate Columns, Run Analysis (any analysis, returns a
+  project), Create Experiment Design (returns a CSV run sheet) and Ask the
+  AnovaCraft Manual, with Siri phrases for three of them.
+
 ### Describe
 
 - **Distribution** (one column): summary statistics (moments, skewness,
@@ -2436,7 +2998,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   types 1–9), robust estimates (median, MAD, IQR, trimmed and winsorized
   means), histogram, box plot, normal fit with Shapiro–Wilk and
   Anderson–Darling tests, normal quantile plot, Box–Cox transformation (save
-  the transformed column), tolerance interval (normal with exact factors, or
+  the transformed column), stem-and-leaf display (Tukey; values cut to the
+  leaf unit, one, two or five lines per stem, outliers on LO/HI lines,
+  depths), tolerance interval (normal with exact factors, or
   distribution-free from order statistics; two-sided or one limit; drawn on
   the histogram), outlier tests (Grubbs, Dixon r10–r22 with exact p-values,
   generalized ESD; select the flagged rows), runs tests for randomness in row
@@ -2510,7 +3074,8 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   calculation; R for Bailer's standard error.
 - **Multiple response** (check-all-that-apply answers): items kept as one
   text column of lists (separator `;` by default, any text allowed; spaces
-  around items ignored, an item ticked twice counts once) or as one
+  around items ignored, an item ticked twice counts once; at most 1000
+  different items) or as one
   indicator column per item (a non-zero number, yes, true, x or ✓ counts as
   ticked). Report: each item's count with % of cases (adding to more than
   100) and % of responses; respondents, cases with no answer and items per
@@ -2616,7 +3181,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
 - **Event rates:** exact Poisson tests of a rate and of a rate ratio.
 - **Stratified tables and exact tests:** a row × column table in each stratum
   (combinations of one or more stratum columns; optional frequency column;
-  levels from the rows counted, so excluded rows add no empty level):
+  levels from the rows counted, so excluded rows add no empty level; at most
+  500 row or column levels; levels with value labels ordered and scored by
+  their codes):
   counts by stratum; per stratum and pooled, the odds ratio (2 × 2), Pearson
   χ² and Fisher's exact test for r × c tables (Mehta–Patel network
   algorithm; a seeded Monte Carlo estimate from Patefield's random tables,
@@ -2653,8 +3220,9 @@ manual (`docs/manual`), in the same commit (see CLAUDE.md). Methods follow publi
   an independent least-squares fit of the crossover model (NumPy).
 - **Power and sample size:** one-sample t and z, paired t (from the SD and the
   correlation), two-sample t, one-way ANOVA, one and two proportions, one and
-  two Poisson rates, one standard deviation, two variances, equivalence (one
-  or two samples); margins of error for a mean, proportion (Wilson), standard
+  two Poisson rates (proportions and rates by the large-sample z test, named
+  in the Assumptions table), one standard deviation, two variances,
+  equivalence (one or two samples); margins of error for a mean, proportion (Wilson), standard
   deviation or rate, as the probability that the interval's margin is at most
   E; tolerance intervals (probability that the content stays below a chosen
   limit; one- or two-sided); distribution-free tolerance intervals between
@@ -2723,10 +3291,17 @@ compare and optimize.
 - **Linear model:** continuous and categorical predictors, interactions and
   powers; models kept hierarchical (heredity enforced in the dialog; a note when
   a model breaks it). Report: fit statistics (R², adjusted R², RMSE, AICc, BIC),
-  Effect Pareto (−log₁₀ p), parameter estimates, effect tests, fitted line or
-  observed-vs-predicted plot. *Options:* ANOVA table, confidence limits,
-  confidence band, residual plot, influence diagnostics (leverage, Cook's
-  distance, residual quantile plot), effect sizes (η², partial η², ω² and
+  Effect Pareto (−log₁₀ p), parameter estimates (their title names the
+  reference levels and says when continuous predictors are centered in
+  higher-order terms, as in every model report; terms written as effects are,
+  `x × z` and `x²`), effect tests, fitted line or
+  observed-vs-predicted plot. *Options:* ANOVA table (with lack of fit
+  tested against pure error whenever rows repeat a setting of the
+  predictors), confidence limits,
+  confidence band, residual plot (with dashed ±2 RMSE lines), influence diagnostics (leverage, Cook's
+  distance, residual quantile plot), residual tests (Durbin–Watson d with
+  exact p-values up to 400 rows and both one-sided alternatives, lag-1
+  autocorrelation; Koenker's Breusch–Pagan test of constant variance), effect sizes (η², partial η², ω² and
   Cohen's f per effect, with noncentral-F intervals; Steiger 2004), Response
   Explorer, 3-D surface profiler.
   *Spline terms* (More options): a continuous predictor entered as a natural
@@ -2745,7 +3320,9 @@ compare and optimize.
   equation as a formula column, so predictions follow edits to the data and
   are computed for new rows. Linear, generalized linear, penalized model and
   decision tree reports end with a Prediction Formula section showing that equation, with a
-  Copy formula button.
+  Copy formula button (coefficients rounded to 15 significant digits so
+  floating-point noise such as 1.8899999999999992 reads 1.89; levels the
+  model never saw give `missing_number()`).
   - *One-way models* (a single categorical factor): tests of equal variances
     (Levene, Brown–Forsythe, Bartlett) and a choice of pairwise comparisons —
     Tukey–Kramer (default), Games–Howell, Holm-adjusted t, Bonferroni, Šidák,
@@ -2753,8 +3330,9 @@ compare and optimize.
     Tamhane's T2 or Dunnett's T3 (unequal variances), or none;
     a linear-trend test across ordered levels; comparisons with a control level (Dunnett); and comparisons with the best
     (Hsu; larger or smaller is better).
-- **Response surface:** full second-order model on coded factors; stationary
-  point and canonical analysis; ridge paths of maximum and minimum response;
+- **Response surface:** full second-order model on coded factors; analysis of
+  variance with lack of fit against pure error (centre points and other
+  repeated runs); stationary point and canonical analysis; ridge paths of maximum and minimum response;
   contour plots over any two factors (back to the first two when an edit
   leaves fewer factors), filled with a colour bar; Response Explorer and 3-D
   profiler.
@@ -2795,6 +3373,26 @@ compare and optimize.
   observed-vs-fitted plot; profilers. Save predicted values (the fitted mean),
   or the prediction formula as a formula column (the inverse link of the
   linear predictor: `logistic(…)`, `normal_cdf(…)`, `exp(…)`, …).
+- **Count, proportion, cost, rare-event, quantile and robust regression**
+  (one dialog, six menu items; `regression-model` in scripts and projects):
+  negative binomial regression with θ, a boundary likelihood-ratio test of
+  overdispersion, observed and expected count frequencies and an AIC
+  comparison with Poisson; zero-inflated and hurdle Poisson and negative
+  binomial models with their own zero-part predictors, estimates for each
+  part and likelihood-ratio tests per term; beta regression (logit, probit or
+  complementary log-log mean link, constant or modelled precision, pseudo-R²,
+  0 and 1 compressed into the interval); Tweedie regression (log link, power
+  fixed or estimated by profile likelihood with its plot, Pearson dispersion,
+  F tests, AIC from the series density); Firth logistic regression
+  (penalized likelihood ratio tests, profile penalized likelihood intervals,
+  Event choice); quantile regression at up to nine quantiles (exact simplex
+  solution, Hendricks–Koenker standard errors, R¹, a line per quantile and
+  coefficient-by-quantile plots); robust Huber or bisquare M-estimation (MAD
+  scale, tuning constant, least squares beside it, a plot of row weights and
+  saved weights). Interactions, Effect Pareto, profilers, saved predictions
+  and prediction formulas for all; samples in the group *Counts, rates and
+  robust fits*. Checked against R (MASS, pscl, betareg, statmod, tweedie,
+  logistf, quantreg).
 - **Ordinal and nominal logistic regression:** a response with several
   categories, any column. Ordinal: the proportional-odds (cumulative logit)
   model with the categories in an order set in the dialog, thresholds and
@@ -2813,7 +3411,7 @@ compare and optimize.
   χ² test of fit and Finney's heterogeneity factor (with t) when it is
   significant; observed and expected responses; curve with the effective doses
   marked. Zero-dose controls are left out on a log scale.
-- **Treatment effects from observational data** (Model ▸ Treatment effects
+- **Treatment effects from observational data** (Model ▸ Generalized, nonlinear and mixed ▸ Treatment effects
   (observational data)…): a two-level treatment's effect on a continuous,
   binary (0/1) or count outcome adjusted for covariates through a logistic
   propensity-score model. Inverse-probability weighting (normalized;
@@ -2865,7 +3463,7 @@ compare and optimize.
   fitted model as a Prediction Formula. Save predicted values, residuals,
   inverse predictions, distances to an implicit curve, or the prediction
   formula as a formula column.
-- **Curve templates** (Model ▸ Curve templates): 37 ready-made assay
+- **Curve templates** (Model ▸ Generalized, nonlinear and mixed ▸ Curve templates): 37 ready-made assay
   models in five experiment types, fitted as nonlinear regressions with
   starting values computed from the data, default bounds, sharing and
   weighting. Immunoassay standard curves (4PL and 5PL, 1/Y² weights):
@@ -2919,7 +3517,9 @@ compare and optimize.
   grouping columns; normal (REML or ML, Satterthwaite t/F tests), binomial,
   Poisson, Gamma and negative binomial families (Laplace, or adaptive
   Gauss–Hermite quadrature for one random intercept); variance components with
-  Satterthwaite χ² limits, random-effect correlations, conditional modes;
+  Satterthwaite χ² limits (a component at zero is shown as 0 at the boundary
+  without limits, a barely determined one with an unbounded upper limit),
+  random-effect correlations, conditional modes;
   comparisons within slices and slopes by group of the fixed effects
   (Satterthwaite F tests for normal models); save
   population-level predictions, predictions with random effects, or residuals.
@@ -2931,7 +3531,7 @@ compare and optimize.
   Ordinal family (cumulative logit; Laplace or adaptive quadrature):
   thresholds, odds ratios, observed and predicted category probabilities;
   save a probability column per category and the most likely category.
-- **Bayesian** (Model ▸ Bayesian, also under Compare; `stat-bayes`):
+- **Bayesian** (Model ▸ Generalized, nonlinear and mixed ▸ Bayesian, also under Compare; `stat-bayes`):
   - *Bayesian linear model or ANOVA:* every model that keeps heredity
     compared by Bayes factors under Zellner–Siow or hyper-g priors for
     continuous effects and g-priors with orthonormal contrasts for factors;
@@ -2958,7 +3558,7 @@ compare and optimize.
   chosen by k-fold cross-validation (λ_min and λ_1SE); coefficient paths;
   coefficients in original units; profilers. Save predicted values or the
   prediction formula (the λ_1SE fit; dropped predictors left out).
-- **Decision tree** (Model ▸ Decision tree): classification trees for a
+- **Decision tree** (Model ▸ Predictive models ▸ Decision tree): classification trees for a
   categorical response and regression trees for a continuous one (Breiman,
   Friedman, Olshen & Stone 1984).
   - *Growing:* Gini or entropy splits (classification), squared-error splits
@@ -2984,7 +3584,7 @@ compare and optimize.
   - Sample: *Loan applications* (a three-class outcome with training,
     validation and test rows from a column, and a regression tree of the
     interest rate sized by 10-fold cross-validation).
-- **Random forest** (Model ▸ Random forest): many unpruned trees, each grown
+- **Random forest** (Model ▸ Predictive models ▸ Random forest): many unpruned trees, each grown
   on a bootstrap sample of the training rows and choosing each split from a
   random subset of predictors (Breiman 2001); classification forests average
   the trees' class probabilities, regression forests their predictions.
@@ -3004,7 +3604,7 @@ compare and optimize.
     class, and the validation roles.
   - Sample: *Loan applications* (a forest of the outcome on the same roles as
     the tree).
-- **Boosted trees** (Model ▸ Boosted trees): gradient boosting (Friedman
+- **Boosted trees** (Model ▸ Predictive models ▸ Boosted trees): gradient boosting (Friedman
   2001), a sum of small regression trees each fitted to the gradient of the
   loss at the fit so far and shrunk by a learning rate.
   - *Losses:* squared or absolute error (absolute: leaf values are medians,
@@ -3031,7 +3631,7 @@ compare and optimize.
     and gain; the same seed gives the same model.
   - Sample: *Loan applications* (boosted trees of the outcome, stopped on
     the validation rows).
-- **Partial least squares** (Model ▸ Partial least squares): regression on a
+- **Partial least squares** (Model ▸ Predictive models ▸ Partial least squares): regression on a
   few latent factors, weighted sums of the predictors chosen to explain both
   the predictors and the response (Wold; de Jong 1993). Suited to many
   strongly correlated predictors, even more predictors than rows.
@@ -3060,7 +3660,7 @@ compare and optimize.
   - Sample: *Fuel spectra* (octane from 40 near-infrared absorbances, factors
     chosen by 10-fold cross-validation); *Flower measurements* (PLS-DA of
     the variety).
-- **Support vector machine** (Model ▸ Support vector machine): C-support
+- **Support vector machine** (Model ▸ Predictive models ▸ Support vector machine): C-support
   vector classification for a categorical response (Cortes & Vapnik 1995)
   or ε-support vector regression for a continuous one, solved by SMO with
   second-order working-set selection (Platt 1998; Fan, Chen & Lin 2005).
@@ -3093,7 +3693,7 @@ compare and optimize.
   - Sample: *Pump sensors* (radial and linear kernels of a fault flag set
     outside an elliptical safe zone, compared on the test rows, and an
     ε-regression of efficiency).
-- **Multivariate adaptive regression splines** (Model ▸ Adaptive regression
+- **Multivariate adaptive regression splines** (Model ▸ Predictive models ▸ Adaptive regression
   splines): Friedman's (1991) method for a continuous response, a sum of hinge
   functions max(0, x − t), max(0, t − x) with knots found in the data, and
   their products up to the chosen interaction degree (additive, pairs, or
@@ -3124,7 +3724,7 @@ compare and optimize.
   - Sample: *Fuel consumption* (degree-2 and additive models sized on the
     validation rows, boosted trees, and the three compared on the test
     rows).
-- **Neural networks** (Model ▸ Neural network): fully connected
+- **Neural networks** (Model ▸ Predictive models ▸ Neural network): fully connected
   feed-forward networks with one or two hidden layers of tanh, logistic,
   rectified linear or identity nodes, for a continuous response (linear
   output, squared error) or a categorical one (a logistic output for two
@@ -3139,7 +3739,8 @@ compare and optimize.
     initialization) with the best kept, run in parallel and repeating
     exactly.
   - *Report:* summary (layers, output, penalty and how it was chosen,
-    solver and iterations, every start's objective), network diagram
+    solver and iterations, every start's objective, folds not fitted),
+    network diagram
     (layers as columns of marked nodes, inputs named on the axis), penalty
     tuning table and held-out error by log₁₀ α, fit measures by role
     (cross-validated with k-fold), confusion matrix, a heat map of each
@@ -3156,7 +3757,7 @@ compare and optimize.
   - Sample: *Polymer batches* (networks of strength and grade tuned on the
     validation rows, boosted trees of strength, and the two strength models
     compared on the test rows).
-- **Gaussian processes** (Model ▸ Gaussian process): a continuous response
+- **Gaussian processes** (Model ▸ Predictive models ▸ Gaussian process): a continuous response
   as a Gaussian process with a constant mean, Matérn 5/2 (default) or
   squared-exponential covariance and one length scale per input (automatic
   relevance; continuous inputs scaled to 0–1, categorical ones as one
@@ -3177,7 +3778,36 @@ compare and optimize.
     hyperparameters and predictions against scikit-learn's
     `GaussianProcessRegressor` (see `docs/validation.md`).
   - Sample: *Reaction yield (simulated)*.
-- **Model search** (Model ▸ Model search): fits every predictive model that
+- **Explaining predictive models** (⋯ Options menu of every predictive model
+  report: penalized regression, decision tree, random forest, boosted trees,
+  partial least squares, support vector machine, adaptive regression
+  splines, neural network, Gaussian process). Explains the prediction the
+  Response Explorer shows (a value, or a class probability).
+  - *Partial dependence with ICE curves:* one plot per predictor, the mean
+    prediction over the training rows (up to 500) as the predictor moves
+    over 25 values of its range (or its levels), with up to 60 rows'
+    individual curves and every row at its own value (linked to the data);
+    optionally centred at the first value.
+  - *Shapley values:* exact path-dependent TreeSHAP for decision trees,
+    random forests and boosted trees (score scale, e.g. log-odds, for
+    boosted classifiers) for every training row; for other models
+    interventional values against 25 background rows for up to 200 rows,
+    exact over all coalitions up to 8 predictors, otherwise from 8
+    antithetic pairs of random orderings with Monte Carlo standard errors.
+    Sections: summary (mean |value|, share, mean value), the values of
+    every row by predictor (stacked points marked by the third of the
+    predictor's values, linked to the data), and one row's breakdown with
+    the running total from the baseline ("Explain the selected row").
+  - *Save:* Shapley values, one column per predictor.
+  - Saved with the report in projects; scripts set `explain` in the
+    request.
+  - *Verified:* partial dependence and ICE against scikit-learn's
+    `partial_dependence`; exact Shapley values against shap's Exact
+    explainer; TreeSHAP against shap's TreeExplainer on scikit-learn trees
+    and a forest (see `docs/validation.md`).
+  - Sample: *Home heating energy (simulated)* (boosted trees with both
+    explanations, and a neural network with Shapley values).
+- **Model search** (Model ▸ Predictive models ▸ Model search): fits every predictive model that
   suits the response (decision tree, random forest, boosted trees, neural
   network, support vector machine, adaptive regression splines for a
   continuous response, partial least squares, discriminant analysis for a
@@ -3202,7 +3832,7 @@ compare and optimize.
     wins (hinge sums by adaptive regression splines, a tanh boundary by the
     neural network); ranked rows match each model's own report.
   - Sample: *Polymer batches* (a search of tensile strength).
-- **Model comparison** (Model ▸ Compare models): compares models through the
+- **Model comparison** (Model ▸ Compare and optimize ▸ Compare models): compares models through the
   prediction columns they saved, on the rows where every model and the
   response are present.
   - *Measures* (by validation role when a column of roles is given; ◀ marks
@@ -3258,8 +3888,10 @@ compare and optimize.
     each response's prediction and desirability.
   - *Find best settings:* maximizes the overall desirability within the
     factor ranges by Nelder–Mead from a Latin hypercube of starts, every
-    combination of categorical levels searched; the top five distinct
-    solutions in a table, each with a "Set to" button.
+    combination of categorical levels searched (up to 64); the top five
+    distinct solutions in a table, each with a "Set to" button. The search
+    (and the robust-settings search) runs in the background with progress
+    and Cancel.
   - *Simulation:* each continuous factor fixed or varying (normal, uniform
     or triangular around its setting), normal noise on each response (or the
     model's RMSE), optional specification limits; simulated runs at the
@@ -3292,8 +3924,15 @@ compare and optimize.
     theoretical standard deviations; region corner probabilities against
     normal tails and simulation; constrained optima of known problems.
 - **Response Explorer** (all models): one slice plot per factor with its
-  confidence band; drag a factor's reference line and every panel updates.
-  One grip under the panels resizes them all together.
+  confidence band; drag a factor's setting line and every panel updates.
+  The setting line has its own slate-grey colour, unlike the points,
+  predictions, intervals and selection. On a categorical factor the chosen
+  level's interval bar is drawn over the line in the same solid colour as
+  the other bars, and its prediction is a diamond. The 3-D profiler's
+  current-setting marker and saved figures use the same colours. One grip
+  under the panels resizes them all together. Panels fill the pane's width
+  and wrap onto further rows (forty factors give several full rows, never
+  one row past the pane's edge); long factor names under a panel wrap.
 - **3-D surface profiler:** rotatable fitted surface over two factors, with
   observed points.
 - *Verified:* NIST StRD linear regression and ANOVA suites (log relative error
@@ -3407,7 +4046,7 @@ Menu groups: Relationships, Reduce dimensions, Clusters, Groups, Text.
   of chosen columns (optionally standardized) or from a distance matrix
   stored as columns; 1–3 dimensions, seeded and reproducible; fit summary
   with stress-1, KL divergence or eigenvalues and the trustworthiness of the
-  map; map of the rows, brushable, coloured and marked by an optional
+  map (up to 5000 rows); map of the rows, brushable, coloured and marked by an optional
   column; Shepard diagram for the scaling methods; save the coordinates as
   columns.
 - **Principal coordinates** (Reduce dimensions): classical scaling of any
@@ -3445,7 +4084,8 @@ Menu groups: Relationships, Reduce dimensions, Clusters, Groups, Text.
   topic with their probabilities and share of terms; documents by most
   likely topic (bars select the documents); the sampler's log-likelihood by
   sweep; the most representative documents of each topic; save each
-  document's topic proportions and its most likely topic.
+  document's topic proportions and its most likely topic (none for a
+  document with no kept term, counted in the summary).
 - **Sentiment scores** (Text group): a score from −1 to 1 for each document
   from the bundled sentiment lexicon (about 7,500 words and emoticons rated
   −4 to +4; Hutto & Gilbert's VADER lexicon, MIT licence), sentiment words
@@ -3521,7 +4161,7 @@ Menu groups: Relationships, Reduce dimensions, Clusters, Groups, Text.
   the notes give the D-efficiency, ln det(XᵀV⁻¹X), the average and largest
   prediction variance and the whole-plot error degrees of freedom. The new
   table opens with the design declared (whole-plot columns and model
-  recorded), Model ▸ Mixed model filled in for it (the design's model with
+  recorded), Model ▸ Generalized, nonlinear and mixed ▸ Mixed model filled in for it (the design's model with
   random intercepts for the plots, REML, Satterthwaite F tests, so
   whole-plot factors are tested against whole-plot error), and a project
   script "Fit split-plot model". Script: `split_plot_design(#{ … })`.
@@ -3589,7 +4229,8 @@ Menu groups: Relationships, Reduce dimensions, Clusters, Groups, Text.
   two-sided test of each term for an anticipated coefficient in units of σ
   (common or per term) at a chosen α, with relative standard errors and
   variance inflation factors; the relative prediction variance profile along
-  each factor, its largest and average value over the cube, and the
+  each factor, its largest and average value over the cube (with every
+  point tied for the largest listed), and the
   fraction-of-design-space curve with quantiles (Zahran, Anderson-Cook &
   Myers 2003); the alias matrix for terms left out (default: the two-factor
   interactions not in the model, or the three-factor ones; or typed); a
@@ -3761,8 +4402,9 @@ Acceptance sampling, Problem-solving tools.
   (overall), Cpm; confidence intervals (within intervals with the degrees of
   freedom of the σ estimator); observed and expected nonconforming
   rates; histogram with specification limits and normal curve. Non-normal
-  processes: a fitted distribution (any of the 14 families, or the best by
-  AIC), a Johnson transformation or the sample's own percentiles give
+  processes: a fitted distribution (any of the 14 families, the folded
+  normal for deviations from zero such as runout or flatness, or the best
+  of the 14 by AIC), a Johnson transformation or the sample's own percentiles give
   percentile-based Pp, Ppl, Ppu, Ppk (ISO 22514-2 / Clements), an
   equivalent Ppk from the expected nonconforming rate, expected rates under
   the fit, the fitted density over the histogram, a quantile plot, and the
@@ -3774,7 +4416,7 @@ Acceptance sampling, Problem-solving tools.
   lines at 1 and 1.33 (sorted by label, ascending or descending). Optional
   probability plot with the specification limits; save an
   in-specification indicator (formula column, 1/0).
-- **Capability summary page** (Quality ▸ Capability summary page…, or the
+- **Capability summary page** (Quality ▸ Process capability ▸ Capability summary page…, or the
   "Summary page layout" option of a capability report): the indices and
   process summary, then the location and dispersion control charts from
   the chosen within-σ subgrouping, the last 25 subgroups (or values) against
@@ -3893,7 +4535,7 @@ Acceptance sampling, Problem-solving tools.
 Menu groups: Life data, Life data with predictors, Field and repair data,
 Planning.
 
-- **Survival curves** (Reliability ▸ Survival curves…): Kaplan–Meier curves
+- **Survival curves** (Reliability ▸ Life data ▸ Survival curves…): Kaplan–Meier curves
   with censoring and confidence bands (plain, log or log-log scale),
   product-limit table, log-rank test across groups and Peto's log-rank test
   for trend across ordered groups (numeric labels as scores, else 1 … k);
@@ -3903,7 +4545,7 @@ Planning.
   comparison. *Verified:* trend test against R `survival::survdiff`
   (covariance), numbers at risk against `summary(survfit, times)`.
 - *Verified:* published Kaplan–Meier and maximum-likelihood results.
-- **Life distributions** (Reliability ▸ Life distributions…): maximum
+- **Life distributions** (Reliability ▸ Life data ▸ Life distributions…): maximum
   likelihood with exact, right-, left- and interval-censored times (a time
   and censor column, or start and end columns; frequency and group columns)
   for exponential, Weibull, lognormal, log-logistic, gamma, normal, logistic,
@@ -3917,7 +4559,7 @@ Planning.
   intervals, survival and hazard plots; Weibull with a known shape for few
   or no failures (Nelson 1985). Samples: seal inspections, bearing
   endurance test. *Verified:* independent SciPy implementation.
-- **Life–stress models** (Reliability ▸ Life–stress models…): accelerated
+- **Life–stress models** (Reliability ▸ Life data with predictors ▸ Life–stress models…): accelerated
   life tests with a Weibull, lognormal, log-logistic or exponential life
   whose log-life location depends on one or two stresses through Arrhenius
   (°C or K; activation energy in eV), Eyring, inverse-power or exponential
@@ -3933,7 +4575,7 @@ Planning.
   Device-A accelerated life test. *Verified:* independent SciPy
   implementation, lifelines AFT fitters, Meeker & Escobar's and Nelson's
   published fits.
-- **Fatigue (stress–life) curves** (Reliability ▸ Fatigue (stress–life)
+- **Fatigue (stress–life) curves** (Reliability ▸ Life data with predictors ▸ Fatigue (stress–life)
   curves…): cycles to failure against stress amplitude, with run-outs
   (specimens stopped unbroken) right-censored and optional frequencies;
   Basquin (ln N linear in ln S), semi-log, quadratic log–log or
@@ -3948,7 +4590,7 @@ Planning.
   stress; probability plot of the residuals of all levels (run-outs as
   censored). Sample: Steel fatigue. *Verified:* an independent SciPy
   maximum-likelihood implementation and lifelines AFT fitters.
-- **Degradation** (Reliability ▸ Degradation…): repeated measurements per
+- **Degradation** (Reliability ▸ Life data with predictors ▸ Degradation…): repeated measurements per
   unit with linear paths on log or square-root scales, asymptotic or power
   paths; pseudo failure times (units that never reach the threshold are
   censored) fitted by a life distribution, or by a life–stress model with a
@@ -3961,7 +4603,7 @@ Planning.
   probabilities. Samples: laser degradation, adhesive bond strength.
   *Verified:* NumPy/SciPy, statsmodels MixedLM, Meeker & Escobar's laser
   data.
-- **Proportional hazards** (Reliability ▸ Proportional hazards…): Cox
+- **Proportional hazards** (Reliability ▸ Life data with predictors ▸ Proportional hazards…): Cox
   partial-likelihood regression with Efron (default) or Breslow ties and
   optional strata; continuous and categorical predictors with interactions
   and powers (hierarchy kept); model summary with likelihood-ratio, Wald and
@@ -3975,7 +4617,7 @@ Planning.
   time); saves linear predictor, hazard ratio, survival, martingale and
   deviance residuals. Sample: leukemia with covariates. *Verified:*
   statsmodels `PHReg`, lifelines `CoxPHFitter`, direct formulas.
-- **Parametric survival regression** (Reliability ▸ Parametric survival
+- **Parametric survival regression** (Reliability ▸ Life data with predictors ▸ Parametric survival
   regression…): accelerated failure time models (Weibull, lognormal,
   log-logistic, exponential) with exact, right-, left- and interval-censored
   times and frequencies; predictors with interactions and powers; model
@@ -3987,7 +4629,7 @@ Planning.
   percentile; saves the predicted percentile and Cox–Snell residuals.
   Sample: capacitor life test. *Verified:* lifelines AFT fitters and an
   independent SciPy implementation.
-- **Reliability growth** (Reliability ▸ Reliability growth…): Crow–AMSAA
+- **Reliability growth** (Reliability ▸ Field and repair data ▸ Reliability growth…): Crow–AMSAA
   power-law process from cumulative failure times, time- or
   failure-terminated (an optional event column marks failures; the test end
   is the last time or a given value), with the unbiased shape estimate
@@ -3998,14 +4640,14 @@ Planning.
   plots with confidence bands and a line per phase, and the Cramér–von Mises
   goodness-of-fit test (simulated p-value). *Verified:* MIL-HDBK-189 and
   Crow (1974) formulas, independent computations.
-- **Repairable systems** (Reliability ▸ Repairable systems…): Nelson's mean
+- **Repairable systems** (Reliability ▸ Field and repair data ▸ Repairable systems…): Nelson's mean
   cumulative function from repair ages of several systems with their end of
   observation, robust (Lawless–Nadeau) or Poisson variance, normal or log
   limits; MCF plot and table; for two groups, the difference of their MCFs
   with limits; homogeneous Poisson process and power-law (multi-system
   maximum likelihood) fits with a likelihood-ratio test of a constant rate;
   Laplace and MIL-HDBK-189 trend tests per group. Sample: pump repairs.
-- **Competing risks** (Reliability ▸ Competing risks…): units that fail from
+- **Competing risks** (Reliability ▸ Life data ▸ Competing risks…): units that fail from
   one of several causes or are still running (one cause column with a value
   meaning censored; optional group and frequency columns): Aalen–Johansen
   cumulative incidence per cause with delta-method standard errors and
@@ -4018,11 +4660,12 @@ Planning.
   combined into the series system's failure probability with delta-method
   limits. Sample: pump failure modes. *Verified:* lifelines Aalen–Johansen,
   independent NumPy computations of Gray's test and Fine–Gray, SciPy fits.
-- **Warranty returns** (Reliability ▸ Warranty returns…): shipments and
+- **Warranty returns** (Reliability ▸ Field and repair data ▸ Warranty returns…): shipments and
   returns by period, as a triangular table (one row per shipment period,
   one return column per calendar period) or one row per count, become
   interval- and right-censored life data (ages in periods, an optional
-  warranty length); life distributions are compared by AIC with a
+  warranty length; a period with no shipments keeps its place; date
+  columns refused); life distributions are compared by AIC with a
   probability plot, parameters and percentiles; returns are forecast per
   future period from units still in service and planned shipments, with
   prediction limits that include parameter uncertainty, plus the cumulative
@@ -4056,7 +4699,7 @@ and reopen exactly from a project file; scripts run them through
 
 #### Explore
 
-- **Series description** (Series and Signals ▸ Series description…): summary and
+- **Series description** (Series and Signals ▸ Explore ▸ Series description…): summary and
   time series plot (brushable points joined by a line); an optional Box–Cox
   transformation (λ given, or chosen by Guerrero's method) and regular and
   seasonal differencing, with the transformed series plotted; ACF and PACF
@@ -4072,7 +4715,7 @@ and reopen exactly from a project file; scripts run them through
   the largest peaks. Sample: monthly electricity demand. *Verified:* the
   engine's reference tests against R (`acf`, `pacf`, `Box.test`,
   `spec.pgram`, `tseries`/`urca` unit-root tests).
-- **Decomposition** (Series and Signals ▸ Decomposition…): classical
+- **Decomposition** (Series and Signals ▸ Explore ▸ Decomposition…): classical
   moving-average decomposition (additive or multiplicative) or STL (seasonal
   pattern the same every cycle or smoothed over a span; robust option);
   panels of the observed series, trend (with the observations), seasonal
@@ -4082,7 +4725,7 @@ and reopen exactly from a project file; scripts run them through
   decomposition). *Options:* save the trend, seasonal, remainder and
   seasonally adjusted series as columns. Sample: monthly electricity demand.
   *Verified:* R `decompose` and `stl`.
-- **Trend models** (Series and Signals ▸ Trend models…): linear, quadratic,
+- **Trend models** (Series and Signals ▸ Explore ▸ Trend models…): linear, quadratic,
   exponential-growth or logistic S-curve fits against time (t = 1 at the
   first observation), or single moving-average forecasts of a chosen span;
   a plot of the data with the fitted curve and forecasts (prediction limits
@@ -4093,7 +4736,7 @@ and reopen exactly from a project file; scripts run them through
   save fitted values and residuals (the forecast table saves as a data
   table from its right-click menu). Sample: product adoption. *Verified:*
   R `lm`/`nls` fits and textbook accuracy formulas.
-- **Cross-correlation** (Series and Signals ▸ Cross-correlation…): an input series
+- **Cross-correlation** (Series and Signals ▸ Explore ▸ Cross-correlation…): an input series
   and one or more output series; correlations of the input at time t with
   the output at t + k for k = −K…K as a needle plot with ±z/√n limits and a
   table, an explanation of the lag sign in plain words (a peak at a
@@ -4116,7 +4759,7 @@ and reopen exactly from a project file; scripts run them through
   and 95% by default) in the dialog; ⋯ Options ▸ **Save forecasts as data
   table** adds a table of time, actual, one-step fitted, forecast, std error
   and limits to the project.
-- **Exponential smoothing** (Series and Signals ▸ Exponential smoothing…): ETS
+- **Exponential smoothing** (Series and Signals ▸ Forecasting models ▸ Exponential smoothing…): ETS
   models in innovations state-space form fitted by maximum likelihood —
   automatic selection by AICc (optionally without multiplicative forms or
   damped trends), simple, Holt linear, damped trend, additive and
@@ -4126,7 +4769,7 @@ and reopen exactly from a project file; scripts run them through
   parameters (estimated or fixed), initial states, and the shared sections;
   multiplicative-seasonal limits from 5000 seeded simulated paths (with the
   mean of the paths). Sample: hotel occupancy.
-- **ARIMA** (Series and Signals ▸ ARIMA…): seasonal ARIMA(p,d,q)(P,D,Q)ₘ by exact
+- **ARIMA** (Series and Signals ▸ Forecasting models ▸ ARIMA…): seasonal ARIMA(p,d,q)(P,D,Q)ₘ by exact
   maximum likelihood with a mean or drift term, or the stepwise (or
   exhaustive) automatic search with differencing by KPSS and
   seasonal-strength tests and orders by AICc; optional Box–Cox
@@ -4155,14 +4798,14 @@ level; points are sorted by x and rows sharing an x averaged. Engine:
 `stat-signal`. Every routine is also a formula function and a script
 function (`docs/formulas.md`, `docs/scripting.md`).
 
-- **Smoothing** (Series and Signals ▸ Smoothing…): Savitzky–Golay (window, degree,
+- **Smoothing** (Series and Signals ▸ Signals and spectra ▸ Smoothing…): Savitzky–Golay (window, degree,
   derivative order), centred or trailing moving average, exponential
   smoothing, running median and running percentile, Gaussian kernel. Report:
   summary per curve (points, spacing, residual SD) and raw points with the
   smoothed curve overlaid; save the smoothed values (or derivative) as a
   column; settings change in place. Samples: machine vibration, ECG-like
   signal.
-- **Derivatives and integrals** (Series and Signals ▸ Derivatives and integrals…):
+- **Derivatives and integrals** (Series and Signals ▸ Signals and spectra ▸ Derivatives and integrals…):
   derivative by central differences (any spacing) or Savitzky–Golay; running
   integral by the trapezoid or Simpson's rule; optional resampling onto an
   even grid by linear, not-a-knot or natural cubic spline, or PCHIP
@@ -4170,7 +4813,7 @@ function (`docs/formulas.md`, `docs/scripting.md`).
   and where), derivative and running-integral plots, resampled-values table
   (save as a data table); save the derivative and integral as columns.
   Sample: machine vibration (acceleration integrated to velocity).
-- **Baseline correction, Peak finding and Peak fitting** (Series and Signals ▸
+- **Baseline correction, Peak finding and Peak fitting** (Series and Signals ▸ Signals and spectra ▸
   Baseline correction…, Peak finding…, Peak fitting…; one report): baseline by
   arPLS, asymmetric least squares, SNIP (optionally on the log–log–square-root
   scale) or a known baseline column; peaks after optional Savitzky–Golay
@@ -4205,7 +4848,7 @@ any report. Engine: `stat-signal`, checked against NumPy, SciPy, PyWavelets
 and scikit-image. Sample: test bench signals (simulated microphone,
 accelerometer and strain recordings in three runs).
 
-- **Fourier spectrum** (Series and Signals ▸ Fourier spectrum…): FFT of any length
+- **Fourier spectrum** (Series and Signals ▸ Signals and spectra ▸ Fourier spectrum…): FFT of any length
   (mixed radix, Bluestein for other lengths); amplitude, power (dB or linear)
   and optional phase spectra, one- or two-sided, density or spectrum scaling;
   windows (rectangular, Hann, Hamming, Blackman, flat-top, Kaiser, Tukey),
@@ -4213,20 +4856,20 @@ accelerometer and strain recordings in three runs).
   length or the next power of two); a table of dominant frequencies; Welch's
   averaged periodogram; a spectrogram (short-time FFT) drawn as a
   time–frequency map with a colour bar.
-- **Digital filter** (Series and Signals ▸ Digital filter…): Butterworth, Chebyshev
+- **Digital filter** (Series and Signals ▸ Signals and spectra ▸ Digital filter…): Butterworth, Chebyshev
   I and II and elliptic IIR filters in second-order sections, windowed-sinc
   FIR filters, FFT filters (ideal or smooth cut-off) and notch filters; low
   pass, high pass, band pass and band stop; applied forwards or forwards and
   backwards (zero phase). Report: the signal with the filtered signal,
   frequency response (gain in dB) and, for forward filtering, phase response,
   and the filter coefficients (sections or taps).
-- **Convolution and correlation** (Series and Signals ▸ Convolution and
+- **Convolution and correlation** (Series and Signals ▸ Signals and spectra ▸ Convolution and
   correlation…): cross-correlation with a second signal and autocorrelation
   (coefficient, biased, unbiased or raw) with the lag of maximum per group;
   linear convolution with a kernel column; deconvolution by Wiener division or
   Richardson–Lucy iteration; envelope, instantaneous phase and instantaneous
   frequency by the Hilbert transform.
-- **Wavelets** (Series and Signals ▸ Wavelets…): multilevel discrete wavelet
+- **Wavelets** (Series and Signals ▸ Signals and spectra ▸ Wavelets…): multilevel discrete wavelet
   transform (Haar, Daubechies db1–db10, symlets sym2–sym10, coiflets
   coif1–coif5; symmetric, periodic or zero extension) with a stacked
   decomposition plot and a table of energy per level; denoising by soft or
@@ -4244,7 +4887,7 @@ linked to their rows for brushing. Engine: `stat_signal::image2d`, checked
 against NumPy, SciPy and scikit-image. Samples: machined surface scan
 (simulated), blurred and shifted scene (simulated).
 
-- **Image spectrum** (Series and Signals ▸ Image spectrum…): centred 2-D Fourier
+- **Image spectrum** (Series and Signals ▸ Images ▸ Image spectrum…): centred 2-D Fourier
   log-magnitude spectrum with the dominant frequencies marked, optional
   phase spectrum; window (none, separable or radial Hann), mean removal,
   padding (zeros to a fast size, or mirror); radially averaged power
@@ -4254,14 +4897,14 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   frequency, or wedges of ±w° averaged, plotted together and listed in a
   table that can be saved as a data table; angular power by direction; a table of dominant spatial
   frequencies with period, direction, amplitude and share of power.
-- **Image frequency filter** (Series and Signals ▸ Image frequency filter…): low-,
+- **Image frequency filter** (Series and Signals ▸ Images ▸ Image frequency filter…): low-,
   high-, band-pass and band-reject masks (ideal, Butterworth of any order,
   Gaussian) and notch filters at typed frequencies or at the strongest
   ones found, as reject or pass notches, applied by inverse FFT with mirror
   or zero padding. Report: original, filtered and removed images, the
   spectrum with the notches marked, the mask, and the notch table; save the
   filtered image and the removed part as columns.
-- **Image registration and deblurring** (Series and Signals ▸ Image registration
+- **Image registration and deblurring** (Series and Signals ▸ Images ▸ Image registration
   and deblurring…): deblurring of a Gaussian blur by Wiener filtering,
   constrained least squares or Richardson–Lucy iterations (save the
   restored image as a column); the shift between two images by phase
@@ -4271,14 +4914,47 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
 
 ### Visualize — graph canvas
 
-- Drag columns onto shelves: axes, panel splits (across, down, wrap, pages),
-  colour, size, shape, subgroups, frequency, weight; column pickers; a
-  per-graph row filter.
+- Layout, top to bottom: two rows of labelled shelf boxes (X axis, Y axis,
+  Color, Facets; then, shown or hidden by **More encodings (8)**, Right
+  axis, Marker size, Marker shape, Subgroups, Weight, Frequency, Point
+  labels, Pages by), each with an icon, a dashed drop box and a **+** column
+  list, and Hide shelves (the second row shows on a blank graph or when one
+  of its shelves is in use, otherwise starts folded); the layer bar; the view
+  bar (Chart, X scale, Y scale (only the scales the chart form draws with),
+  Selection Box / Lasso, Reference lines…,
+  Filter: *what it keeps* folding the row filter open); the plot.
+- Drag columns onto shelves: axes, Facets (the first column wraps the
+  panels, a second splits them down and the first across; chips say Wrap /
+  Across / Down and move between splits from their right-click menu),
+  pages, colour, size, shape, subgroups, frequency, weight, point labels;
+  column pickers; a per-graph row filter.
+- A new graph opens on a blank plot area: a canvas with a small drawing of
+  a graph, "Drag and drop variables to start plotting", **Choose
+  variables…** (X axis, Y axis and Color lists, then Draw) and drop targets
+  Drop for X / Drop for Y / Drop for Color / Facets, with a dashed drop strip
+  for the vertical axis on its left and one for the horizontal axis below.
+  While a column is dragged they light up and a tag names the drop ("X axis:
+  GNP"); the rest of the canvas takes the horizontal axis; letting go draws
+  the graph at once.
+- Layer bar: a chip per layer that is on (⚙ opens its settings, ending with
+  Remove; right-click moves it in the drawing order or removes it), **Add
+  layer** (every layer by group), one-click buttons for Points, Smoother,
+  Fit line, Box plot, Violin, Bars, Histogram and Contours (a ✓ after the
+  name while on; click again to remove), **More…** for the other eleven, and ⋯ with Markers…, Drawing order
+  and Edit key….
 - Drop zones on the panels: while a column is dragged, zones appear over
   the graph (bottom edge horizontal axis, left edge vertical axis, top edge
   split across, right edge split down, centre colour), the one under the
   pointer highlighted and named ("Color by Region"); letting go assigns the
   column, an axis drop taking the axis's first place.
+- Dragging columns back off: a column's chip on a shelf, or a panel's axis
+  title, can be dragged onto another shelf or drop zone (it moves there) or
+  off the graph, where a tag beside the pointer says "Let go to remove …"
+  and letting go takes it off the graph (as its × does). A chip dropped on
+  another graph is added there and kept on its own graph.
+- Stacked panels (several vertical-axis columns, or Split down) line up:
+  every panel of a grid column takes the width of the widest vertical axis
+  (tick labels and title), so the plot areas start at the same left edge.
 - The row filter's form (shared with reports' filter panel): level lists,
   from / to sliders and Step through levels or a moving window (Previous,
   Next, Play / Pause, seconds per step); **Show beside the graph** moves it
@@ -4293,16 +4969,22 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   hexagonal and square
   binning; formula curves; bars (side by side, stacked, 100%) with error bars;
   line and run charts (rows in table order get the four run-chart tests:
-  clustering, mixing, trend, oscillation); category heat maps; histograms
+  clustering, mixing, trend, oscillation), optionally shaded to zero or
+  stacked by subgroup as a stacked area chart; category heat maps; histograms
   (automatic, count or width bins; overlaid or stacked subgroups; counts or
   density; selected share shaded); Wilkinson dot plots; probability plots
   against any of the 14 fitted distributions of Identify distribution, with
-  an order-statistic band and percentage guides; point labels.
+  an order-statistic band and percentage guides; empirical CDFs per subgroup
+  with an optional Dvoretzky–Kiefer–Wolfowitz simultaneous band (selected
+  rows ringed on the curve); point labels.
 - Chart forms: panels with layers, treemap, parallel coordinates, multi-vari
   chart (the vertical column by up to four horizontal-axis factors, with each
   factor's means joined within the factor above), scatterplot matrix (every
   pair of the chosen continuous columns, one-variable layers such as
-  histograms on the diagonal).
+  histograms on the diagonal), scatter with margin histograms (the scatter
+  of the first columns across and up with a histogram of each in narrow
+  margins above and to the right, split by colour group; click a bar to
+  select its rows).
 - Round and special chart forms (the round ones and the ternary plot drawn
   true to shape on screen and in exported files):
   - Pie and donut charts: slices by a category column, sized by row count or
@@ -4354,7 +5036,8 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
 - Titles: graph title and axis titles typed in Plot settings, with math
   markup; Options ▸ "Read math markup in column names, levels and labels"
   applies it to column-name titles, key entries and text labels too.
-- Export to PNG (300 ppi), SVG, PDF and EPS, with the grid rules shown on screen; summary table; save as a JSON pipeline that
+- Export to PNG (300 ppi; at most 150 million pixels), SVG, PDF and EPS, with the grid rules shown on screen, the equal
+  scale and a marker-size key; summary table; save as a JSON pipeline that
   reopens on any dataset with the same column names.
 - Annotations: right-click a panel ▸ Add text, Add arrow, Add line or Add
   rectangle at the point clicked. Text takes math markup (an arrow can carry
@@ -4366,6 +5049,20 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   with the arrow keys (1 point; Shift: 10); Escape clears the selection and
   Delete removes a selected annotation. Drawn in exported figures and kept
   with the graph (`axes.style.annotations`).
+- Summary marks on top: summary points (and significance brackets) are
+  drawn over the data points by default, and the error bars of bars and
+  their numbers above every layer, so the points never hide them (Drawing
+  order can still send summary points back).
+- Summary numbers: the Summary layer's settings ("Write beside each point")
+  and the Bars layer's ("Write above each bar", side-by-side bars) tick any
+  of mean, median, standard deviation, standard error, confidence interval
+  (t-based, at the layer's level), minimum, maximum and count n (plus the
+  plotted statistic when it is a percentile or sum), rounded automatically
+  or to fixed decimals. The numbers are those of each group's rows
+  (frequencies and weights as for the marks), written one per line in the
+  ink colour (text, so never colour alone); each label can be dragged
+  elsewhere and is kept with the graph (`value_labels`) and drawn in every
+  exported figure.
 - Drawing order: Layers ▸ Drawing order lists the layers front to back with
   Bring forward / Send backward buttons (also on right-clicking a layer's
   toggle); the order is saved (`layer_order`), and layers turned on later
@@ -4455,9 +5152,10 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   colour scale (sequential, heat, spectrum, diverging, grey; any of them
   reversed, grey from black to white by default) over the data range or a
   fixed range, with a colour bar; y downwards as in image files or
-  upwards; equal scale on both axes. Hovering names the cell, its position
+  upwards; equal scale on both axes; grids larger than the graphics card's
+  largest picture are averaged down to fit. Hovering names the cell, its position
   and value; box or click selection selects the pixels' rows, shown as a
-  tinted overlay and linked to every view; excluded rows are blank. A Grid
+  tinted overlay and linked to every view; excluded rows are blank (a stray excluded row off the grid is ignored). A Grid
   table gives the size, spacing and value range.
 - Exports embed the picture as a bitmap: PNG data in SVG, an image object
   (with transparency) in PDF, an inline image in EPS, pixel for pixel in PNG
@@ -4481,8 +5179,11 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
 
 ### Plots (everywhere)
 
-- Light and dark themes; quiet grid (horizontal major rules by default);
-  data-framing axis ranges (6% padding, zero baseline kept for non-negative
+- Light and dark themes; plots drawn on a softly tinted canvas with rounded
+  corners, whose edge stands in for the axis lines (a line is drawn only for
+  an axis offset from the data, or beside a second vertical axis; saved
+  figures keep a white background with a frame, for print); quiet grid
+  (horizontal major rules by default); data-framing axis ranges (6% padding, zero baseline kept for non-negative
   data, except that scatter points at or just above zero get padding below;
   categorical axes leave half a category at each end). Date axes in reports
   and the graph canvas tick on calendar units and read as dates, with no zero
@@ -4493,10 +5194,29 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   collide are left out, reference lines are named beside their lines, and
   correspondence-map names move off other markers. Ternary plots are drawn
   true to shape without numeric axes. In dark mode the darkest group colours
-  are lightened.
+  are lightened. Labels drawn over data sit on a soft halo of the plot's
+  background and move beside their place when crowded (gauge linearity
+  bias labels, neural-network diagram, sentiment bands, Several responses
+  region labels, image-spectrum peaks, mixture corners); crowded tick labels
+  (such as probability-plot percentages) are thinned.
+- Readability: a report plot does not repeat its section heading as an
+  in-plot title, and short units in parentheses ("Yield (%)") stay in the
+  axis title instead of a separate subtitle. Tick labels stand a few points
+  off the axis; long vertical axis titles break onto two lines. Dense scatter
+  points get smaller (and fainter under fitted curves), and fitted lines,
+  bands and group lines are drawn above the points. Group means, stationary
+  points and similar marks are drawn as rings over the points and keyed with
+  the same ring. A graph's colour key shows lines for line layers (such as
+  ECDF), swatches for areas and markers for points. Colour bars tick at round
+  values with no "-0.00". Lag plots tick whole lags. Competing-risks curves
+  for several groups use the cause's colour with one line pattern per group,
+  so colours no longer repeat. Cluster-map rows get enough height for their
+  names. Image-spectrum frequency axes read "cycles/µm" (per axis unit).
 - Axes are draggable rulers: drag an end to rescale, the middle to shift; no
-  scroll or pinch zoom. Reset view re-fits. One line above the reports says
-  how to work the plots (each plot's ? repeats it).
+  scroll or pinch zoom. The end grips show only while the pointer is over the
+  axis, and round charts (pies, ternary plots) have none. Reset view re-fits. One line above the reports says
+  how to work the plots (each plot's round help button, **Plot tips**,
+  repeats it when pointed at or clicked).
 - Lasso selection in report scatter plots (right-click ▸ Lasso selection):
   drag a freehand outline instead of a box.
 - Zoom to selected points (a report plot's right-click menu) frames the
@@ -4523,7 +5243,7 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
 - Plot settings per plot: titles, ranges, major/minor ticks, tick origin, grid
   lines, number format, axis position, equal scale, key; on the graph canvas
   also the right axis; on scatter plots and the canvas, axis breaks
-  (several per axis, a scale and share per piece, slash or zigzag marks). The settings
+  (several per axis, a scale and share per piece, bold slash or zigzag marks; the pointer readout gives the real value on either side of a break). The settings
   (all but dragged ranges; ranges typed in Plot settings are kept) are kept
   with the plot in projects, dashboards, scripts and graph files
   (`plot_styles` in a report, `axes.style` in a graph), so reopened plots
@@ -4603,7 +5323,10 @@ against NumPy, SciPy and scikit-image. Samples: machined surface scan
   Plots of one variable against another and 3-D plots open at most about
   760 points wide;
   observed-vs-predicted, probability (against y = x) and score plots open at
-  equal scale. Dragging one axis limit of an equal-scale plot moves only
+  equal scale, a little taller (360 points) and only as wide as their data's
+  shape needs (square for observed against predicted), so the shared scale
+  frames the data instead of stretching the shorter axis across the pane;
+  image plots likewise open on a canvas of the picture's shape. Dragging one axis limit of an equal-scale plot moves only
   that limit and rescales the other axis about its centre; on the graph
   canvas a drag fixes only the dragged axis. Exported figures take the
   proportions of the drawn plot frame.

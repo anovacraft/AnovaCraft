@@ -81,11 +81,11 @@ impl ValueLabelsDialog {
             return Outcome::Cancel;
         }
         if table.revision() != self.revision {
-            let typed: Vec<(String, String)> =
+            let typed: std::collections::HashMap<String, String> =
                 self.lines.iter().map(|l| (l.value.text.clone(), l.label.clone())).collect();
             self.load(table, self.column);
             for line in &mut self.lines {
-                if let Some((_, label)) = typed.iter().find(|(v, _)| *v == line.value.text) {
+                if let Some(label) = typed.get(&line.value.text) {
                     line.label.clone_from(label);
                 }
             }
@@ -134,22 +134,48 @@ impl ValueLabelsDialog {
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().max_height(kit::em(ui) * 21.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new(("value_label_lines", self.document)).num_columns(3).striped(true).show(ui, |ui| {
-                ui.strong("Stored value");
-                ui.strong("Rows");
-                ui.strong("Label");
-                ui.end_row();
-                for (k, line) in self.lines.iter_mut().enumerate() {
-                    ui.label(RichText::new(line.value.text.replace(' ', "·")).monospace());
-                    ui.monospace(line.value.count.to_string());
-                    let name = format!("Label for {}", line.value.text);
-                    ui.add(egui::TextEdit::singleline(&mut line.label).desired_width(kit::em(ui) * 14.0).id_salt(k))
+        // Only the lines in view are drawn: an ID column has a value per row.
+        let row_height = ui.spacing().interact_size.y + 4.0;
+        let em = kit::em(ui);
+        egui_extras::TableBuilder::new(ui)
+            .id_salt(("value_label_lines", self.document))
+            .striped(true)
+            .max_scroll_height(em * 21.0)
+            .auto_shrink([false, true])
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(egui_extras::Column::auto().at_least(em * 8.0))
+            .column(egui_extras::Column::auto().at_least(em * 3.0))
+            .column(egui_extras::Column::remainder())
+            .header(row_height, |mut header| {
+                header.col(|ui| {
+                    ui.strong("Stored value");
+                });
+                header.col(|ui| {
+                    ui.strong("Rows");
+                });
+                header.col(|ui| {
+                    ui.strong("Label");
+                });
+            })
+            .body(|body| {
+                body.rows(row_height, self.lines.len(), |mut row| {
+                    let k = row.index();
+                    let line = &mut self.lines[k];
+                    row.col(|ui| {
+                        ui.label(RichText::new(line.value.text.replace(' ', "·")).monospace());
+                    });
+                    row.col(|ui| {
+                        ui.monospace(line.value.count.to_string());
+                    });
+                    row.col(|ui| {
+                        let name = format!("Label for {}", line.value.text);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut line.label).desired_width(kit::em(ui) * 14.0).id_salt(k),
+                        )
                         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &name));
-                    ui.end_row();
-                }
+                    });
+                });
             });
-        });
         if !self.unused.is_empty() {
             kit::note(
                 ui,
@@ -162,12 +188,18 @@ impl ValueLabelsDialog {
             return Err("Type or change a label".into());
         }
         // Two values sharing a label would merge in analyses.
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for label in labels.values() {
-            if seen.contains(&label.as_str()) {
+            if !seen.insert(label.as_str()) {
                 return Err(format!("Two values are labelled “{label}”; give each its own label"));
             }
-            seen.push(label);
+        }
+        // Nor may a label read as another value left unlabelled.
+        // (`seen` holds every label; an unlabelled value is no key of `labels`.)
+        if let Some(line) =
+            self.lines.iter().find(|l| !labels.contains_key(&l.value.text) && seen.contains(l.value.text.as_str()))
+        {
+            return Err(format!("“{}” is also a value without a label; choose another label", line.value.text));
         }
         let name = kit::name(table, self.column);
         let summary = if labels.is_empty() {
@@ -196,5 +228,26 @@ mod tests {
         assert_eq!(lines, [("0", 1, ""), ("1", 2, "Treatment")]);
         assert_eq!(dialog.unused.len(), 1, "a label of a value no row holds is kept");
         assert_eq!(dialog.labels().len(), 2);
+    }
+
+    /// Labelling 1 as "2" while 2 has no label is refused: reports naming
+    /// levels by label would show two codes under one name.
+    #[test]
+    fn a_label_may_not_read_as_another_value() {
+        fn table() -> DataTable {
+            DataTable::new("t", vec![Column::numeric("Arm", vec![1.0, 2.0])]).unwrap()
+        }
+        let mut dialog = ValueLabelsDialog::new(0, &table(), 0);
+        dialog.lines[0].label = "2".into();
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut ValueLabelsDialog| {
+                let r = d.contents(ui, &table()).map(|_| ());
+                assert_eq!(r.is_ok(), d.lines[1].label == "One", "{r:?}");
+            },
+            dialog,
+        );
+        harness.run();
+        harness.state_mut().lines[1].label = "One".into();
+        harness.run();
     }
 }

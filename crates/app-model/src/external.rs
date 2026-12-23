@@ -27,7 +27,7 @@
 //! responses are read as delimited text with the delimiter detected.
 
 use stat_core::{Result, StatError};
-use stat_data::{DataTable, JsonValue, RowStateManager, flatten_object, parse_json, table_from_json_rows};
+use stat_data::{DataTable, JsonValue, flatten_object, parse_json, table_from_json_rows};
 
 use crate::editing::Edit;
 
@@ -742,7 +742,8 @@ pub fn list_tables(connection: &DatabaseConnection, password: &str) -> std::resu
 }
 
 /// Run `query` and return its rows as a table named `name`. For statements
-/// that return several result sets, the last one with columns is used.
+/// that return several result sets, the last one with columns is used
+/// (through ODBC, the first; ODBC also cuts text cells at 4,096 bytes).
 ///
 /// # Errors
 /// A connection or SQL error (in the driver's words), a query that returns
@@ -1015,6 +1016,20 @@ mod mysql {
         .map_err(|e| describe(&e))
     }
 
+    /// Fractional seconds of a `DATETIME(6)` or `TIME(6)` value (none when
+    /// zero).
+    fn fraction(us: u32) -> String {
+        if us == 0 { String::new() } else { format!(".{us:06}") }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn fractional_seconds_are_kept() {
+        assert_eq!(text(Value::Date(2024, 3, 5, 10, 20, 30, 125_000)).as_deref(), Some("2024-03-05T10:20:30.125000"));
+        assert_eq!(text(Value::Date(2024, 3, 5, 10, 20, 30, 0)).as_deref(), Some("2024-03-05T10:20:30"));
+        assert_eq!(text(Value::Time(false, 0, 1, 2, 3, 500)).as_deref(), Some("01:02:03.000500"));
+    }
+
     fn text(v: Value) -> Option<String> {
         match v {
             Value::NULL => None,
@@ -1026,11 +1041,14 @@ mod mysql {
             Value::Date(y, mo, d, h, mi, s, us) => Some(if (h, mi, s, us) == (0, 0, 0, 0) {
                 format!("{y:04}-{mo:02}-{d:02}")
             } else {
-                format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+                format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}{}", fraction(us))
             }),
-            Value::Time(neg, d, h, mi, s, _) => {
-                Some(format!("{}{:02}:{mi:02}:{s:02}", if neg { "-" } else { "" }, u32::from(h) + 24 * d))
-            }
+            Value::Time(neg, d, h, mi, s, us) => Some(format!(
+                "{}{:02}:{mi:02}:{s:02}{}",
+                if neg { "-" } else { "" },
+                u32::from(h) + 24 * d,
+                fraction(us)
+            )),
         }
     }
 
@@ -1650,14 +1668,14 @@ pub fn refresh_edit(table: &DataTable, fresh: &DataTable, in_use: &[usize]) -> R
     if n_old > 0 {
         edits.push(Edit::RemoveRows { rows: (0..n_old).collect() });
     }
-    // The table now has the kept columns and no rows.
-    let mut probe = table.clone();
-    let mut rows = RowStateManager::new(n_old);
-    for e in &edits {
-        e.clone().apply(&mut probe, &mut rows)?;
-    }
+    // The table now has the kept columns and no rows: insert rows of their
+    // missing values (read from the columns, without copying the table).
     if n_new > 0 {
-        edits.push(Edit::insert_empty_rows(&probe, 0, n_new));
+        let empty: Vec<stat_data::CellValue> =
+            kept.iter().map(|&j| table.column(j).expect("index in range").missing()).collect();
+        edits.push(Edit::InsertRows {
+            rows: (0..n_new).map(|i| (i, empty.clone(), stat_data::RowState::default())).collect(),
+        });
     }
     for (k, &j) in kept.iter().enumerate() {
         let old = table.column(j).expect("index in range");
@@ -1667,7 +1685,18 @@ pub fn refresh_edit(table: &DataTable, fresh: &DataTable, in_use: &[usize]) -> R
         let mut column =
             fresh.column(fresh.find(&old.name).expect("kept columns are in the fresh table")).expect("found").clone();
         if column.kind() == old.kind() {
+            // The person's settings on the column stay: level, value labels,
+            // show on hover and a date-time display format.
             column.level = old.level;
+            column.value_labels.clone_from(&old.value_labels);
+            column.hover = old.hover;
+            if let (
+                stat_data::ColumnData::DateTime { display, .. },
+                stat_data::ColumnData::DateTime { display: kept, .. },
+            ) = (&mut column.data, &old.data)
+            {
+                *display = *kept;
+            }
         }
         edits.push(Edit::ReplaceColumn { index: k, column });
     }
@@ -1684,7 +1713,7 @@ pub fn refresh_edit(table: &DataTable, fresh: &DataTable, in_use: &[usize]) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stat_data::Column;
+    use stat_data::{Column, RowStateManager};
 
     #[test]
     fn credentials_are_not_saved() {
@@ -1923,6 +1952,10 @@ mod tests {
         .unwrap();
         old.set_level(2, stat_data::MeasurementLevel::Ordinal).unwrap();
         let mut rows = RowStateManager::new(2);
+        // Value labels and show on hover are the person's; a refresh keeps them.
+        let labels = std::collections::BTreeMap::from([("r".to_owned(), "Red".to_owned())]);
+        Edit::SetValueLabels { index: 2, labels }.apply(&mut old, &mut rows).unwrap();
+        Edit::SetHover { index: 2, hover: true }.apply(&mut old, &mut rows).unwrap();
         Edit::formula_column(&old, None, "twice", 3, "2 * col(\"a\")", None)
             .unwrap()
             .apply(&mut old, &mut rows)
@@ -1944,6 +1977,8 @@ mod tests {
         assert_eq!(names, ["a", "g", "twice", "new"]);
         assert_eq!(t.n_rows(), 3);
         assert_eq!(t.column(1).unwrap().level, stat_data::MeasurementLevel::Ordinal);
+        assert_eq!(t.column(1).unwrap().value_labels.get("r").map(String::as_str), Some("Red"));
+        assert!(t.column(1).unwrap().hover);
         assert_eq!(t.column(2).unwrap().as_numeric().unwrap(), &[10.0, 12.0, 14.0]);
         assert_eq!(rows.len(), 3);
     }

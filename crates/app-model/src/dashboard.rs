@@ -427,13 +427,28 @@ impl Dashboard {
     /// The tile request to store for `shown`, a request changed in a tile
     /// that the switchers in `applied` (as [`SwitchedReport::applied`]
     /// lists them) had switched: each switch undone, last first, so the tile
-    /// keeps reading the switchers' own columns.
+    /// keeps reading the switchers' own columns. `stored` is the tile's
+    /// request before: a generalized linear model back on its own response
+    /// takes its event level from there (switching the response cleared it).
     #[must_use]
-    pub fn unswitched_report(shown: &SavedReport, table: &DataTable, applied: &[(String, String)]) -> SavedReport {
-        applied
+    pub fn unswitched_report(
+        shown: &SavedReport,
+        table: &DataTable,
+        applied: &[(String, String)],
+        stored: &SavedReport,
+    ) -> SavedReport {
+        let mut out = applied
             .iter()
             .rev()
-            .fold(shown.clone(), |r, (column, current)| substitute_column(&r, table, current, column).unwrap_or(r))
+            .fold(shown.clone(), |r, (column, current)| substitute_column(&r, table, current, column).unwrap_or(r));
+        if let (SavedReport::Glm { request, .. }, SavedReport::Glm { request: before, .. }) =
+            (out.unscoped_mut(), stored.unscoped())
+            && request.response == before.response
+            && request.event.is_none()
+        {
+            request.event.clone_from(&before.event);
+        }
+        out
     }
 
     /// The distinct tables the report tiles use, in tile order.
@@ -922,6 +937,34 @@ impl DashboardHistory {
         })
     }
 
+    /// Every tile content the steps hold.
+    fn contents_mut(&mut self) -> impl Iterator<Item = &mut TileContent> {
+        self.undo.iter_mut().chain(&mut self.redo).filter_map(|(_, edit)| match edit {
+            DashboardEdit::InsertTile { tile, .. } => Some(&mut tile.content),
+            DashboardEdit::SetTileContent { content, .. } => Some(content),
+            _ => None,
+        })
+    }
+
+    /// Whether a step would put back something about table `table`.
+    pub fn holds_table(&mut self, table: &TableId) -> bool {
+        self.contents_mut().any(|c| c.table() == Some(table))
+    }
+
+    /// Change the reports on table `table` that the steps hold, as those on
+    /// the dashboard were changed (its columns moved or were renamed).
+    /// `follow` returns whether the report still fits its table; when one
+    /// does not (it uses a removed column), every step is forgotten.
+    pub fn follow_table(&mut self, table: &TableId, mut follow: impl FnMut(&mut SavedReport) -> bool) {
+        let fits = self.contents_mut().fold(true, |fits, content| match content {
+            TileContent::Report { table: t, report } if t == table => follow(report) && fits,
+            _ => fits,
+        });
+        if !fits {
+            self.clear();
+        }
+    }
+
     /// Forget every step.
     pub fn clear(&mut self) {
         self.undo.clear();
@@ -1171,8 +1214,9 @@ fn number(x: u32) -> JsonValue {
 
 /// The `"dashboards"` array of a version-3 project file. Tiles bound to a
 /// table not in `file` are left out (their requests name columns through
-/// that table).
-pub(crate) fn dashboards_json(file: &ProjectFile) -> JsonValue {
+/// that table), as are tiles whose report names a column the table does not
+/// have; `notes` gains a line for each.
+pub(crate) fn dashboards_json(file: &ProjectFile, notes: &mut Vec<String>) -> JsonValue {
     let dashboards = file
         .dashboards
         .iter()
@@ -1181,7 +1225,8 @@ pub(crate) fn dashboards_json(file: &ProjectFile) -> JsonValue {
             let tiles = d
                 .tiles
                 .iter()
-                .filter_map(|t| {
+                .enumerate()
+                .filter_map(|(i, t)| {
                     let mut m = vec![
                         ("id".to_owned(), number(t.id.0)),
                         ("column".to_owned(), number(t.area.column)),
@@ -1191,9 +1236,27 @@ pub(crate) fn dashboards_json(file: &ProjectFile) -> JsonValue {
                     ];
                     match &t.content {
                         TileContent::Report { table, report } => {
-                            let data = &file.table(table)?.table;
-                            m.push(("table".to_owned(), s(table.as_str())));
-                            m.push(("report".to_owned(), checked_report_to_json(report, data).ok()?));
+                            let written = file.table(table).ok_or_else(|| {
+                                (format!("the project has no table {table}"), "unknown".to_owned())
+                            });
+                            let written = written.and_then(|t| {
+                                checked_report_to_json(report, &t.table)
+                                    .map_err(|e| (e.to_string(), crate::project::report_kind(report, &t.table)))
+                            });
+                            match written {
+                                Ok(v) => {
+                                    m.push(("table".to_owned(), s(table.as_str())));
+                                    m.push(("report".to_owned(), v));
+                                }
+                                Err((why, kind)) => {
+                                    notes.push(format!(
+                                        "Dashboard {}: tile {} ({kind}) could not be saved and was left out: {why}",
+                                        d.name,
+                                        i + 1
+                                    ));
+                                    return None;
+                                }
+                            }
                         }
                         TileContent::Text { text, style } => {
                             m.push(("text".to_owned(), s(text)));
@@ -1251,7 +1314,8 @@ fn optional_list<'a>(v: &'a JsonValue, key: &str) -> Result<&'a [JsonValue]> {
 /// left out; the returned notes name each such tile and why.
 pub(crate) fn read_dashboards(doc: &JsonValue, file: &mut ProjectFile) -> Result<Vec<String>> {
     let mut notes = Vec::new();
-    for d in optional_list(doc, "dashboards")? {
+    let saved = optional_list(doc, "dashboards")?;
+    for d in saved {
         let text = |key: &str| {
             member(d, key)?
                 .as_str()
@@ -1328,7 +1392,13 @@ pub(crate) fn read_dashboards(doc: &JsonValue, file: &mut ProjectFile) -> Result
             };
             tiles.push(DashboardTile { id: tile_id, area, content });
         }
-        let dashboard = Dashboard { id, name: text("name")?, grid_columns, tiles, filters, switchers };
+        let mut dashboard = Dashboard { id, name: text("name")?, grid_columns, tiles, filters, switchers };
+        // Versions up to 1.0.0 could give two dashboards one id.
+        if file.dashboard(&dashboard.id).is_some() {
+            let taken = |id: &str| saved.iter().any(|d| d.get("id").and_then(JsonValue::as_str) == Some(id));
+            let id = (1..).map(|i| format!("dashboard-{i}")).find(|id| !taken(id) && file.dashboard(&DashboardId(id.clone())).is_none());
+            dashboard.id = DashboardId(id.expect("there are fewer dashboards than ids"));
+        }
         let end = file.dashboards.len();
         file.insert_dashboard(end, dashboard)?;
     }
@@ -1801,7 +1871,7 @@ mod tests {
         let s = dash.switched_report(&graph, &t);
         let SavedReport::Graph { spec } = &s.report else { panic!() };
         assert_eq!((spec.encoding.y.clone(), spec.encoding.color.clone()), (sv(&["x"]), Some("x".to_owned())));
-        assert_eq!(Dashboard::unswitched_report(&s.report, &t, &s.applied), graph);
+        assert_eq!(Dashboard::unswitched_report(&s.report, &t, &s.applied, &graph), graph);
         // A report's own filter is not switched; its request is.
         let scoped = distribution(2).with_scope(crate::ReportScope {
             filter: vec![FilterCondition::Range { column: "y".into(), min: 0.0, max: 9.0 }],
@@ -1810,11 +1880,35 @@ mod tests {
         let s = dash.switched_report(&scoped, &t);
         assert_eq!(s.report.unscoped(), &distribution(1));
         assert_eq!(s.report.scope(), scoped.scope());
-        assert_eq!(Dashboard::unswitched_report(&s.report, &t, &s.applied), scoped);
+        assert_eq!(Dashboard::unswitched_report(&s.report, &t, &s.applied, &scoped), scoped);
         // Nothing to substitute: missing columns, or the same column.
         assert!(substitute_column(&distribution(2), &t, "y", "nope").is_none());
         assert!(substitute_column(&distribution(2), &t, "x", "y").is_none(), "does not read x");
         assert!(substitute_column(&distribution(2), &t, "y", "y").is_none());
+        // A logistic model on y keeps its event level once switched back.
+        let mut request = crate::GlmRequest {
+            response: 2,
+            predictors: vec![0],
+            family: stat_discrete::Family::Binomial,
+            link: None,
+            event: Some("6.2".into()),
+            effects: Vec::new(),
+            splines: Vec::new(),
+            slices: None,
+            slopes: None,
+        };
+        let glm = SavedReport::Glm { request: request.clone(), profilers: crate::ProfilerOptions::default() };
+        let s = dash.switched_report(&glm, &t);
+        let SavedReport::Glm { request: shown, profilers } = &s.report else { panic!() };
+        assert_eq!((shown.response, shown.event.as_deref()), (1, None), "a switched response has no event");
+        let mut edited = shown.clone();
+        edited.slices = Some(stat_linear::marginal::PairAdjust::Holm);
+        let edited = SavedReport::Glm { request: edited, profilers: *profilers };
+        request.slices = Some(stat_linear::marginal::PairAdjust::Holm);
+        assert_eq!(
+            Dashboard::unswitched_report(&edited, &t, &s.applied, &glm),
+            SavedReport::Glm { request, profilers: crate::ProfilerOptions::default() }
+        );
     }
 
     #[test]

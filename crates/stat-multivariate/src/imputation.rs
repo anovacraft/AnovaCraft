@@ -76,7 +76,7 @@ use stat_core::rng::Rng;
 use stat_core::summation::sum_iter;
 use stat_core::{Matrix, Result, StatError, svd};
 
-use crate::spd::{cholesky, forward};
+use crate::spd::{backward, cholesky, forward};
 
 fn invalid(message: impl Into<String>) -> StatError {
     StatError::InvalidArgument { message: message.into() }
@@ -294,17 +294,6 @@ fn conditional(missing: &[bool], sigma: &[Vec<f64>]) -> Result<Conditional> {
     Ok(Conditional { obs, mis, l, b, c })
 }
 
-/// Solve `Lᵀ x = z` (back substitution).
-fn backward(l: &[Vec<f64>], z: &[f64]) -> Vec<f64> {
-    let n = z.len();
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let s: f64 = (i + 1..n).map(|k| l[k][i] * x[k]).sum();
-        x[i] = (z[i] - s) / l[i][i];
-    }
-    x
-}
-
 /// Estimate a multivariate normal mean and covariance from incomplete rows
 /// by the EM algorithm and impute each missing value by its conditional
 /// mean (see the [module documentation](self)).
@@ -359,10 +348,13 @@ pub fn em_normal(data: &[Vec<f64>], options: &EmOptions) -> Result<EmImputation>
                     * (cond.obs.len() as f64 * (2.0 * std::f64::consts::PI).ln()
                         + log_det
                         + z.iter().map(|v| v * v).sum::<f64>());
+                // Moments about the current mean: uncentred sums cancel
+                // when a mean is large beside its SD.
+                let xc: Vec<f64> = x.iter().zip(&mean).map(|(v, m)| v - m).collect();
                 for a in 0..p {
-                    t1[a] += x[a];
+                    t1[a] += xc[a];
                     for b in a..p {
-                        t2[a][b] += x[a] * x[b];
+                        t2[a][b] += xc[a] * xc[b];
                     }
                 }
                 for (ia, &ma) in cond.mis.iter().enumerate() {
@@ -375,11 +367,12 @@ pub fn em_normal(data: &[Vec<f64>], options: &EmOptions) -> Result<EmImputation>
             }
         }
         log_likelihood.push(ll);
-        let new_mean: Vec<f64> = t1.iter().map(|t| t / n).collect();
+        let shift: Vec<f64> = t1.iter().map(|t| t / n).collect();
+        let new_mean: Vec<f64> = mean.iter().zip(&shift).map(|(m, d)| m + d).collect();
         let mut new_sigma = vec![vec![0.0; p]; p];
         for a in 0..p {
             for b in a..p {
-                let s = t2[a][b] / n - new_mean[a] * new_mean[b];
+                let s = t2[a][b] / n - shift[a] * shift[b];
                 new_sigma[a][b] = s;
                 new_sigma[b][a] = s;
             }
@@ -552,7 +545,9 @@ pub fn svd_impute(data: &[Vec<f64>], options: &SvdOptions) -> Result<SvdImputati
             s.singular_values.iter().take(k).map(|&v| (v - options.shrinkage).max(0.0)).collect()
         };
         let mut num = 0.0;
-        let den = sum_iter(z.iter().flatten().map(|v| v * v));
+        // Relative to the spread about the column means: an uncentred sum
+        // grows with a column's offset and stopped the search early.
+        let den = sum_iter(centred.iter().flatten().map(|v| v * v));
         for &(i, j) in &missing {
             let fit = means[j] + (0..d.len()).map(|k| s.u.col(k)[i] * d[k] * s.v.col(k)[j]).sum::<f64>();
             num += (fit - z[i][j]).powi(2);
@@ -797,6 +792,20 @@ mod tests {
         assert!(close(fit.covariance[0][1], cxy, 1e-12));
     }
 
+    /// A mean of 10⁶ beside an SD of 10⁻²: the covariance is still the
+    /// centred estimate (E[xx'] − mean² lost every digit).
+    #[test]
+    fn em_covariance_with_a_large_mean() {
+        let base = [vec![1.0, 2.0], vec![2.0, 3.5], vec![4.0, 3.0], vec![5.0, 7.0], vec![3.0, NAN]];
+        let data: Vec<Vec<f64>> = base.iter().map(|r| vec![1e6 + 0.01 * r[0], r[1]]).collect();
+        let fit = em_normal(&data, &EmOptions::default()).unwrap();
+        let reference = em_normal(&base, &EmOptions::default()).unwrap();
+        assert!(fit.converged);
+        assert!(close(fit.covariance[0][0], 1e-4 * reference.covariance[0][0], 1e-6), "{:?}", fit.covariance);
+        assert!(close(fit.covariance[0][1], 1e-2 * reference.covariance[0][1], 1e-6), "{:?}", fit.covariance);
+        assert!(close(fit.completed[4][1], reference.completed[4][1], 1e-6));
+    }
+
     #[test]
     fn em_refuses_constant_and_collinear_columns() {
         assert!(em_normal(&[vec![1.0, 2.0], vec![1.0, 3.0], vec![1.0, NAN]], &EmOptions::default()).is_err());
@@ -861,6 +870,32 @@ mod tests {
             assert!(close(*s, *m, 1e-6));
         }
         assert_ne!(hard.completed, soft.completed);
+    }
+
+    /// Adding a constant to a column moves its fills by that constant; the
+    /// stopping rule used an uncentred sum, so a large offset stopped the
+    /// search after a step or two.
+    #[test]
+    fn svd_fills_do_not_depend_on_a_column_offset() {
+        let (_, holes) = low_rank(60, 5);
+        let mut rng = Rng::new(3);
+        let noisy: Vec<Vec<f64>> =
+            holes.iter().map(|r| r.iter().map(|x| x + 0.3 * rng.normal()).collect()).collect();
+        for standardize in [false, true] {
+            let o = SvdOptions { rank: 1, standardize, ..SvdOptions::default() };
+            let plain = svd_impute(&noisy, &o).unwrap();
+            let shifted: Vec<Vec<f64>> =
+                noisy.iter().map(|r| r.iter().enumerate().map(|(j, x)| if j == 0 { x + 1e6 } else { *x }).collect()).collect();
+            let moved = svd_impute(&shifted, &o).unwrap();
+            for (i, row) in noisy.iter().enumerate() {
+                for (j, x) in row.iter().enumerate() {
+                    if x.is_nan() {
+                        let back = moved.completed[i][j] - if j == 0 { 1e6 } else { 0.0 };
+                        assert!((back - plain.completed[i][j]).abs() < 1e-4, "{standardize} {i},{j}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

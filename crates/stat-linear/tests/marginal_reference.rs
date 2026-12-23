@@ -142,6 +142,7 @@ const Y: [f64; 20] = [
 ];
 
 fn close(a: f64, b: f64, tol: f64) {
+    stat_core::accuracy::record_value(file!(), "value", a, b, tol * (1.0 + b.abs()));
     assert!((a - b).abs() <= tol * (1.0 + b.abs()), "{a} vs {b}");
 }
 
@@ -240,4 +241,30 @@ fn slopes_match_emtrends() {
     let f = fit_linear_model(&x, &Y, &options).unwrap();
     let t = effect_tests(&m.design, &x, &Y, &f, &options).unwrap();
     close(t[2].f_statistic.unwrap(), EQUAL_SLOPES_F[0], 1e-9);
+}
+
+/// Slopes per group with an x³ term: the slope at the mean is the same
+/// whether x is stored as is or offset by 2010 (a year), since the model's
+/// powers are centred. The 3-point difference used a step of 10⁻³|x̄|,
+/// about 2 for years, and was off by b₃h².
+#[test]
+fn slopes_with_a_cubic_term_do_not_depend_on_an_offset() {
+    let a = labels(&A);
+    let shifted: Vec<f64> = Z.iter().map(|z| z + 2010.0).collect();
+    let effects = [vec![(0, 1)], vec![(1, 1)], vec![(1, 3)], vec![(0, 1), (1, 1)]];
+    let slopes = |z: &[f64]| {
+        let preds = [
+            Predictor { name: "A", values: PredictorValues::Categorical(&a) },
+            Predictor { name: "z", values: PredictorValues::Continuous(z) },
+        ];
+        let m = fit(&preds, &effects);
+        let inf = WaldInference { beta: &m.beta, covariance: &m.cov, df: Some(m.df) };
+        let s = group_slopes(&m.design, &inf, 0, 1, PairAdjust::None, 0.95).unwrap();
+        s.slopes.iter().map(|e| (e.estimate, e.std_error)).collect::<Vec<_>>()
+    };
+    let (plain, offset) = (slopes(&Z), slopes(&shifted));
+    for ((e0, s0), (e1, s1)) in plain.iter().zip(&offset) {
+        assert!((e0 - e1).abs() <= 1e-6 * (1.0 + e0.abs()), "{e0} vs {e1}");
+        assert!((s0 - s1).abs() <= 1e-6 * s0, "{s0} vs {s1}");
+    }
 }

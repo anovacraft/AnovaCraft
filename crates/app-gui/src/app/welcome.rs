@@ -29,11 +29,11 @@ pub(super) enum Task {
     Describe,
     /// Compare ▸ Two or more groups.
     CompareGroups,
-    /// Model ▸ Linear model.
+    /// Model ▸ Linear models ▸ Linear model.
     FitModel,
-    /// Quality ▸ Control chart.
+    /// Quality ▸ Control charts ▸ Control chart.
     ControlChart,
-    /// Series and Signals ▸ Exponential smoothing.
+    /// Series and Signals ▸ Forecasting models ▸ Exponential smoothing.
     Forecast,
     /// A design from the Design menu (no data needed).
     Design(DesignChoice),
@@ -250,7 +250,7 @@ fn detail(ui: &egui::Ui, text: impl Into<String>) -> RichText {
 /// A section heading with an optional faint note after it.
 fn heading(ui: &mut egui::Ui, text: &str, note: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(text).strong().size(14.0 * theme::text_scale(ui)));
+        ui.label(theme::section_text(ui, text));
         if !note.is_empty() {
             ui.label(detail(ui, note));
         }
@@ -289,10 +289,15 @@ pub(super) fn recent_lines(path: &Path, details: Option<&RecentDetails>) -> (Str
             None,
         ),
         Some(RecentContents::Project { tables, notes }) => {
-            let noun = if is_project { ("table", "tables") } else { ("sheet", "sheets") };
+            let is_transport = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xpt"));
+            let noun = match (is_project, is_transport) {
+                (true, _) => ("table", "tables"),
+                (false, true) => ("data set", "data sets"),
+                (false, false) => ("sheet", "sheets"),
+            };
             let mut meta = format!("{}: {}", count(tables.len(), noun.0, noun.1), tables.join(", "));
             if !is_project {
-                meta.insert_str(0, "Workbook, ");
+                meta.insert_str(0, if is_transport { "SAS transport library, " } else { "Workbook, " });
             }
             let notes = is_project.then(|| if notes.is_empty() { String::new() } else { format!("“{notes}”") });
             (meta, notes)
@@ -400,7 +405,7 @@ fn start_box(ui: &mut egui::Ui, colors: &Colors, width: f32, actions: &mut Vec<A
             {
                 actions.push(Action::NewTable);
             }
-            let open_detail = format!("Projects (.acraft), CSV, Excel and JSON files  ·  {open_keys}");
+            let open_detail = format!("Projects, CSV, Excel, JSON, Parquet, Stata, SAS  ·  {open_keys}");
             if tile(ui, colors, false, Icon::FolderOpen, ("Open a file or project…", None), &open_detail, inner)
                 .clicked()
             {
@@ -425,6 +430,15 @@ fn start_box(ui: &mut egui::Ui, colors: &Colors, width: f32, actions: &mut Vec<A
                         .clicked()
                     {
                         actions.push(Action::OpenOfKind(file_io::FileKind::Workbook));
+                    }
+                    if chip(ui, Icon::Table, "Parquet, Stata, SAS")
+                        .on_hover_text(
+                            "Apache Parquet (.parquet), Stata (.dta) or SAS transport (.xpt) files; Stata value \
+                             labels are kept",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::OpenOfKind(file_io::FileKind::Statistics));
                     }
                     if chip(ui, Icon::Database, "Database…")
                         .on_hover_text(
@@ -479,9 +493,13 @@ fn recent_box(ui: &mut egui::Ui, colors: &Colors, width: f32, data: &WelcomeData
         .show(ui, |ui| {
             ui.set_width(width - 8.0);
             if data.recent.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new("Projects and files you open or save are listed here.").weak());
-                ui.add_space(6.0);
+                // Lined up with the text of the Start box's entries beside it.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("None yet: projects and files you open or save appear here").weak());
+                });
+                ui.add_space(8.0);
                 return;
             }
             let shown = if show_all { data.recent.len() } else { data.recent.len().min(RECENT_SHOWN) };
@@ -513,59 +531,126 @@ fn recent_box(ui: &mut egui::Ui, colors: &Colors, width: f32, data: &WelcomeData
 /// by group.
 fn design_list(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(260.0);
-    // Entries look like a menu's.
-    ui.style_mut().visuals.button_frame = false;
-    let mut pick = |ui: &mut egui::Ui, label: String, choice: DesignChoice| {
-        if ui.button(label).clicked() {
-            actions.push(Action::StartTask(Task::Design(choice)));
-            ui.memory_mut(egui::Memory::close_popup);
+    // Entries are menu rows: the row under the pointer is filled, its text white.
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+        let mut pick = |ui: &mut egui::Ui, label: String, choice: DesignChoice| {
+            if ui.add(crate::menus::MenuRow::new(label)).clicked() {
+                actions.push(Action::StartTask(Task::Design(choice)));
+                ui.memory_mut(egui::Memory::close_popup);
+            }
+        };
+        for (group, kinds) in DESIGN_GROUPS {
+            list_group_heading(ui, group);
+            for &i in kinds {
+                pick(ui, format!("{}…", crate::design_dialog::KIND_NAMES[i]), DesignChoice::Kind(i));
+            }
+            if group == "Optimal" {
+                pick(ui, "Split-plot (hard-to-change factors)…".to_owned(), DesignChoice::SplitPlot);
+            }
         }
-    };
-    for (group, kinds) in DESIGN_GROUPS {
-        ui.label(RichText::new(group).weak().small());
-        for &i in kinds {
-            pick(ui, format!("{}…", crate::design_dialog::KIND_NAMES[i]), DesignChoice::Kind(i));
-        }
-        if group == "Optimal" {
-            pick(ui, "Split-plot (hard-to-change factors)…".to_owned(), DesignChoice::SplitPlot);
-        }
+        list_group_heading(ui, "Mixture");
+        pick(ui, "Simplex lattice…".to_owned(), DesignChoice::Mixture(false));
+        pick(ui, "Simplex centroid…".to_owned(), DesignChoice::Mixture(true));
+        pick(ui, "Extreme vertices…".to_owned(), DesignChoice::ExtremeVertices);
+    });
+}
+
+/// A small grey heading over a group of entries in a start-page list.
+fn list_group_heading(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.label(RichText::new(text).weak().small());
+    });
+}
+
+/// A folding group's header row in a start-page list: a chevron that turns
+/// as the group opens, then `label`; under the pointer the row is filled as
+/// a menu row is, its text and chevron white. Screen readers (and tests)
+/// see a collapsing header named `label`.
+fn fold_row(ui: &mut egui::Ui, openness: f32, label: &str) -> egui::Response {
+    let pad = ui.spacing().button_padding;
+    let chevron = 14.0 * theme::text_scale(ui);
+    let gap = 4.0 * theme::text_scale(ui);
+    let galley = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let width = pad.x * 2.0 + chevron + gap + galley.size().x;
+    let height = (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_at_least(egui::vec2(width, height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, galley.text()));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        let lit = response.hovered() || response.has_focus();
+        let color = if lit {
+            ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+            visuals.text_color()
+        } else {
+            ui.visuals().text_color()
+        };
+        let mark = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pad.x, rect.center().y - chevron / 2.0),
+            egui::vec2(chevron, chevron),
+        );
+        theme::paint_chevron(ui.painter(), mark, openness, color);
+        let text_pos = egui::pos2(mark.right() + gap, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(text_pos, galley, color);
     }
-    ui.label(RichText::new("Mixture").weak().small());
-    pick(ui, "Simplex lattice…".to_owned(), DesignChoice::Mixture(false));
-    pick(ui, "Simplex centroid…".to_owned(), DesignChoice::Mixture(true));
-    pick(ui, "Extreme vertices…".to_owned(), DesignChoice::ExtremeVertices);
+    response
+}
+
+/// A folding group of a start-page list: [`fold_row`], then (while open)
+/// `body` indented under the label.
+fn fold_group(ui: &mut egui::Ui, id: egui::Id, label: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let header = fold_row(ui, state.openness(ui.ctx()), label);
+    if header.clicked() {
+        state.toggle(ui);
+    }
+    let indent = (14.0 + 4.0) * theme::text_scale(ui);
+    state.show_body_unindented(ui, |ui| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin { left: indent.round() as i8, ..egui::Margin::ZERO })
+            .show(ui, |ui| ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), body));
+    });
+    state.store(ui.ctx());
 }
 
 /// The sample list under "Sample data": one folding group per topic, then
 /// the sample projects.
 fn sample_list(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(420.0);
-    ui.style_mut().visuals.button_frame = false;
+    // Entries are menu rows: the row under the pointer is filled, its text white.
     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-        let catalog = app_model::sample::catalog();
-        for topic in app_model::sample::SampleTopic::ALL {
-            let n_topic = catalog.iter().filter(|s| s.topic == topic).count();
-            egui::CollapsingHeader::new(format!("{} ({n_topic})", topic.label()))
-                .id_salt(("start_samples", topic.label()))
-                .show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+            let catalog = app_model::sample::catalog();
+            for topic in app_model::sample::SampleTopic::ALL {
+                let n_topic = catalog.iter().filter(|s| s.topic == topic).count();
+                let id = ui.make_persistent_id(("start_samples", topic.label()));
+                fold_group(ui, id, &format!("{} ({n_topic})", topic.label()), |ui| {
                     for (n, info) in catalog.iter().enumerate().filter(|(_, s)| s.topic == topic) {
                         let (dataset, uses) = info.name.split_once(" — ").unwrap_or((info.name, ""));
                         let label = if uses.is_empty() { dataset.to_owned() } else { format!("{dataset} — {uses}") };
-                        if ui.button(label).on_hover_text(info.description).clicked() {
+                        if ui.add(crate::menus::MenuRow::new(label)).on_hover_text(info.description).clicked() {
                             actions.push(Action::OpenSample(n));
                             ui.memory_mut(egui::Memory::close_popup);
                         }
                     }
                 });
-        }
-        egui::CollapsingHeader::new("Projects").id_salt("start_sample_projects").show(ui, |ui| {
-            for (n, info) in app_model::sample::project_samples().iter().enumerate() {
-                if ui.button(info.name).on_hover_text(info.description).clicked() {
-                    actions.push(Action::OpenProjectSample(n));
-                    ui.memory_mut(egui::Memory::close_popup);
-                }
             }
+            let id = ui.make_persistent_id("start_sample_projects");
+            fold_group(ui, id, "Projects", |ui| {
+                for (n, info) in app_model::sample::project_samples().iter().enumerate() {
+                    if ui.add(crate::menus::MenuRow::new(info.name)).on_hover_text(info.description).clicked() {
+                        actions.push(Action::OpenProjectSample(n));
+                        ui.memory_mut(egui::Memory::close_popup);
+                    }
+                }
+            });
         });
+        crate::dialog_kit::overflow_cues(ui);
     });
 }
 
@@ -578,31 +663,37 @@ fn popup_under(ui: &mut egui::Ui, response: &egui::Response, id: egui::Id, conte
     // Above the button when there is not room for the list below it.
     let room_below = ui.ctx().screen_rect().bottom() - response.rect.bottom();
     let side = if room_below < 320.0 { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below };
-    egui::popup::popup_above_or_below_widget(
-        ui,
-        id,
-        response,
-        side,
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        contents,
-    );
+    let _look = crate::menus::MenuLook::begin(ui.ctx());
+    crate::menus::with_panel_look(ui, |ui| {
+        egui::popup::popup_above_or_below_widget(
+            ui,
+            id,
+            response,
+            side,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                crate::menus::contents(ui);
+                contents(ui);
+            },
+        )
+    });
 }
 
 /// The "What do you want to do?" grid of six tasks.
 fn task_grid(ui: &mut egui::Ui, colors: &Colors, width: f32, actions: &mut Vec<Action>) {
-    heading(ui, "What do you want to do?", "Each opens its dialog; with no table open it asks for data first");
+    heading(ui, "What do you want to do?", "Each opens its dialog");
     let tasks: [(Task, Icon, &str, Option<&str>); 6] = [
         (Task::Describe, Icon::ChartColumn, "Describe ▸ Distribution", None),
         (Task::CompareGroups, Icon::ChartCandlestick, "Compare ▸ Two or more groups", None),
-        (Task::FitModel, Icon::ChartScatter, "Model ▸ Linear model", None),
-        (Task::ControlChart, Icon::Activity, "Quality ▸ Control chart", None),
+        (Task::FitModel, Icon::ChartScatter, "Model ▸ Linear models ▸ Linear model", None),
+        (Task::ControlChart, Icon::Activity, "Quality ▸ Control charts ▸ Control chart", None),
         (
             Task::Design(DesignChoice::Kind(0)),
             Icon::FlaskConical,
             "Design ▸ Screening, factorial and more",
             Some("no data needed"),
         ),
-        (Task::Forecast, Icon::ChartLine, "Series and Signals ▸ Exponential smoothing", None),
+        (Task::Forecast, Icon::ChartLine, "Series and Signals ▸ Forecasting models ▸ Exponential smoothing", None),
     ];
     let gap = 10.0;
     let columns = if width > 620.0 {
@@ -664,31 +755,46 @@ fn learn_row(ui: &mut egui::Ui, colors: &Colors, width: f32, actions: &mut Vec<A
         .inner
     };
     let mut below = false;
-    ui.horizontal_top(|ui| {
-        let start = ui.cursor().left();
+    // The buttons wrap to a second line where the page is too narrow for them.
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
+        // A button that would not fit whole starts the next line instead.
+        let fit = |ui: &mut egui::Ui, needs: f32| {
+            if ui.available_size_before_wrap().x < needs * theme::text_scale(ui) {
+                ui.end_row();
+            }
+        };
         let samples = app_model::sample::catalog().len();
-        let response = big_button(ui, Icon::Table, "Sample data", &format!("{samples} datasets, each with a report"));
+        let response = big_button(ui, Icon::Table, "Sample data", &format!("{samples} datasets with reports"));
         popup_under(
             ui,
             &response.on_hover_text("Open a sample dataset by topic"),
             egui::Id::new("start_samples"),
             |ui| sample_list(ui, actions),
         );
+        fit(ui, 140.0);
+        if big_button(ui, Icon::BookOpen, "Ask the manual", "")
+            .on_hover_text("Type a question in your own words and read the parts of the manuals that answer it")
+            .clicked()
+        {
+            actions.push(Action::AskManual);
+        }
+        fit(ui, 140.0);
         if big_button(ui, Icon::BookOpen, "Quick guide", "")
             .on_hover_text("Every menu item in plain language, as a PDF in your PDF viewer")
             .clicked()
         {
             actions.push(Action::OpenManual(super::manuals::Manual::QuickGuide));
         }
+        fit(ui, 170.0);
         if big_button(ui, Icon::BookOpen, "Reference manual", "")
             .on_hover_text("The full manual with every option and formula, as a PDF in your PDF viewer")
             .clicked()
         {
             actions.push(Action::OpenManual(super::manuals::Manual::Reference));
         }
-        let used = ui.cursor().left() - start;
-        // Beside the buttons when there is room for it, else on a line of its own.
-        let room = width - used - 20.0;
+        // Beside the buttons (on the line they end on) when there is room
+        // for it, else on a line of its own.
+        let room = ui.available_size_before_wrap().x - 28.0;
         if room >= 280.0 {
             tip_box(ui, colors, room, tip, tip_id);
         } else {
@@ -727,11 +833,12 @@ fn tip_box(ui: &mut egui::Ui, colors: &Colors, width: f32, tip: usize, tip_id: e
     );
 }
 
-/// The start page.
-pub(super) fn welcome_page(ui: &mut egui::Ui, data: &WelcomeData, actions: &mut Vec<Action>) {
+/// The start page. Returns how far it runs past the bottom of the pane (0
+/// when it fits), for [`StatsApp::fit_window_to_start_page`].
+pub(super) fn welcome_page(ui: &mut egui::Ui, data: &WelcomeData, actions: &mut Vec<Action>) -> f32 {
     let colors = Colors::of(ui);
     let scale = theme::text_scale(ui);
-    egui::ScrollArea::vertical().id_salt("welcome_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    let shown = egui::ScrollArea::vertical().id_salt("welcome_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let width = (ui.available_width() - 32.0).min(PAGE_WIDTH * scale).max(280.0);
         let margin = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.horizontal(|ui| {
@@ -739,7 +846,7 @@ pub(super) fn welcome_page(ui: &mut egui::Ui, data: &WelcomeData, actions: &mut 
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.add_space(22.0);
-                ui.label(RichText::new("AnovaCraft").size(26.0 * scale).strong());
+                ui.label(RichText::new("AnovaCraft").font(theme::strong_font(ui, 28.0 * scale)));
                 ui.label(
                     RichText::new("Start a table, pick up where you left off, or choose what you want to do.").weak(),
                 );
@@ -772,6 +879,64 @@ pub(super) fn welcome_page(ui: &mut egui::Ui, data: &WelcomeData, actions: &mut 
             });
         });
     });
+    (shown.content_size.y - shown.inner_rect.height()).max(0.0)
+}
+
+/// Frames of the application's first opening during which the window may
+/// still grow to show the whole start page.
+const START_FIT_PASSES: u64 = 8;
+
+/// Room left on the screen above and below a window grown to fit the start
+/// page (the menu bar, the Dock or the taskbar).
+const SCREEN_ROOM: f32 = 100.0;
+
+impl StatsApp {
+    /// On the application's first opening, grow the window just enough to
+    /// show the whole start page, which runs `overflow` points past the
+    /// bottom of the pane: its height varies with the tip of the day and
+    /// the recent files, and a window that cut off its last few points would
+    /// open with a sliver to scroll. Never past the screen (less room for
+    /// the menu bar and Dock or taskbar), never when maximized or in full
+    /// screen, and only in the first frames: a window resized later, or a
+    /// start page shown again after closing every table, is left as it is.
+    pub(super) fn fit_window_to_start_page(&mut self, ctx: &egui::Context, overflow: f32) {
+        self.start_page_overflow = overflow;
+        if self.start_page_fitted {
+            return;
+        }
+        if ctx.cumulative_pass_nr() > START_FIT_PASSES {
+            self.start_page_fitted = true;
+            return;
+        }
+        if overflow <= 0.5 {
+            return;
+        }
+        let (inner, monitor, maximized, fullscreen) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.monitor_size, v.maximized, v.fullscreen)
+        });
+        if maximized == Some(true) || fullscreen == Some(true) {
+            self.start_page_fitted = true;
+            return;
+        }
+        let size = inner.map_or_else(|| ctx.screen_rect().size(), |r| r.size());
+        let mut height = (size.y + overflow).ceil() + 1.0;
+        if let Some(screen) = monitor.filter(|m| m.y > 0.0) {
+            height = height.min((screen.y - SCREEN_ROOM).max(size.y));
+        }
+        if height > size.y + 0.5 {
+            // Asked again each frame until the window has grown; the same size
+            // each time, as it is measured from the same window.
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size.x, height)));
+        }
+    }
+
+    /// How far the start page ran past the bottom of the window when last
+    /// drawn, for tests.
+    #[cfg(test)]
+    pub(crate) fn start_page_overflow(&self) -> f32 {
+        self.start_page_overflow
+    }
 }
 
 impl StatsApp {
@@ -934,6 +1099,10 @@ mod tests {
             contents: RecentContents::Project { tables: vec!["A".into(), "B".into()], notes: String::new() },
         };
         assert_eq!(recent_lines(Path::new("/p/book.xlsx"), Some(&workbook)).0, "Workbook, 2 sheets: A, B");
+        assert_eq!(
+            recent_lines(Path::new("/p/lib.XPT"), Some(&workbook)).0,
+            "SAS transport library, 2 data sets: A, B"
+        );
         // Files remembered before details were kept show their folder.
         assert_eq!(recent_lines(Path::new("/p/old.csv"), None), ("/p".to_owned(), None));
         assert_eq!(count_grouped(1_234_567, "row", "rows"), "1,234,567 rows");

@@ -140,11 +140,10 @@ impl ItemAnalysisReport {
         if let Some(c) = request.reversed.iter().find(|c| !request.items.contains(c)) {
             return Err(invalid(format!("reversed column {c} is not one of the items")));
         }
-        if let Some((low, high)) = request.scale {
-            if !(low.is_finite() && high.is_finite() && low < high) {
+        if let Some((low, high)) = request.scale
+            && !(low.is_finite() && high.is_finite() && low < high) {
                 return Err(invalid("the scale's low end must be below its high end"));
             }
-        }
         let mut names = Vec::new();
         let mut values = Vec::new();
         for &i in &request.items {

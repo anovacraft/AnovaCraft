@@ -46,9 +46,15 @@ pub fn parse(text: &str) -> Result<Vec<Vec<String>>> {
             let width = r.first().map_or(0, Vec::len);
             width > 1 && r.iter().all(|f| f.len() == width)
         });
+        let lines = || text.lines().map(|l| vec![l.to_owned()]).collect();
         match comma {
             Some(rows) => rows,
-            None => text.lines().map(|l| vec![l.to_owned()]).collect(),
+            // One column whose cells were quoted on copy (a quote or a line
+            // break inside): read the quotes as a tab-separated record would.
+            None if text.lines().any(|l| l.starts_with('"')) && quoted_cells_close(text) => {
+                parse_records(text, '\t').unwrap_or_else(|_| lines())
+            }
+            None => lines(),
         }
     };
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -279,9 +285,61 @@ fn invalid(message: impl Into<String>) -> StatError {
     StatError::InvalidArgument { message: message.into() }
 }
 
+/// Whether every line of `text` that opens with a quote holds one quoted
+/// cell that closes at the end of a line (`""` standing for a quote
+/// inside), so plain text such as `"Best" seller` is not read as quoted.
+fn quoted_cells_close(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    let mut line_start = true;
+    while let Some(c) = chars.next() {
+        if line_start && c == '"' {
+            loop {
+                match chars.next() {
+                    None => return false,
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        chars.next();
+                    }
+                    Some('"') => break,
+                    Some(_) => {}
+                }
+            }
+            match chars.next() {
+                None => return true,
+                Some('\n') => {}
+                Some('\r') if matches!(chars.peek(), Some('\n') | None) => {
+                    chars.next();
+                }
+                Some(_) => return false,
+            }
+            line_start = true;
+        } else {
+            line_start = c == '\n';
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One copied column whose cells hold a quote or a line break pastes
+    /// back as the same cells, not as quoted text split over rows.
+    #[test]
+    fn one_column_with_quotes_and_line_breaks_round_trips() {
+        let cells = vec!["He said \"hi\"".to_owned(), "plain".to_owned(), "two\nlines".to_owned()];
+        let t = DataTable::new("t", vec![Column::text("note", cells.clone())]).unwrap();
+        let text = copy_text(&t, &[0, 1, 2], &[0], false);
+        let rows = parse(&text).unwrap();
+        assert_eq!(rows, cells.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>());
+        // Plain lines still paste one per row.
+        assert_eq!(parse("a\nb").unwrap(), [vec!["a".to_owned()], vec!["b".to_owned()]]);
+        // Text that only opens with a quote keeps its quotes.
+        assert_eq!(
+            parse("\"Best\" seller\nnext").unwrap(),
+            [vec!["\"Best\" seller".to_owned()], vec!["next".to_owned()]]
+        );
+    }
     use crate::editing::EditHistory;
     use stat_data::{ColumnData, RowStateManager, SelectionMode};
 

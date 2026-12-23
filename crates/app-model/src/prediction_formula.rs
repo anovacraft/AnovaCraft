@@ -15,21 +15,23 @@
 //!   for several factors, on the levels joined by a tab), giving each level
 //!   combination its effective coefficient `Σ bⱼ cⱼ` under the design's
 //!   coding (reference or sum-to-zero), times the effect's continuous part.
-//!   A level the model was not fitted to falls to `0.0 / 0.0` (NaN), which
-//!   makes that row's prediction missing without an evaluation error.
+//!   A level the model was not fitted to falls to `missing_number()` (NaN),
+//!   which makes that row's prediction missing without an evaluation error.
 //!
 //! Effects whose coefficients are all exactly zero (e.g. predictors a lasso
 //! dropped) are left out. The mean is the inverse link of `η`: `logistic(η)`
 //! for the logit link, `exp(η)` for the log link. Coefficients are written
-//! with every digit needed to read back the same `f64`, so the formula
-//! reproduces the model's predictions to rounding.
+//! with the digits needed to read back the same `f64`, so the formula
+//! reproduces the model's predictions to rounding; they are first rounded to
+//! 15 significant digits ([`crate::script_text::coefficient`]) so that
+//! last-bit noise does not show.
 
 use stat_core::{Result, StatError};
 use stat_data::{ColumnKind, DataTable};
 use stat_linear::{CategoricalCoding, ModelDesign, TermKind};
 
 use crate::formula::column_reference;
-use crate::script_text::{number, string};
+use crate::script_text::{coefficient, number, string};
 
 /// Most level combinations one effect may list.
 const MAX_COMBINATIONS: usize = 5_000;
@@ -64,10 +66,13 @@ pub struct FactorColumn {
 }
 
 impl FactorColumn {
-    /// The stored value's text for level `name` (its code when `name` is a
-    /// value label).
-    fn code<'a>(&'a self, name: &'a str) -> &'a str {
-        self.value_labels.iter().find(|(_, l)| l.as_str() == name).map_or(name, |(c, _)| c.as_str())
+    /// The stored values' text for level `name`: every code labelled
+    /// `name` (models read levels by label, so codes sharing a label are one
+    /// level), or `name` itself when no label matches.
+    fn codes<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
+        let codes: Vec<&str> =
+            self.value_labels.iter().filter(|(_, l)| l.as_str() == name).map(|(c, _)| c.as_str()).collect();
+        if codes.is_empty() { vec![name] } else { codes }
     }
 }
 
@@ -112,7 +117,7 @@ pub fn prediction_formula(
     }
     let centers = design.centers();
     let reference = |i: usize| column_reference(&factors[i].name);
-    let mut lines = vec![number(intercept)];
+    let mut lines = vec![coefficient(intercept)];
     for effect in design.effects() {
         let b = &slopes[effect.columns.clone()];
         if b.iter().all(|&v| v == 0.0) {
@@ -136,7 +141,7 @@ pub fn prediction_formula(
                         format!("bspline({}, {knots}, {degree}, {})", reference(*i), k + 1)
                     }
                 };
-                lines.push(format!("{sign} {} * {call}", number(size)));
+                lines.push(format!("{sign} {} * {call}", coefficient(size)));
             }
             continue;
         }
@@ -151,9 +156,9 @@ pub fn prediction_formula(
                     let base = if effect.is_main() || c == 0.0 {
                         x
                     } else if c > 0.0 {
-                        format!("({x} - {})", number(c))
+                        format!("({x} - {})", coefficient(c))
                     } else {
-                        format!("({x} + {})", number(-c))
+                        format!("({x} + {})", coefficient(-c))
                     };
                     continuous.push(if p == 1 { base } else { format!("{base} ** {p}") });
                 }
@@ -172,7 +177,7 @@ pub fn prediction_formula(
         let continuous = continuous.join(" * ");
         if categorical.is_empty() {
             let (sign, size) = signed(b[0]);
-            lines.push(format!("{sign} {} * {continuous}", number(size)));
+            lines.push(format!("{sign} {} * {continuous}", coefficient(size)));
             continue;
         }
         let combinations: usize = categorical.iter().map(|(_, l)| l.len()).product();
@@ -187,10 +192,18 @@ pub fn prediction_formula(
         let mut cases = Vec::with_capacity(combinations + 1);
         let mut at = vec![0usize; categorical.len()];
         for _ in 0..combinations {
-            let label: Vec<&str> =
-                categorical.iter().zip(&at).map(|((i, l), &k)| factors[*i].code(l[k].as_str())).collect();
-            let coefficient = combination_coefficient(b, &categorical, &at, design.coding());
-            cases.push(format!("{} => {}", string(&label.join("\t")), number(coefficient)));
+            // Every combination of the codes behind each level's label.
+            let mut keys = vec![String::new()];
+            for (n, ((i, l), &k)) in categorical.iter().zip(&at).enumerate() {
+                let codes = factors[*i].codes(l[k].as_str());
+                keys = keys
+                    .iter()
+                    .flat_map(|key| codes.iter().map(move |c| if n == 0 { (*c).to_owned() } else { format!("{key}\t{c}") }))
+                    .collect();
+            }
+            let value = combination_coefficient(b, &categorical, &at, design.coding());
+            let keys: Vec<String> = keys.iter().map(|k| string(k)).collect();
+            cases.push(format!("{} => {}", keys.join(" | "), coefficient(value)));
             // Next combination, the last factor varying fastest.
             for k in (0..at.len()).rev() {
                 at[k] += 1;
@@ -200,9 +213,10 @@ pub fn prediction_formula(
                 at[k] = 0;
             }
         }
-        // NaN, not `missing()`: arithmetic on NaN gives a missing prediction,
-        // while `()` would make the row fail with a type error.
-        cases.push("_ => 0.0 / 0.0".to_owned());
+        // A missing number (NaN), not `missing()`: arithmetic on NaN gives a
+        // missing prediction, while `()` would make the row fail with a type
+        // error.
+        cases.push("_ => missing_number()".to_owned());
         // Short lists on one line, long ones a case per line.
         let switch = if cases.len() <= 4 {
             format!("(switch {key} {{ {} }})", cases.join(", "))
@@ -364,6 +378,29 @@ mod tests {
         assert_matches(&t, &formula, &a.saveable_columns()[0].values);
     }
 
+    /// Codes sharing one value label are one level, and the formula gives
+    /// every one of them that level's value (fix-plan D31, 601).
+    #[test]
+    fn codes_sharing_a_label_are_one_level() {
+        let mut t = mixed_table();
+        let h: Vec<f64> = (0..24).map(|i| f64::from(i % 3) + 1.0).collect();
+        t.replace_column(2, {
+            let mut c = stat_data::Column::numeric("h", h);
+            c.level = stat_data::MeasurementLevel::Nominal;
+            c
+        })
+        .unwrap();
+        let labels = [("1", "A"), ("2", "B"), ("3", "B")].map(|(c, l)| (c.to_owned(), l.to_owned()));
+        t.set_value_labels(2, labels.into_iter().collect()).unwrap();
+        let rows = RowStateManager::new(t.n_rows());
+        let spec =
+            crate::LinearModelSpec { response: 3, predictors: vec![0, 2], effects: Vec::new(), splines: Vec::new() };
+        let a = LinearModelAnalysis::run(&t, &rows, &spec).unwrap();
+        let formula = a.prediction_formula().unwrap();
+        assert!(evaluated(&t, &formula).iter().all(|v| v.is_finite()), "{formula}");
+        assert_matches(&t, &formula, &a.saveable_columns()[0].values);
+    }
+
     #[test]
     fn unknown_levels_are_missing_and_dates_are_refused() {
         let mut t = mixed_table();
@@ -443,5 +480,25 @@ mod tests {
         let sections = a.sections(&crate::report::ReportOptions::default());
         let section = sections.iter().find(|s| s.kind == crate::SectionKind::PredictionFormula).unwrap();
         assert!(matches!(&section.content, crate::SectionContent::Formula(f) if f.contains("text(h)")));
+    }
+
+    /// The catalyst sample's formula reads cleanly: coefficients without
+    /// last-bit noise, and a named missing number for unknown levels.
+    #[test]
+    fn coefficients_read_without_floating_point_noise() {
+        let info = catalog().into_iter().find(|i| i.name.starts_with("Catalyst factorial")).unwrap();
+        let s = (info.build)();
+        let rows = RowStateManager::new(s.table.n_rows());
+        let SavedReport::Linear { spec, .. } = s.reports.iter().find(|r| matches!(r, SavedReport::Linear { .. })).unwrap()
+        else {
+            unreachable!()
+        };
+        let a = LinearModelAnalysis::run(&s.table, &rows, spec).unwrap();
+        let f = a.prediction_formula().unwrap();
+        assert!(f.starts_with("23.564375\n"), "{f}");
+        assert!(f.contains("\"B\" => 1.89,"), "{f}");
+        assert!(f.contains("_ => missing_number()"), "{f}");
+        assert!(!f.contains("0000000") && !f.contains("9999999"), "{f}");
+        assert_matches(&s.table, &f, &a.saveable_columns()[0].values);
     }
 }

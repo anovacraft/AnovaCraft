@@ -90,7 +90,6 @@ pub struct AttributeChartAnalysis {
     phases: Vec<Phase>,
     n_excluded: usize,
     n_missing: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -184,7 +183,6 @@ impl AttributeChartAnalysis {
             counts,
             sizes,
             phases,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -192,12 +190,6 @@ impl AttributeChartAnalysis {
     #[must_use]
     pub fn request(&self) -> &AttributeChartRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion has changed since the chart was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title, e.g. `"p Chart of Defectives"`.
@@ -306,10 +298,11 @@ impl AttributeChartAnalysis {
 
     fn plot(&self, violations: &[RuleViolation]) -> ReportSection {
         let kind = self.request.kind;
+        let at = crate::control_chart::violations_by_point(violations, self.rows.len());
         let points: Vec<ChartPoint> = self
             .points()
             .map(|(i, p)| {
-                let mut rules: Vec<u8> = violations.iter().filter(|v| v.index == i).map(|v| v.rule.number()).collect();
+                let mut rules: Vec<u8> = at[i].iter().map(|v| v.rule.number()).collect();
                 rules.dedup();
                 ChartPoint {
                     sample: i + 1,
@@ -380,9 +373,10 @@ impl AttributeChartAnalysis {
         let mut indices: Vec<usize> = violations.iter().map(|v| v.index).collect();
         indices.dedup();
         let points: Vec<(usize, &stat_quality::AttributePoint)> = self.points().collect();
+        let at = crate::control_chart::violations_by_point(violations, self.rows.len());
         for i in indices {
             let p = points[i].1;
-            let same: Vec<&RuleViolation> = violations.iter().filter(|v| v.index == i).collect();
+            let same: &[&RuleViolation] = &at[i];
             let pattern: Vec<String> = same
                 .iter()
                 .map(|v| match v.rule.number() {
@@ -466,7 +460,6 @@ mod tests {
         let mut ex = RowStateManager::new(30);
         ex.set_excluded([14, 22], true);
         let c = AttributeChartAnalysis::run(&t, &ex, &request).unwrap();
-        assert!(c.is_stale(&rows));
         assert!(matches!(c.sections()[2].content, SectionContent::Note(_) | SectionContent::Table(_)));
     }
 

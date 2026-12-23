@@ -31,7 +31,8 @@
 //! pointwise log likelihood, and posterior predictive replicates.
 
 use crate::diagnostics::{ParameterDiagnostics, diagnose};
-use crate::loo::{LooResult, loo};
+use crate::loo::{LooResult, PointwiseLoo, loo_from_pointwise, pointwise_loo};
+use rayon::prelude::*;
 use crate::nuts::{Chain, NutsSettings, Target, sample};
 use crate::univariate::hpd_from_draws;
 use stat_core::catalog::{Distribution, Family};
@@ -232,6 +233,24 @@ struct GlmTarget<'a> {
     coef: CoefficientPrior,
     sd_prior: ScalePrior,
     sd_scale: f64,
+    /// The terms of each row's log likelihood that depend on the data
+    /// alone ([`data_constants`]), computed once instead of every step.
+    ln_const: Vec<f64>,
+}
+
+/// Per row: `ln C(n, k)` for binomial rows, `ln y!` for counts, 0 for normal.
+fn data_constants(m: &BayesGlmModel, trials: &[f64]) -> Vec<f64> {
+    m.y.iter()
+        .zip(trials)
+        .map(|(&y, &n)| match m.family {
+            GlmFamily::Normal => 0.0,
+            GlmFamily::Binomial => {
+                let k = y * n;
+                ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0)
+            }
+            GlmFamily::Poisson | GlmFamily::NegativeBinomial => ln_gamma(y + 1.0),
+        })
+        .collect()
 }
 
 fn ln_coef_prior(kind: CoefficientPrior, x: f64, scale: f64) -> (f64, f64) {
@@ -288,9 +307,27 @@ impl GlmTarget<'_> {
     }
 
     /// Pointwise log likelihood (with constants) and `dℓ/dη`.
+    /// Row `i` of [`GlmTarget::eta`], summed in the same order.
+    fn eta_at(&self, theta: &[f64], i: usize) -> f64 {
+        let mut e = self.offset[i] + theta[0];
+        for j in 1..self.layout.p {
+            e += theta[j] * self.xs[j - 1][i];
+        }
+        for (k, g) in self.m.groups.iter().enumerate() {
+            for (ef, z) in g.z.iter().enumerate() {
+                let tau = theta[self.layout.tau[k][ef]].exp();
+                e += z[i] * tau * theta[self.layout.u[k][g.codes[i]][ef]];
+            }
+        }
+        e
+    }
+
     fn pointwise(&self, theta: &[f64], eta: &[f64], i: usize) -> (f64, f64) {
+        self.pointwise_at(theta, eta[i], i)
+    }
+
+    fn pointwise_at(&self, theta: &[f64], e: f64, i: usize) -> (f64, f64) {
         let y = self.m.y[i];
-        let e = eta[i];
         match self.m.family {
             GlmFamily::Normal => {
                 let s = self.sigma(theta, i);
@@ -301,18 +338,18 @@ impl GlmTarget<'_> {
                 let n = self.trials[i];
                 let k = y * n;
                 let softplus = if e > 0.0 { e + (-e).exp().ln_1p() } else { e.exp().ln_1p() };
-                let ln_c = ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0);
+                let ln_c = self.ln_const[i];
                 let pr = 1.0 / (1.0 + (-e).exp());
                 (ln_c + k * e - n * softplus, k - n * pr)
             }
             GlmFamily::Poisson => {
                 let mu = e.exp();
-                (y * e - mu - ln_gamma(y + 1.0), y - mu)
+                (y * e - mu - self.ln_const[i], y - mu)
             }
             GlmFamily::NegativeBinomial => {
                 let phi = theta[self.layout.phi.unwrap_or(0)].exp();
                 let mu = e.exp();
-                let ll = ln_gamma(y + phi) - ln_gamma(phi) - ln_gamma(y + 1.0)
+                let ll = ln_gamma(y + phi) - ln_gamma(phi) - self.ln_const[i]
                     + phi * (phi / (phi + mu)).ln()
                     + y * (mu / (phi + mu)).ln();
                 (ll, y - (y + phi) * mu / (phi + mu))
@@ -553,6 +590,7 @@ pub fn fit_bayes_glm(m: &BayesGlmModel, priors: &Priors, settings: &NutsSettings
         coef: priors.coefficient,
         sd_prior: priors.sd,
         sd_scale,
+        ln_const: data_constants(m, &trials),
     };
     let chains = sample(&target, settings)?;
     // Natural-scale draws.
@@ -636,7 +674,6 @@ pub fn fit_bayes_glm(m: &BayesGlmModel, priors: &Priors, settings: &NutsSettings
         .collect();
     // Pointwise log likelihood, fitted means and replicates.
     let total: usize = chains.iter().map(|c| c.draws.len()).sum();
-    let mut log_lik = Vec::with_capacity(total);
     let mut fitted = vec![0.0; n];
     let mut replicates = Vec::new();
     let every = (total / 200).max(1);
@@ -645,7 +682,6 @@ pub fn fit_bayes_glm(m: &BayesGlmModel, priors: &Priors, settings: &NutsSettings
     for ch in &chains {
         for th in &ch.draws {
             let eta = target.eta(th);
-            log_lik.push((0..n).map(|i| target.pointwise(th, &eta, i).0).collect::<Vec<_>>());
             for i in 0..n {
                 fitted[i] += match m.family {
                     GlmFamily::Normal => eta[i],
@@ -681,7 +717,8 @@ pub fn fit_bayes_glm(m: &BayesGlmModel, priors: &Priors, settings: &NutsSettings
         }
     }
     fitted.iter_mut().for_each(|f| *f /= total as f64);
-    let loo = loo(&log_lik, None);
+    let all_draws: Vec<&[f64]> = chains.iter().flat_map(|c| c.draws.iter().map(Vec::as_slice)).collect();
+    let loo = blocked_loo(&target, &all_draws, ((1usize << 20) / total.max(1)).max(1))?;
     let fam = |x: CoefficientPrior| match x {
         CoefficientPrior::Normal => "Normal".to_owned(),
         CoefficientPrior::StudentT(df) => format!("Student t ({df} df)"),
@@ -713,6 +750,32 @@ pub fn fit_bayes_glm(m: &BayesGlmModel, priors: &Priors, settings: &NutsSettings
         prior_notes.push(("Dispersion φ".to_owned(), "Exponential (mean 1)".to_owned()));
     }
     Ok(BayesGlmFit { parameters, draws, chains, loo, fitted, replicates, level, prior_notes })
+}
+
+/// PSIS-LOO from blocks of `block` rows (about 8 MB of log likelihoods each
+/// in the fit) in parallel, rather than the whole draws × rows matrix.
+fn blocked_loo(target: &GlmTarget<'_>, draws: &[&[f64]], block: usize) -> Result<LooResult> {
+    let n = target.m.y.len();
+    let interrupt = stat_core::interrupt::current();
+    let blocks: Vec<Vec<PointwiseLoo>> = (0..n)
+        .step_by(block.max(1))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|start| {
+            if let Some(flag) = &interrupt {
+                flag.check()?;
+            }
+            let end = (start + block).min(n);
+            let mut ll = vec![vec![0.0; draws.len()]; end - start];
+            for (d, th) in draws.iter().enumerate() {
+                for i in start..end {
+                    ll[i - start][d] = target.pointwise_at(th, target.eta_at(th, i), i).0;
+                }
+            }
+            Ok(ll.iter().map(|l| pointwise_loo(l, 1.0)).collect())
+        })
+        .collect::<Result<_>>()?;
+    Ok(loo_from_pointwise(&blocks.concat()))
 }
 
 #[cfg(test)]
@@ -764,6 +827,7 @@ mod tests {
         let t = GlmTarget {
             m,
             xs,
+            ln_const: data_constants(m, &trials),
             trials,
             offset: vec![0.0; n],
             layout: Layout { p, sigma, phi, tau, u, dim },
@@ -774,6 +838,18 @@ mod tests {
             sd_scale: 1.3,
         };
         let theta: Vec<f64> = (0..dim).map(|j| 0.3 * ((j * 7 % 5) as f64 - 2.0) / 2.0).collect();
+        // LOO from blocks of rows equals LOO from the whole matrix.
+        let draws: Vec<Vec<f64>> =
+            (0..25).map(|d| theta.iter().enumerate().map(|(j, v)| v + 0.05 * (((d * 13 + j * 5) % 11) as f64 - 5.0)).collect()).collect();
+        let full: Vec<Vec<f64>> = draws
+            .iter()
+            .map(|th| {
+                let eta = t.eta(th);
+                (0..n).map(|i| t.pointwise(th, &eta, i).0).collect()
+            })
+            .collect();
+        let refs: Vec<&[f64]> = draws.iter().map(Vec::as_slice).collect();
+        assert_eq!(blocked_loo(&t, &refs, 5).unwrap(), crate::loo::loo(&full, None));
         let mut g = vec![0.0; dim];
         let f0 = t.log_density_gradient(&theta, &mut g);
         assert!(f0.is_finite());

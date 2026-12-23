@@ -143,7 +143,6 @@ pub struct AnomAnalysis {
     n_rows: usize,
     n_excluded: usize,
     n_missing: usize,
-    exclusion_revision: u64,
 }
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -276,7 +275,6 @@ impl AnomAnalysis {
             n_rows: usable.len(),
             n_excluded,
             n_missing,
-            exclusion_revision: states.exclusion_revision(),
         })
     }
 
@@ -307,12 +305,6 @@ impl AnomAnalysis {
     #[must_use]
     pub fn request(&self) -> &AnomRequest {
         &self.request
-    }
-
-    /// `true` if row exclusion has changed since the analysis was computed.
-    #[must_use]
-    pub fn is_stale(&self, states: &RowStateManager) -> bool {
-        states.exclusion_revision() != self.exclusion_revision
     }
 
     /// Report title, e.g. `"Analysis of Means: Yield by Machine"`.
@@ -585,7 +577,6 @@ mod tests {
         let SectionContent::ControlChart(c) = &a.sections()[1].content else { panic!() };
         assert_eq!(c.points[0].rows.len(), 12);
         assert_eq!(c.steps.len(), 4, "unequal sizes give each group its own limits");
-        assert!(a.is_stale(&RowStateManager::new(t.n_rows())));
         // Unbalanced two-way data are refused.
         let two = AnomRequest { second: Some(1), ..AnomRequest::means(2, 0) };
         assert!(AnomAnalysis::run(&t, &rows, &two).is_err());

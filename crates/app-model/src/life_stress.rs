@@ -27,7 +27,7 @@ use stat_reliability::life_stress::{
     LifeStressData, LifeStressFit, LifeStressModel, StressTransform, StressVariable, TemperatureUnit,
     coefficient_names, fit_life_stress,
 };
-use stat_reliability::{CensorKind, IntervalEstimate, LifeObservation, NonparametricEstimate, turnbull};
+use stat_reliability::{CensorKind, IntervalEstimate, LifeObservation, turnbull};
 
 const DIGITS: usize = 5;
 const CURVE_POINTS: usize = 120;
@@ -251,19 +251,6 @@ pub(crate) fn probability_ticks(quantile: &dyn Fn(f64) -> f64, y_lo: f64, y_hi: 
     .filter(|(y, _)| *y >= y_lo - pad && *y <= y_hi + pad)
     .map(|(y, p)| (y, format!("{}%", format_number(p * 100.0, 3))))
     .collect()
-}
-
-/// Plotting position at time `t`: the midpoint of the nonparametric
-/// estimate's jump there, or the estimate itself.
-pub(crate) fn plotting_position(np: &NonparametricEstimate, t: f64) -> Option<f64> {
-    let cum = np.cumulative();
-    for (j, iv) in np.intervals.iter().enumerate() {
-        if iv.upper == t && iv.probability > 0.0 {
-            let before = if j == 0 { 0.0 } else { cum[j - 1] };
-            return Some(0.5 * (before + cum[j]));
-        }
-    }
-    np.cdf_at(t)
 }
 
 /// One analysed row.
@@ -763,12 +750,13 @@ impl LifeStressAnalysis {
                 lines.push(Vec::new());
                 continue;
             };
+            let positions = np.lookup();
             for &m in &l.members {
                 let o = self.rows[m].observation;
                 if !o.upper.is_finite() || o.upper <= 0.0 {
                     continue;
                 }
-                let Some(p) = plotting_position(&np, o.upper).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
+                let Some(p) = positions.plotting_position(o.upper).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
                 let y = std_q(p);
                 points.push(RowPoint { row: self.rows[m].row, x: o.upper.ln(), y });
                 membership.push(k);

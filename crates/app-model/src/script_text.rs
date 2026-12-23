@@ -29,6 +29,21 @@ pub fn string(text: &str) -> String {
     out
 }
 
+/// A fitted coefficient as a Rhai number literal, rounded to 15 significant
+/// digits first so that floating-point noise in the last bit
+/// (`23.56437500000001`, `1.8899999999999992`) reads as the value it stands
+/// for (`23.564375`, `1.89`). Fifteen digits is the most a `f64` always
+/// carries exactly, so the change is below the model's own rounding error
+/// (a relative 5·10⁻¹⁶ at most). Otherwise as [`number`].
+#[must_use]
+pub fn coefficient(x: f64) -> String {
+    if !x.is_finite() || x == 0.0 {
+        return number(x);
+    }
+    let rounded: f64 = format!("{x:.14e}").parse().unwrap_or(x);
+    number(rounded)
+}
+
 /// A Rhai number literal: whole numbers (within ±2⁵³) as integers, others
 /// as the shortest decimal that reads back exactly; `()` for NaN and the
 /// infinities, which have no literal.
@@ -177,6 +192,12 @@ mod tests {
         assert_eq!(number(2.5e30), "2.5e30");
         assert_eq!(number(1e20), "1.0e20");
         assert_eq!(number(f64::NAN), "()");
+        // Coefficients drop last-bit noise.
+        assert_eq!(coefficient(23.564_375_000_000_01), "23.564375");
+        assert_eq!(coefficient(1.889_999_999_999_999_2), "1.89");
+        assert_eq!(coefficient(-0.006_171_875_000_000_002), "-0.006171875");
+        assert_eq!(coefficient(0.232_187_345_871_265_4), "0.232187345871265");
+        assert_eq!(coefficient(170.0), "170");
         let v = JsonValue::Object(vec![
             ("response".into(), JsonValue::String("Y".into())),
             ("type".into(), JsonValue::Null),

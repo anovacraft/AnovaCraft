@@ -185,6 +185,12 @@ const report = await page.evaluate(({ title, srcPath }) => {
 }, { title, srcPath });
 console.log(JSON.stringify(report));
 if (report.error) process.exit(1);
+// A cross-reference to a page or heading that does not exist fails the
+// build, so a broken link never ships in a PDF.
+if (report.broken.length) {
+  console.error(`${report.broken.length} broken cross-reference(s) in ${title}: ${report.broken.join(', ')}`);
+  process.exit(1);
+}
 // Wait for every picture.
 await page.evaluate(async () => {
   await Promise.all([...document.images].map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));

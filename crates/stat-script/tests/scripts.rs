@@ -116,6 +116,33 @@ fn sections_come_back_as_data() {
 }
 
 #[test]
+fn full_precision_reports_carry_every_computed_digit() {
+    // NIST StRD Norris, certified intercept and slope.
+    const CERTIFIED: [f64; 2] = [-0.262323073774029, 1.00211681802045];
+    let out = run(r#"
+        let t = open_sample("Norris");
+        let req = #{ response: "Reading", predictors: ["Reference"] };
+        let rounded = t.analyze("linear-model", req).section("Parameter Estimates");
+        print(full_precision());
+        full_precision(true);
+        let exact = t.analyze("linear-model", req).section("Parameter Estimates");
+        print(full_precision());
+        full_precision(false);
+        let again = t.analyze("linear-model", req).section("Parameter Estimates");
+        for e in [rounded, exact, again] { print(e[0].Estimate); print(e[1].Estimate); }
+    "#)
+    .unwrap();
+    assert_eq!(out[..2], ["false", "true"]);
+    let v: Vec<f64> = out[2..].iter().map(|s| s.parse().unwrap()).collect();
+    let lre = |got: f64, want: f64| -((got - want) / want).abs().log10();
+    for (k, want) in CERTIFIED.into_iter().enumerate() {
+        assert!(lre(v[k], want) < 8.0, "rounded report value {} should not carry full precision", v[k]);
+        assert!(lre(v[2 + k], want) >= 12.0, "full precision {} vs certified {want}", v[2 + k]);
+        assert_eq!(v[4 + k], v[k], "full_precision(false) rounds again");
+    }
+}
+
+#[test]
 fn contour_style_sets_the_maps_of_a_report() {
     let out = run(r#"
         let t = open_sample("Hillside");
@@ -443,6 +470,41 @@ fn workbooks_are_read_and_written() {
         ]
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Parquet, Stata and SAS transport files open with `open_table` and
+/// `open_workbook`; a transport data set is picked by name.
+#[test]
+fn statistics_files_open_in_scripts() {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app-model/tests/data/foreign");
+    let options = RunOptions { base_dir: data, ..RunOptions::default() };
+    let out = run_with(
+        r#"
+        let s = open_table("study_118_lsf.dta");
+        print(s.rows());
+        print(s.column("group"));
+        let p = open_table("mixed_gzip.parquet");
+        print(p.column("city")[0]);
+        print(open_workbook("two_members.xpt").map(|t| t.name));
+        print(open_table("two_members.xpt", "second").column("C"));
+        print(open_table("two_members.xpt", #{ member: "TRIAL" }).rows());
+        "#,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        [
+            "7",
+            "[1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0]",
+            "Zürich",
+            "[\"two_members – TRIAL\", \"two_members – SECOND\"]",
+            "[\"a\", \"bb\", \"ccc\"]",
+            "5",
+        ]
+    );
+    let err = run_with(r#"open_table("study_118_lsf.dta", #{ sheet: "x" });"#, &options).unwrap_err();
+    assert!(err.to_string().contains("takes no open options"), "{err}");
 }
 
 #[test]

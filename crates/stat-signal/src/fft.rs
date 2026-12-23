@@ -29,7 +29,7 @@
 //!
 //! Both are `O(n log n)`. Accuracy is checked against NumPy (`pocketfft`)
 //! for lengths 1–64, primes and large composite sizes in
-//! `tests/fft_reference.rs`.
+//! `tests/reference.rs`.
 
 use crate::complex::Complex;
 use std::f64::consts::PI;

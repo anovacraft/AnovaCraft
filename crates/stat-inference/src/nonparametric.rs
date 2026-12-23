@@ -110,14 +110,107 @@ fn normal_tails(stat: f64, mean: f64, sd: f64, alternative: Alternative) -> Resu
     Ok((n.cdf(z)?, n.sf(z)?, z))
 }
 
+/// Median of the Walsh averages `(dᵢ + dⱼ)/2`, `i ≤ j`, without forming them.
 fn walsh_median(d: &[f64]) -> f64 {
-    let mut w = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
-    for i in 0..d.len() {
-        for j in i..d.len() {
-            w.push(0.5 * (d[i] + d[j]));
+    let mut s = d.to_vec();
+    s.sort_by(f64::total_cmp);
+    let n = s.len();
+    // Pairs i ≤ j with (sᵢ + sⱼ)/2 in (lo, v]: for each i, the j ≥ i form a
+    // contiguous range, since the average does not decrease in j (nor in i).
+    let pair = |i: usize, j: usize| 0.5 * (s[i] + s[j]);
+    let upto = |v: f64| -> Vec<usize> {
+        // For each i, how many j ≥ i have pair(i, j) ≤ v.
+        let mut out = vec![0; n];
+        let mut top = n;
+        for i in 0..n {
+            while top > i && pair(i, top - 1) > v {
+                top -= 1;
+            }
+            out[i] = top.saturating_sub(i);
         }
+        out
+    };
+    pairwise_median(n * (n + 1) / 2, s.first().copied(), s.last().copied(), &upto, &|i, k| pair(i, i + k))
+}
+
+/// Median of the differences `aᵢ − bⱼ` over all pairs, without forming them.
+fn shift_median(a: &[f64], b: &[f64]) -> f64 {
+    let mut a = a.to_vec();
+    a.sort_by(f64::total_cmp);
+    // b descending, so aᵢ − bⱼ does not decrease in j (nor in i).
+    let mut b = b.to_vec();
+    b.sort_by(|x, y| y.total_cmp(x));
+    let (m, n) = (a.len(), b.len());
+    let pair = |i: usize, j: usize| a[i] - b[j];
+    let upto = |v: f64| -> Vec<usize> {
+        let mut out = vec![0; m];
+        let mut top = n;
+        for i in 0..m {
+            while top > 0 && pair(i, top - 1) > v {
+                top -= 1;
+            }
+            out[i] = top;
+        }
+        out
+    };
+    let (lo, hi) = (a.first().zip(b.first()).map(|(x, y)| x - y), a.last().zip(b.last()).map(|(x, y)| x - y));
+    pairwise_median(m * n, lo, hi, &upto, &|i, k| pair(i, k))
+}
+
+/// The median of `total` implicit pair values (Hodges–Lehmann estimates),
+/// found by bisection on the value with counts in linear time, then an exact
+/// selection among the few values left (Johnson & Mizoguchi 1978, *SIAM J.
+/// Comput.* 7(2), describe the same idea): memory stays linear where forming
+/// every pair needed n² values (10 GB for 50,000 rows).
+///
+/// `upto(v)[i]` counts row `i`'s pairs with value `≤ v`; those pairs are the
+/// first ones of the row in increasing order, `value(i, k)` for `k` from 0
+/// (counted from the row's first pair). `lo`/`hi` are the smallest and
+/// largest pair values. The result equals sorting every value and averaging
+/// the middle one or two.
+fn pairwise_median(
+    total: usize,
+    lo: Option<f64>,
+    hi: Option<f64>,
+    upto: &dyn Fn(f64) -> Vec<usize>,
+    value: &dyn Fn(usize, usize) -> f64,
+) -> f64 {
+    let (Some(lo), Some(hi)) = (lo, hi) else { return f64::NAN };
+    if total == 0 {
+        return f64::NAN;
     }
-    median(&w)
+    let count = |c: &[usize]| c.iter().sum::<usize>();
+    let select = |k: usize| -> f64 {
+        // The k-th smallest (1-based) lies in (low, high]: fewer than k
+        // values are ≤ low (none at first), at least k are ≤ high.
+        let (mut low, mut high) = (lo - (lo.abs() * f64::EPSILON).max(f64::MIN_POSITIVE), hi);
+        let mut at_high = upto(high);
+        let mut below = vec![0; at_high.len()];
+        let enough = 8 * at_high.len().max(1);
+        while count(&at_high) - count(&below) > enough {
+            let mid = 0.5 * low + 0.5 * high;
+            if !(mid > low && mid < high) {
+                // No floating-point value between: every candidate is `high`.
+                return high;
+            }
+            let c = upto(mid);
+            if count(&c) >= k {
+                high = mid;
+                at_high = c;
+            } else {
+                low = mid;
+                below = c;
+            }
+        }
+        let skip = count(&below);
+        let mut candidates: Vec<f64> = Vec::with_capacity(count(&at_high) - skip);
+        for (i, (&from, &to)) in below.iter().zip(&at_high).enumerate() {
+            candidates.extend((from..to).map(|k| value(i, k)));
+        }
+        candidates.sort_by(f64::total_cmp);
+        candidates[k - skip - 1]
+    };
+    if total % 2 == 1 { select(total / 2 + 1) } else { 0.5 * (select(total / 2) + select(total / 2 + 1)) }
 }
 
 /// Wilcoxon signed-rank test that the distribution of `x` is symmetric about
@@ -244,15 +337,9 @@ pub fn rank_sum_test(a: &[f64], b: &[f64], delta0: f64, level: f64, alternative:
         let (lo, hi, _) = normal_tails(u, mf * nf / 2.0, var.sqrt(), alternative)?;
         (lo, hi, "Wilcoxon rank-sum / Mann–Whitney (normal approximation)")
     };
-    let mut diffs = Vec::with_capacity(m * n);
-    for x in a {
-        for y in b {
-            diffs.push(x - y);
-        }
-    }
     Ok(TestResult {
         method,
-        estimate: median(&diffs),
+        estimate: shift_median(a, b),
         null_value: delta0,
         std_error: f64::NAN,
         statistic: u,
@@ -305,6 +392,18 @@ pub fn friedman_test<R: AsRef<[f64]>>(data: &[R]) -> Result<ChiSquareResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SciPy 1.18 `mannwhitneyu(c, d, method="asymptotic")` with ties
+    /// (continuity-corrected): U = 15.5, p = 0.051498148671545510 (moved
+    /// here with the bivariate report's rank-sum test).
+    #[test]
+    fn rank_sum_with_ties_matches_scipy() {
+        let c = [1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 7.0];
+        let d = [2.0, 3.0, 4.0, 4.0, 5.0, 6.0, 6.0, 8.0, 9.0];
+        let r = rank_sum_test(&c, &d, 0.0, 0.95, Alternative::TwoSided).unwrap();
+        assert_eq!(r.statistic, 15.5);
+        assert!((r.p_value - 0.051_498_148_671_545_51).abs() < 1e-9 * 0.0515, "{}", r.p_value);
+    }
     use crate::means::tests::{SLEEP_1, SLEEP_2, X, close};
 
     /// Published (R `wilcox.test` documentation, sleep data, paired): V = 0,
@@ -384,5 +483,47 @@ mod tests {
         assert!(s.method.contains("normal"));
         assert_eq!(s.statistic, 5.0);
         close(s.p_value, 1.0, 1e-12);
+    }
+
+    /// The Hodges–Lehmann medians found without forming every pair equal
+    /// the medians of every pair formed and sorted, with ties and odd and
+    /// even counts.
+    #[test]
+    fn hodges_lehmann_medians_match_forming_every_pair() {
+        let mut rng = stat_core::rng::Rng::new(11);
+        for case in 0..300 {
+            let (m, n) = (1 + case % 23, 1 + (case * 7) % 31);
+            // Rounded values give many ties.
+            let draw = |rng: &mut stat_core::rng::Rng, k: usize, step: f64| -> Vec<f64> {
+                (0..k).map(|_| (rng.normal() * 3.0 / step).round() * step).collect()
+            };
+            let step = if case % 3 == 0 { 1.0 } else { 1e-3 };
+            let (a, b) = (draw(&mut rng, m, step), draw(&mut rng, n, step));
+            let mut walsh = Vec::new();
+            for i in 0..m {
+                for j in i..m {
+                    walsh.push(0.5 * (a[i] + a[j]));
+                }
+            }
+            assert_eq!(walsh_median(&a), median(&walsh), "case {case}: {a:?}");
+            let diffs: Vec<f64> = a.iter().flat_map(|x| b.iter().map(move |y| x - y)).collect();
+            assert_eq!(shift_median(&a, &b), median(&diffs), "case {case}: {a:?} {b:?}");
+        }
+        // Every value equal, and one value.
+        assert_eq!(walsh_median(&[2.5; 40]), 2.5);
+        assert_eq!(shift_median(&[2.5; 40], &[1.0; 7]), 1.5);
+        assert_eq!(walsh_median(&[4.0]), 4.0);
+    }
+
+    /// 50,000 rows: forming every Walsh average needed 10 GB; the estimate now
+    /// takes linear memory. A symmetric sample's estimate is its centre.
+    #[test]
+    fn hodges_lehmann_on_large_samples() {
+        let x: Vec<f64> = (0..50_000).map(|i| f64::from(i) * 0.001 + 3.0).collect();
+        let r = signed_rank_test(&x, 0.0, 0.95, Alternative::TwoSided).unwrap();
+        assert!((r.estimate - (3.0 + 49_999.0 * 0.001 / 2.0)).abs() < 1e-9, "{}", r.estimate);
+        let y: Vec<f64> = x.iter().map(|v| v - 1.25).collect();
+        let r = rank_sum_test(&x, &y, 0.0, 0.95, Alternative::TwoSided).unwrap();
+        assert!((r.estimate - 1.25).abs() < 1e-9, "{}", r.estimate);
     }
 }

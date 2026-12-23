@@ -7,6 +7,7 @@
 //! | System | Folder |
 //! |---|---|
 //! | macOS | `~/Library/Logs/AnovaCraft` |
+//! | iPadOS | the same path inside the app's sandbox |
 //! | Windows | `%LOCALAPPDATA%\AnovaCraft\Logs` |
 //! | Linux and others | `$XDG_STATE_HOME/anovacraft/logs` (default `~/.local/state/…`) |
 //!
@@ -14,17 +15,19 @@
 //!
 //! **Recovery saves.** Each run of the application is a *session* with a
 //! folder of its own under [`recovery_root`] (the `Recovery` folder next to
-//! the settings file). While it runs, projects with changes since they were
-//! opened or saved are written there as ordinary project files every couple
-//! of minutes, and the session's heartbeat file is touched every half
-//! minute. Saving a project removes its recovery copy, and a normal exit
-//! removes the whole folder. A folder whose heartbeat has stopped therefore
-//! belongs to a run that ended abnormally (a crash, a forced quit, a power
-//! cut), and the next launch offers to restore its projects
-//! ([`orphaned_sessions`]).
+//! the settings file), which the run keeps locked. While it runs, a project
+//! with changes since it was opened or saved is written there as an
+//! ordinary project file a couple of seconds after it stops changing (see
+//! [`SaveSchedule`]), and at once when the app loses focus, goes to the
+//! background or is closing; the Script window's unsaved text is kept the
+//! same way. Saving a project removes its recovery copy, and a normal exit
+//! removes the whole folder. A folder that no running program holds locked
+//! therefore belongs to a run that ended abnormally (a crash, a forced quit,
+//! a power cut), and the next launch offers to restore its projects
+//! ([`orphaned_sessions`]), even when it starts a moment later.
 //!
-//! Recovery copies leave out row selections and the window layout, which
-//! are not counted as unsaved changes either.
+//! Recovery copies leave out row selections, which are not counted as
+//! unsaved changes either; the window layout is kept beside the copy.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -33,7 +36,8 @@ use std::path::{Path, PathBuf};
 
 use stat_data::{JsonValue, parse_json};
 
-use crate::project::{ProjectFile, ProjectLayout, save_project_file};
+use crate::project::{ProjectFile, ProjectLayout, load_project_file_noting, save_project_file};
+use crate::safe_write::write_file;
 
 /// Crash reports kept in the log folder; older ones are deleted.
 pub const MAX_REPORTS: usize = 20;
@@ -48,6 +52,17 @@ const HEARTBEAT: &str = "heartbeat";
 /// File in a session folder naming the crash report written when it ended.
 const CRASH_NOTE: &str = "crash-report";
 
+/// File in a session folder that the running program keeps locked.
+const LOCK: &str = "lock";
+
+/// File in a session folder left when restoring its work began.
+const ATTEMPT: &str = "restoring";
+
+/// Files in a session folder holding the Script window's unsaved text and
+/// where it came from.
+const SCRIPT_TEXT: &str = "script-window.rhai";
+const SCRIPT_INFO: &str = "script-window.json";
+
 /// The folder crash reports are written to on this computer.
 #[must_use]
 pub fn log_dir() -> Option<PathBuf> {
@@ -59,7 +74,7 @@ pub fn log_dir() -> Option<PathBuf> {
 pub fn log_dir_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let nonempty = |k: &str| env(k).filter(|p| !p.as_os_str().is_empty());
     Some(match os {
-        "macos" => nonempty("HOME")?.join("Library").join("Logs").join("AnovaCraft"),
+        "macos" | "ios" => nonempty("HOME")?.join("Library").join("Logs").join("AnovaCraft"),
         "windows" => nonempty("LOCALAPPDATA").or_else(|| nonempty("APPDATA"))?.join("AnovaCraft").join("Logs"),
         _ => nonempty("XDG_STATE_HOME")
             .filter(|p| p.is_absolute())
@@ -181,14 +196,17 @@ pub struct RecoveryInfo {
     pub original: Option<PathBuf>,
 }
 
-/// The project as recovery copies hold it: no row selections or layout.
-fn recovery_form(file: &ProjectFile) -> String {
-    let mut file = file.clone();
-    file.layout = ProjectLayout::default();
+/// The project as recovery copies hold it, and its layout apart: row
+/// selections and the layout do not count as changes, so they stay out of
+/// the copy that is compared with the baseline.
+fn recovery_form(mut file: ProjectFile) -> (String, ProjectLayout) {
+    // Windows follow reports to where the copy puts them, past any the
+    // copy cannot hold.
+    let layout = std::mem::take(&mut file.layout).without_reports(&file.unsaveable_reports());
     for t in &mut file.tables {
         t.rows.clear_selection();
     }
-    save_project_file(&file)
+    (save_project_file(&file), layout)
 }
 
 fn fingerprint(text: &str) -> u64 {
@@ -197,27 +215,65 @@ fn fingerprint(text: &str) -> u64 {
     h.finish()
 }
 
+/// The Script window's text when it differs from its file (or it has none).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScriptDraft {
+    /// The script's text.
+    pub text: String,
+    /// The file it was opened from or last saved to.
+    pub path: Option<PathBuf>,
+}
+
 /// This run's recovery folder and what it holds. Used from one thread (the
 /// app's recovery writer), so writing never holds up drawing.
+///
+/// While the session lives it holds an exclusive lock on the `lock` file in
+/// its folder. The operating system releases the lock when the program
+/// ends in any way, so a later launch can tell a folder left by a crash or a
+/// forced quit from one of a program still running, however soon it starts.
 #[derive(Debug)]
 pub struct RecoverySession {
     dir: PathBuf,
+    /// The locked file, kept open while the program runs (`None` where the
+    /// file system has no locks; the heartbeat then tells instead).
+    lock: Option<std::fs::File>,
     /// Fingerprint of each project as last opened or saved.
     baselines: HashMap<u64, u64>,
     /// Fingerprint of each project's recovery copy.
     written: HashMap<u64, u64>,
+    /// The Script window draft last written.
+    script: Option<ScriptDraft>,
+}
+
+/// Whether a program still holds the lock of session folder `dir`:
+/// `None` when the folder has no lock file or locks are not supported.
+fn locked_by_running_program(dir: &Path) -> Option<bool> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(dir.join(LOCK)).ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(false), // released when `file` closes
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
 }
 
 impl RecoverySession {
-    /// Start session `id` (unique per run) under `root`, creating its folder
-    /// and first heartbeat.
+    /// Start session `id` (unique per run) under `root`, creating its folder,
+    /// its lock and first heartbeat.
     ///
     /// # Errors
     /// The folder could not be created or written.
     pub fn start(root: &Path, id: &str) -> io::Result<Self> {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir)?;
-        let session = Self { dir, baselines: HashMap::new(), written: HashMap::new() };
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(LOCK))
+            .ok()
+            .filter(|f| f.try_lock().is_ok());
+        let session = Self { dir, lock, baselines: HashMap::new(), written: HashMap::new(), script: None };
         session.heartbeat()?;
         Ok(session)
     }
@@ -245,10 +301,14 @@ impl RecoverySession {
         self.dir.join(format!("project-{project}.json"))
     }
 
+    fn layout_path(&self, project: u64) -> PathBuf {
+        self.dir.join(format!("project-{project}.layout"))
+    }
+
     /// Project `project` was just opened or saved as `file`: until it
     /// differs from this, it needs no recovery copy (any old one is removed).
-    pub fn set_baseline(&mut self, project: u64, file: &ProjectFile) {
-        self.baselines.insert(project, fingerprint(&recovery_form(file)));
+    pub fn set_baseline(&mut self, project: u64, file: ProjectFile) {
+        self.baselines.insert(project, fingerprint(&recovery_form(file).0));
         self.remove_copy(project);
     }
 
@@ -256,12 +316,13 @@ impl RecoverySession {
     /// both from its baseline and from the copy already written; a project
     /// back at its baseline loses its copy. Returns whether a copy was
     /// written. A project with no baseline (never saved) always counts as
-    /// changed.
+    /// changed. The layout is kept beside the copy and does not count as a
+    /// change by itself.
     ///
     /// # Errors
     /// The copy could not be written.
-    pub fn save(&mut self, project: u64, info: &RecoveryInfo, file: &ProjectFile) -> io::Result<bool> {
-        let text = recovery_form(file);
+    pub fn save(&mut self, project: u64, info: &RecoveryInfo, file: ProjectFile) -> io::Result<bool> {
+        let (text, layout) = recovery_form(file);
         let print = fingerprint(&text);
         if self.baselines.get(&project) == Some(&print) {
             self.remove_copy(project);
@@ -271,12 +332,12 @@ impl RecoverySession {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
-        // Write beside, then rename, so a crash while writing leaves the
-        // previous copy whole.
-        let path = self.project_path(project);
-        let partial = path.with_extension("partial");
-        std::fs::write(&partial, text)?;
-        std::fs::rename(&partial, &path)?;
+        write_file(self.project_path(project), &text)?;
+        if layout.is_empty() {
+            let _ = std::fs::remove_file(self.layout_path(project));
+        } else {
+            write_file(self.layout_path(project), layout.to_json().to_pretty())?;
+        }
         let mut members = vec![
             ("name".to_owned(), JsonValue::String(info.name.clone())),
             ("saved_at".to_owned(), JsonValue::number(now_secs() as f64)),
@@ -284,9 +345,39 @@ impl RecoverySession {
         if let Some(original) = &info.original {
             members.push(("original".to_owned(), JsonValue::String(original.to_string_lossy().into_owned())));
         }
-        std::fs::write(self.info_path(project), JsonValue::Object(members).to_pretty())?;
+        write_file(self.info_path(project), JsonValue::Object(members).to_pretty())?;
         self.written.insert(project, print);
         Ok(true)
+    }
+
+    /// Keep the Script window's unsaved text (`None`: it has none, and any
+    /// kept draft is removed). Returns whether anything was written.
+    ///
+    /// # Errors
+    /// The draft could not be written.
+    pub fn save_script(&mut self, draft: Option<&ScriptDraft>) -> io::Result<bool> {
+        if self.script.as_ref() == draft {
+            return Ok(false);
+        }
+        let text_path = self.dir.join(SCRIPT_TEXT);
+        let info_path = self.dir.join(SCRIPT_INFO);
+        match draft {
+            None => {
+                let _ = std::fs::remove_file(&text_path);
+                let _ = std::fs::remove_file(&info_path);
+            }
+            Some(d) => {
+                std::fs::create_dir_all(&self.dir)?;
+                let mut members = vec![("saved_at".to_owned(), JsonValue::number(now_secs() as f64))];
+                if let Some(path) = &d.path {
+                    members.push(("path".to_owned(), JsonValue::String(path.to_string_lossy().into_owned())));
+                }
+                write_file(&info_path, JsonValue::Object(members).to_pretty())?;
+                write_file(&text_path, &d.text)?;
+            }
+        }
+        self.script = draft.cloned();
+        Ok(draft.is_some())
     }
 
     /// Project `project` was closed: drop its recovery copy.
@@ -299,13 +390,16 @@ impl RecoverySession {
         self.written.remove(&project);
         let _ = std::fs::remove_file(self.project_path(project));
         let _ = std::fs::remove_file(self.info_path(project));
+        let _ = std::fs::remove_file(self.layout_path(project));
     }
 
     /// The program is ending normally: remove the session's folder.
     ///
     /// # Errors
     /// The folder could not be removed.
-    pub fn finish(self) -> io::Result<()> {
+    pub fn finish(mut self) -> io::Result<()> {
+        // Windows will not remove a folder while a file in it is open.
+        drop(self.lock.take());
         match std::fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -335,6 +429,34 @@ pub struct RecoveredProject {
     pub saved_at: u64,
 }
 
+impl RecoveredProject {
+    /// Read the copy, with the window layout it had, and notes on what in it
+    /// could not be read ([`load_project_file_noting`]).
+    ///
+    /// # Errors
+    /// The copy could not be read or is not a project file (a layout that
+    /// cannot be read is left out).
+    pub fn load(&self) -> Result<(ProjectFile, Vec<String>), String> {
+        let text = std::fs::read_to_string(&self.file).map_err(|e| e.to_string())?;
+        let (mut file, notes) = load_project_file_noting(&text).map_err(|e| e.to_string())?;
+        let layout = std::fs::read_to_string(self.file.with_extension("layout"))
+            .ok()
+            .and_then(|t| parse_json(&t).ok())
+            .and_then(|v| ProjectLayout::read_for(&v, &file).ok());
+        if let Some(layout) = layout {
+            file.layout = layout;
+        }
+        Ok((file, notes))
+    }
+
+    /// Delete the copy.
+    fn discard(&self) {
+        for file in [self.file.clone(), self.file.with_extension("json"), self.file.with_extension("layout")] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 /// A run that ended abnormally: its recovered projects and crash report.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrphanedSession {
@@ -342,13 +464,44 @@ pub struct OrphanedSession {
     pub dir: PathBuf,
     /// Projects it had saved for recovery, oldest first.
     pub projects: Vec<RecoveredProject>,
+    /// The Script window's unsaved text, when it had some.
+    pub script: Option<ScriptDraft>,
     /// The crash report it left, when it ended in a panic.
     pub crash_report: Option<PathBuf>,
     /// Its last heartbeat (seconds since 1970).
     pub last_seen: u64,
+    /// Restoring it was begun by an earlier run that then ended abnormally
+    /// too ([`OrphanedSession::note_attempt`]).
+    pub tried: bool,
 }
 
 impl OrphanedSession {
+    /// Note that its work is about to be opened: if that ends the program,
+    /// the next launch can ask first instead of opening it again.
+    pub fn note_attempt(&self) {
+        let _ = std::fs::write(self.dir.join(ATTEMPT), "");
+    }
+
+    /// Delete the copies of `projects` (and the script, with `script`),
+    /// whose work is safe elsewhere now, and the session's folder once it
+    /// holds no other work.
+    ///
+    /// # Errors
+    /// The folder could not be removed.
+    pub fn discard_restored(&self, projects: &[RecoveredProject], script: bool) -> io::Result<()> {
+        let rest = self.projects.iter().any(|p| !projects.contains(p));
+        if !rest && (script || self.script.is_none()) {
+            return self.discard();
+        }
+        projects.iter().for_each(RecoveredProject::discard);
+        if script {
+            let _ = std::fs::remove_file(self.dir.join(SCRIPT_TEXT));
+            let _ = std::fs::remove_file(self.dir.join(SCRIPT_INFO));
+        }
+        let _ = std::fs::remove_file(self.dir.join(CRASH_NOTE));
+        Ok(())
+    }
+
     /// Delete the session's folder and its recovery copies.
     ///
     /// # Errors
@@ -361,9 +514,17 @@ impl OrphanedSession {
     }
 }
 
-/// Sessions under `root` other than `own` whose heartbeat stopped more than
-/// [`STALE_AFTER_SECS`] before `now`, oldest first. Ended sessions that left
-/// nothing to restore and no crash report are removed on the way.
+/// Whether folder `dir` changed within the last [`STALE_AFTER_SECS`].
+fn made_recently(dir: &Path) -> bool {
+    let changed = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    changed.and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < STALE_AFTER_SECS)
+}
+
+/// Sessions under `root` other than `own` that ended abnormally, oldest
+/// first. A session counts as ended when no program holds its lock, or,
+/// where the file system has no locks, when its heartbeat stopped more than
+/// [`STALE_AFTER_SECS`] before `now`. Ended sessions that left nothing to
+/// restore and no crash report are removed on the way.
 #[must_use]
 pub fn orphaned_sessions(root: &Path, own: &str, now: u64) -> Vec<OrphanedSession> {
     let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
@@ -372,10 +533,15 @@ pub fn orphaned_sessions(root: &Path, own: &str, now: u64) -> Vec<OrphanedSessio
         if dir.file_name().is_some_and(|n| n == own) {
             continue;
         }
+        // Just made by another window that is starting: it takes its lock next.
+        if !dir.join(HEARTBEAT).exists() && made_recently(&dir) {
+            continue;
+        }
         let last_seen =
             std::fs::read_to_string(dir.join(HEARTBEAT)).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-        if now.saturating_sub(last_seen) <= STALE_AFTER_SECS {
-            continue; // still running (another window of the program)
+        let running = locked_by_running_program(&dir).unwrap_or(now.saturating_sub(last_seen) <= STALE_AFTER_SECS);
+        if running {
+            continue; // another window of the program
         }
         let crash_report = std::fs::read_to_string(dir.join(CRASH_NOTE)).ok().map(|t| PathBuf::from(t.trim()));
         let mut projects: Vec<RecoveredProject> = std::fs::read_dir(&dir)
@@ -396,21 +562,108 @@ pub fn orphaned_sessions(root: &Path, own: &str, now: u64) -> Vec<OrphanedSessio
                 RecoveredProject { file, name, original, saved_at }
             })
             .collect();
-        if projects.is_empty() && crash_report.is_none() {
+        let script = std::fs::read_to_string(dir.join(SCRIPT_TEXT)).ok().map(|text| {
+            let info = std::fs::read_to_string(dir.join(SCRIPT_INFO)).ok().and_then(|t| parse_json(&t).ok());
+            let path = info.as_ref().and_then(|v| v.get("path")).and_then(JsonValue::as_str).map(PathBuf::from);
+            ScriptDraft { text, path }
+        });
+        if projects.is_empty() && script.is_none() && crash_report.is_none() {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
         projects.sort_by(|a, b| (a.saved_at, &a.name).cmp(&(b.saved_at, &b.name)));
-        found.push(OrphanedSession { dir, projects, crash_report, last_seen });
+        let tried = dir.join(ATTEMPT).exists();
+        found.push(OrphanedSession { dir, projects, script, crash_report, last_seen, tried });
     }
     found.sort_by_key(|s| s.last_seen);
     found
+}
+
+/// When recovery copies are due: a project is saved once it has gone
+/// [`quiet`](Self::quiet) seconds without a further change, or
+/// [`MAX_WAIT_SECS`] after its first unsaved change while changes keep
+/// coming, whichever is sooner, and at once when the app asks for a flush
+/// (it lost focus, went to the background or is closing).
+///
+/// Times are seconds on any steady clock (the app uses egui's).
+#[derive(Debug, Clone, Default)]
+pub struct SaveSchedule {
+    /// Projects with changes not yet handed over: (first change, last change).
+    pending: HashMap<u64, (f64, f64)>,
+    /// How long the last write took (seconds), which lengthens the quiet
+    /// period for large projects so writing stays a small share of the time.
+    last_write: f64,
+}
+
+/// Seconds without changes before a recovery copy is written.
+pub const QUIET_SECS: f64 = 2.0;
+
+/// Longest a change waits for its recovery copy while changes keep coming.
+pub const MAX_WAIT_SECS: f64 = 30.0;
+
+impl SaveSchedule {
+    /// The quiet period: [`QUIET_SECS`], or ten times the last write's
+    /// duration when that is longer (so a project that takes 0.5 s to write
+    /// waits 5 s), at most [`MAX_WAIT_SECS`].
+    #[must_use]
+    pub fn quiet(&self) -> f64 {
+        (10.0 * self.last_write).clamp(QUIET_SECS, MAX_WAIT_SECS)
+    }
+
+    /// Record how long the last write took, in seconds.
+    pub fn wrote_in(&mut self, secs: f64) {
+        self.last_write = secs.max(0.0);
+    }
+
+    /// Project `project` changed at time `now`.
+    pub fn changed(&mut self, project: u64, now: f64) {
+        self.pending.entry(project).and_modify(|p| p.1 = now).or_insert((now, now));
+    }
+
+    /// Project `project` needs no copy now (saved, closed or handed over).
+    pub fn clear(&mut self, project: u64) {
+        self.pending.remove(&project);
+    }
+
+    /// Whether any project waits for a copy.
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Projects whose copy is due at `now` (all waiting ones when `flush`),
+    /// in id order; they stop waiting.
+    pub fn due(&mut self, now: f64, flush: bool) -> Vec<u64> {
+        let quiet = self.quiet();
+        let mut due: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, (first, last))| flush || now - last >= quiet || now - first >= MAX_WAIT_SECS)
+            .map(|(id, _)| *id)
+            .collect();
+        due.sort_unstable();
+        for id in &due {
+            self.pending.remove(id);
+        }
+        due
+    }
+
+    /// Seconds from `now` until the next copy falls due, if any waits.
+    #[must_use]
+    pub fn next_due(&self, now: f64) -> Option<f64> {
+        let quiet = self.quiet();
+        self.pending
+            .values()
+            .map(|(first, last)| ((last + quiet).min(first + MAX_WAIT_SECS) - now).max(0.0))
+            .min_by(f64::total_cmp)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::load_project_file;
+    use crate::project::TableId;
     use stat_data::{Column, DataTable, RowStateManager};
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -450,6 +703,16 @@ mod tests {
         assert_eq!(
             log_dir_for("linux", env(&[("HOME", "/home/a"), ("XDG_STATE_HOME", STATE)])),
             Some(PathBuf::from(STATE).join("anovacraft").join("logs"))
+        );
+        // On iPadOS `$HOME` is the app's container, whose top level is not
+        // writable; its Library folder is.
+        assert_eq!(
+            log_dir_for("ios", env(&[("HOME", "/var/mobile/Containers/Data/Application/X")])),
+            Some(PathBuf::from("/var/mobile/Containers/Data/Application/X/Library/Logs/AnovaCraft"))
+        );
+        assert_eq!(
+            recovery_root_for("ios", env(&[("HOME", "/c")])),
+            Some(PathBuf::from("/c/Library/Application Support/Statistical Engine/Recovery"))
         );
         assert_eq!(log_dir_for("linux", env(&[])), None);
         assert_eq!(
@@ -494,28 +757,28 @@ mod tests {
         let mut session = RecoverySession::start(&root, "run-1").unwrap();
         let info = RecoveryInfo { name: "Runs".to_owned(), original: Some(PathBuf::from("/data/runs.acraft")) };
         let saved = project(vec![1.0, 2.0, 3.0]);
-        session.set_baseline(7, &saved);
+        session.set_baseline(7, saved.clone());
         // Unchanged: nothing to write.
-        assert!(!session.save(7, &info, &saved).unwrap());
+        assert!(!session.save(7, &info, saved.clone()).unwrap());
         assert!(!session.project_path(7).exists());
         // A selection alone is not a change.
         let mut selected = saved.clone();
         selected.tables[0].rows.select([0], stat_data::SelectionMode::Replace);
-        assert!(!session.save(7, &info, &selected).unwrap());
+        assert!(!session.save(7, &info, selected.clone()).unwrap());
         // An edit is written once, and read back as the edited project.
         let edited = project(vec![1.0, 2.0, 30.0]);
-        assert!(session.save(7, &info, &edited).unwrap());
-        assert!(!session.save(7, &info, &edited).unwrap());
+        assert!(session.save(7, &info, edited.clone()).unwrap());
+        assert!(!session.save(7, &info, edited.clone()).unwrap());
         let back = load_project_file(&std::fs::read_to_string(session.project_path(7)).unwrap()).unwrap();
         assert_eq!(back.tables[0].table.column(0).unwrap().as_numeric().unwrap(), &[1.0, 2.0, 30.0]);
         // Undoing the edit removes the copy; saving does too.
-        assert!(!session.save(7, &info, &saved).unwrap());
+        assert!(!session.save(7, &info, saved.clone()).unwrap());
         assert!(!session.project_path(7).exists());
-        assert!(session.save(7, &info, &edited).unwrap());
-        session.set_baseline(7, &edited);
+        assert!(session.save(7, &info, edited.clone()).unwrap());
+        session.set_baseline(7, edited.clone());
         assert!(!session.project_path(7).exists());
         // A never-saved project always has a copy.
-        assert!(session.save(8, &RecoveryInfo::default(), &saved).unwrap());
+        assert!(session.save(8, &RecoveryInfo::default(), saved.clone()).unwrap());
         session.forget(8);
         assert!(!session.project_path(8).exists());
         let dir = session.dir().to_path_buf();
@@ -529,15 +792,18 @@ mod tests {
         let root = temp_dir("orphans");
         let mut crashed = RecoverySession::start(&root, "crashed").unwrap();
         let info = RecoveryInfo { name: "Greenhouse".to_owned(), original: Some(PathBuf::from("/g.acraft")) };
-        crashed.save(1, &info, &project(vec![4.0, 5.0])).unwrap();
+        crashed.save(1, &info, project(vec![4.0, 5.0])).unwrap();
         note_crash(crashed.dir(), Path::new("/logs/crash-1.txt")).unwrap();
         let empty = RecoverySession::start(&root, "empty").unwrap();
         let alive = RecoverySession::start(&root, "alive").unwrap();
         let mine = RecoverySession::start(&root, "mine").unwrap();
         let now = now_secs();
-        // Make the first two look old; `alive` keeps its fresh heartbeat.
-        for s in [&crashed, &empty] {
-            std::fs::write(s.dir().join(HEARTBEAT), (now - 600).to_string()).unwrap();
+        // `alive` keeps its lock even with an old heartbeat; the other two
+        // end (their locks go with them) and look old.
+        let (crashed_dir, empty_dir) = (crashed.dir().to_path_buf(), empty.dir().to_path_buf());
+        drop((crashed, empty));
+        for d in [&crashed_dir, &empty_dir, alive.dir()] {
+            std::fs::write(d.join(HEARTBEAT), (now - 600).to_string()).unwrap();
         }
         std::fs::write(mine.dir().join(HEARTBEAT), "0").unwrap();
         let found = orphaned_sessions(&root, "mine", now);
@@ -549,10 +815,153 @@ mod tests {
         assert_eq!(s.projects[0].original, Some(PathBuf::from("/g.acraft")));
         assert!(load_project_file(&std::fs::read_to_string(&s.projects[0].file).unwrap()).is_ok());
         // The ended session with nothing in it was cleared away.
-        assert!(!empty.dir().exists());
+        assert!(!empty_dir.exists());
         assert!(alive.dir().exists() && mine.dir().exists());
         s.discard().unwrap();
         assert!(orphaned_sessions(&root, "mine", now).is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder another window has just made, before it has its lock and
+    /// heartbeat, is left alone.
+    #[test]
+    fn a_session_that_is_starting_is_left_alone() {
+        let root = temp_dir("starting");
+        std::fs::create_dir_all(root.join("starting")).unwrap();
+        assert!(orphaned_sessions(&root, "mine", now_secs()).is_empty());
+        assert!(root.join("starting").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Work that is safe goes; what could not be restored stays on offer,
+    /// without the crash report again.
+    #[test]
+    fn only_restored_work_is_discarded() {
+        let root = temp_dir("restored");
+        let mut run = RecoverySession::start(&root, "run").unwrap();
+        for p in [1, 2] {
+            let info = RecoveryInfo { name: format!("P{p}"), original: None };
+            run.save(p, &info, project(vec![p as f64])).unwrap();
+        }
+        run.save_script(Some(&ScriptDraft { text: "let x = 1;".to_owned(), path: None })).unwrap();
+        note_crash(run.dir(), Path::new("/logs/crash-1.txt")).unwrap();
+        drop(run);
+        let found = |n: usize| {
+            let s = orphaned_sessions(&root, "mine", now_secs());
+            assert_eq!(s.len(), n, "{s:#?}");
+            s
+        };
+        let first = found(1).remove(0);
+        assert!(!first.tried);
+        first.note_attempt();
+        first.discard_restored(&first.projects[..1], false).unwrap();
+        let left = found(1).remove(0);
+        assert_eq!(left.projects, first.projects[1..]);
+        assert!(left.tried && left.script.is_some() && left.crash_report.is_none());
+        left.discard_restored(&left.projects, true).unwrap();
+        found(0);
+        assert!(!left.dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A run that ended a moment ago (its heartbeat still fresh) is offered
+    /// back as soon as its lock is gone: relaunching straight after a crash
+    /// finds the work.
+    #[test]
+    fn a_run_that_just_ended_is_offered_back_at_once() {
+        let root = temp_dir("just-ended");
+        let mut ended = RecoverySession::start(&root, "ended").unwrap();
+        ended.save(1, &RecoveryInfo::default(), project(vec![1.0])).unwrap();
+        let running = RecoverySession::start(&root, "running").unwrap();
+        let dir = ended.dir().to_path_buf();
+        let now = now_secs();
+        // Still running: the lock is held, so nothing is offered.
+        assert!(orphaned_sessions(&root, "mine", now).is_empty());
+        drop(ended);
+        let found = orphaned_sessions(&root, "mine", now);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].dir, dir);
+        drop(running);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The layout is kept beside the copy, comes back with it, and does not
+    /// count as a change by itself.
+    #[test]
+    fn copies_keep_the_layout_apart() {
+        let root = temp_dir("layout");
+        let mut session = RecoverySession::start(&root, "run").unwrap();
+        let mut file = project(vec![1.0, 2.0]);
+        let saved = file.clone();
+        session.set_baseline(1, saved);
+        file.layout = ProjectLayout { active_table: Some(TableId::from("table-1")), ..ProjectLayout::default() };
+        assert!(!session.save(1, &RecoveryInfo::default(), file.clone()).unwrap(), "a layout alone is no change");
+        file.tables[0].table.set_value(0, 0, stat_data::CellValue::Number(9.0)).unwrap();
+        assert!(session.save(1, &RecoveryInfo::default(), file.clone()).unwrap());
+        let copy = RecoveredProject { file: session.project_path(1), name: String::new(), original: None, saved_at: 0 };
+        let (back, notes) = copy.load().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(back.layout, file.layout);
+        assert_eq!(back.tables[0].table.column(0).unwrap().as_numeric().unwrap(), &[9.0, 2.0]);
+        session.forget(1);
+        assert!(!session.layout_path(1).exists());
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Script window's unsaved text is kept, offered back with where it
+    /// came from, and removed once it is saved.
+    #[test]
+    fn script_window_drafts_are_kept() {
+        let root = temp_dir("script");
+        let mut session = RecoverySession::start(&root, "run").unwrap();
+        let draft = ScriptDraft { text: "let t = table();".to_owned(), path: Some(PathBuf::from("/s/clean.rhai")) };
+        assert!(session.save_script(Some(&draft)).unwrap());
+        assert!(!session.save_script(Some(&draft)).unwrap(), "unchanged: not written again");
+        drop(session);
+        let found = orphaned_sessions(&root, "mine", now_secs());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].script.as_ref(), Some(&draft));
+        assert!(found[0].projects.is_empty());
+        found[0].discard().unwrap();
+        let mut session = RecoverySession::start(&root, "run-2").unwrap();
+        session.save_script(Some(&draft)).unwrap();
+        assert!(!session.save_script(None).unwrap());
+        assert!(!session.dir().join(SCRIPT_TEXT).exists());
+        session.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saves_wait_for_a_pause_but_not_for_ever() {
+        let mut s = SaveSchedule::default();
+        assert!(s.is_idle() && s.next_due(0.0).is_none());
+        s.changed(1, 10.0);
+        assert!(s.due(11.0, false).is_empty());
+        assert_eq!(s.next_due(11.0), Some(1.0));
+        // Changes keep coming: each pushes the save back ...
+        for t in 1..20 {
+            s.changed(1, 10.0 + 1.5 * f64::from(t));
+            assert!(s.due(10.0 + 1.5 * f64::from(t), false).is_empty());
+        }
+        // ... but never more than MAX_WAIT_SECS after the first.
+        s.changed(1, 39.0);
+        assert_eq!(s.due(40.0, false), vec![1]);
+        assert!(s.is_idle());
+        // A pause of QUIET_SECS saves; a flush saves at once.
+        s.changed(2, 50.0);
+        s.changed(3, 51.0);
+        assert_eq!(s.due(52.0, false), vec![2]);
+        assert_eq!(s.due(52.0, true), vec![3]);
+        // Slow writes stretch the pause, within MAX_WAIT_SECS.
+        s.wrote_in(0.5);
+        assert!((s.quiet() - 5.0).abs() < 1e-12);
+        s.wrote_in(60.0);
+        assert!((s.quiet() - MAX_WAIT_SECS).abs() < 1e-12);
+        s.wrote_in(0.01);
+        assert!((s.quiet() - QUIET_SECS).abs() < 1e-12);
+        s.changed(4, 0.0);
+        s.clear(4);
+        assert!(s.is_idle());
     }
 }

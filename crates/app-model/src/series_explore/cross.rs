@@ -6,7 +6,7 @@
 //! means the output follows the input.
 
 use stat_core::Result;
-use stat_timeseries::autocorrelation::{cross_correlation, default_max_lag, prewhitened_cross_correlation};
+use stat_timeseries::autocorrelation::{cross_correlation, prewhitened_cross_correlation};
 
 use super::{CrossSettings, Prewhiten, invalid, needle_plot, percent, section};
 use crate::format::format_number;
@@ -113,7 +113,9 @@ pub(super) fn sections(input: &Series, output: &Series, c: &CrossSettings) -> Re
     for (lag, r) in &pairs {
         t.push([format_number(*lag, 6), format_number(*r, 4), if r.abs() > limit { "yes" } else { "" }.to_owned()]);
     }
-    let default_k = default_max_lag(n, 2);
+    // The largest lag computed: with prewhitening the engine takes its
+    // default from the filtered series, which is shorter than n.
+    let default_k = ccf.lags.iter().map(|k| k.unsigned_abs()).max().unwrap_or(0);
     let mut title = format!("Cross-Correlations ({} pairs; limit ±{}", ccf.n, format_number(limit, 4));
     if c.max_lag.is_none() {
         title.push_str(&format!("; lags up to {default_k} either way, the default 10·log₁₀(n/2)"));

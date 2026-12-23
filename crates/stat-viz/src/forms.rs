@@ -43,7 +43,7 @@ use crate::element::{Element, ElementKind};
 use crate::encoding::{EncodingPlan, invalid, is_continuous};
 use crate::frame::{
     AxisKind, AxisSpec, ColorKey, Frame, FrameOptions, GroupStyle, Legend, MarkerStyle, Panel, PanelExtra, PanelPoint,
-    ParallelAxis, Tile, filter_note, row_styles, select_rows,
+    ParallelAxis, Tile, blank_group_note, drop_blank_groups, filter_note, row_styles, select_rows,
 };
 use crate::layer::{KeyGlyph, Layer, LinePattern, Mark, MarkShape, Region, Rgba, TextAnchor};
 use crate::palette;
@@ -120,6 +120,9 @@ pub enum GraphForm {
     Ridgeline(RidgelineSettings),
     /// Vector field: an arrow per row from two component columns.
     VectorField(VectorSettings),
+    /// Scatter plot of the first horizontal and vertical columns with a
+    /// histogram of each in the margins.
+    Margins,
 }
 
 impl GraphForm {
@@ -145,6 +148,7 @@ impl GraphForm {
             Self::Waterfall(_) => "waterfall",
             Self::Ridgeline(_) => "ridgeline",
             Self::VectorField(_) => "vector-field",
+            Self::Margins => "margins",
         }
     }
 
@@ -170,6 +174,7 @@ impl GraphForm {
             Self::Waterfall(_) => "Waterfall chart",
             Self::Ridgeline(_) => "Ridgeline plot",
             Self::VectorField(_) => "Vector field",
+            Self::Margins => "Scatter with margin histograms",
         }
     }
 
@@ -218,6 +223,120 @@ fn plain_axis() -> AxisSpec {
     AxisSpec { name: String::new(), kind: AxisKind::Continuous, scale: AxisScale::Linear, time: None }
 }
 
+/// Share of the height (top row) and width (right column) that the margin
+/// histograms of [`GraphForm::Margins`] take.
+pub const MARGIN_SHARE: f64 = 0.25;
+
+/// The frame of a scatter plot with marginal histograms: the scatter of the
+/// first horizontal against the first vertical column (row 1, column 0), the
+/// horizontal column's histogram above it ([`PanelExtra::MarginTop`], same
+/// horizontal axis) and the vertical column's histogram to its right
+/// ([`PanelExtra::MarginRight`], same vertical axis, bars running across).
+/// Colors and shapes split the histograms by subgroup as in the scatter;
+/// panel splits are not used (a note says so).
+///
+/// # Errors
+/// When either column is missing or not continuous, or as
+/// [`crate::frame::build_frame`].
+pub fn build_margins_frame(
+    table: &DataTable,
+    state: &RowStateManager,
+    plan: &EncodingPlan,
+    options: &FrameOptions,
+) -> Result<Frame> {
+    plan.validate(table)?;
+    let (Some(x), Some(y)) = (plan.x.first(), plan.y.first()) else {
+        return Err(invalid("a scatter plot with margin histograms needs a column across and a column up"));
+    };
+    if !is_continuous(table, x) || !is_continuous(table, y) {
+        return Err(invalid("margin histograms need continuous columns across and up"));
+    }
+    let mut scatter = plan.clone();
+    scatter.x = vec![x.clone()];
+    scatter.y = vec![y.clone()];
+    let split = scatter.group_x.take().is_some() | scatter.group_y.take().is_some() | scatter.wrap.take().is_some();
+    let extra_columns = plan.x.len() > 1 || plan.y.len() > 1;
+    let mut frame = crate::frame::build_frame(table, state, &scatter, options)?;
+    let Some(mut main) = frame.panels.pop() else {
+        return Err(invalid("no rows to plot"));
+    };
+    main.grid_row = 1;
+    main.grid_col = 0;
+    let mut top = main.clone();
+    top.grid_row = 0;
+    top.y = plain_axis();
+    for p in &mut top.points {
+        p.y = 0.0;
+    }
+    top.extra = PanelExtra::MarginTop;
+    let mut right = main.clone();
+    right.grid_col = 1;
+    right.x = plain_axis();
+    for p in &mut right.points {
+        p.x = 0.0;
+    }
+    right.extra = PanelExtra::MarginRight;
+    frame.panels = vec![top, main, right];
+    frame.n_rows = 2;
+    frame.n_cols = 2;
+    frame.column_headers = vec![String::new(); 2];
+    frame.row_headers = vec![String::new(); 2];
+    frame.shares = Some((vec![MARGIN_SHARE, 1.0 - MARGIN_SHARE], vec![1.0 - MARGIN_SHARE, MARGIN_SHARE]));
+    if split {
+        frame.notes.push("Margin histograms do not split panels by level; use color or shape instead.".to_owned());
+    }
+    if extra_columns {
+        frame.notes.push("Margin histograms use the first column across and the first column up.".to_owned());
+    }
+    Ok(frame)
+}
+
+/// The histograms of [`GraphForm::Margins`]: on the top margin panel a
+/// histogram of the horizontal column, on the right one a histogram of the
+/// vertical column with its bars running across (bins as
+/// [`crate::HistogramElement`] chooses them; subgroups overlaid). Clicking a
+/// bar selects its rows. Draws nothing on other panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarginHistogramElement;
+
+impl crate::element::Element for MarginHistogramElement {
+    fn kind(&self) -> crate::element::ElementKind {
+        crate::element::ElementKind::Margins
+    }
+
+    fn layer(&self, panel: &Panel, state: &RowStateManager) -> Layer {
+        let histogram = crate::element::HistogramElement::default();
+        match panel.extra {
+            PanelExtra::MarginTop => histogram.layer(panel, state),
+            PanelExtra::MarginRight => {
+                // The vertical column's histogram, built across and turned.
+                let mut turned = panel.clone();
+                turned.x = panel.y.clone();
+                turned.y = plain_axis();
+                for p in &mut turned.points {
+                    p.x = p.y;
+                    p.y = 0.0;
+                }
+                let mut layer = histogram.layer(&turned, state);
+                let swap = |pts: &mut Vec<[f64; 2]>| pts.iter_mut().for_each(|p| p.swap(0, 1));
+                for m in layer.marks.iter_mut().chain(layer.front.iter_mut()) {
+                    match m {
+                        Mark::Polygon { points, .. } | Mark::Line { points, .. } | Mark::Points { points, .. } => {
+                            swap(points);
+                        }
+                        _ => {}
+                    }
+                }
+                for r in &mut layer.regions {
+                    swap(&mut r.outline);
+                }
+                layer
+            }
+            _ => Layer::default(),
+        }
+    }
+}
+
 /// One frame holding a single panel.
 fn single_panel_frame(panel: Panel, legend: Legend, notes: Vec<String>, pages: Vec<String>, page: usize) -> Frame {
     Frame {
@@ -230,6 +349,7 @@ fn single_panel_frame(panel: Panel, legend: Legend, notes: Vec<String>, pages: V
         notes,
         pages,
         page,
+        shares: None,
     }
 }
 
@@ -470,7 +590,7 @@ pub fn build_treemap_frame(
         })
         .collect();
     legend.color = Some(ColorKey::Levels { title: plan.x[0].clone(), entries });
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     let panel = Panel {
         grid_row: 0,
         grid_col: 0,
@@ -582,9 +702,10 @@ pub fn build_parallel_frame(
     if columns.len() < 2 {
         return Err(invalid("parallel coordinates need two or more columns on the axis shelves"));
     }
-    let rs = select_rows(table, state, plan, options);
+    let mut rs = select_rows(table, state, plan, options);
     let style = options.style.for_panel(0);
     let styles = row_styles(table, state, plan, &rs.rows, &style);
+    let blank_groups = drop_blank_groups(&mut rs, &styles);
     let mut axes = Vec::new();
     // Scaled position of every row on every axis.
     let mut position: Vec<Vec<Option<f64>>> = Vec::new();
@@ -610,6 +731,7 @@ pub fn build_parallel_frame(
                 low: if lo.is_finite() { lo } else { 0.0 },
                 high: if hi.is_finite() { hi } else { 0.0 },
                 levels: Vec::new(),
+                time: crate::view::column_time(table, c),
             });
         } else {
             let labels: Vec<String> =
@@ -619,16 +741,18 @@ pub fn build_parallel_frame(
             levels.sort_by(|a, b| natural_order(a, b));
             levels.dedup();
             let k = levels.len();
+            let index: std::collections::HashMap<&str, usize> =
+                levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
             position.push(
                 labels
                     .iter()
                     .map(|l| {
-                        let i = levels.iter().position(|x| x == l)?;
+                        let i = *index.get(l.as_str())?;
                         Some(if k > 1 { i as f64 / (k - 1) as f64 } else { 0.5 })
                     })
                     .collect(),
             );
-            axes.push(ParallelAxis { name: c.to_owned(), low: 0.0, high: 0.0, levels });
+            axes.push(ParallelAxis { name: c.to_owned(), low: 0.0, high: 0.0, levels, time: None });
         }
     }
     let mut points = Vec::new();
@@ -660,7 +784,8 @@ pub fn build_parallel_frame(
     if incomplete > 0 {
         notes.push(format!("{incomplete} row(s) have missing values; their lines skip those axes."));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
+    notes.extend(blank_group_note(blank_groups));
     let panel = Panel {
         grid_row: 0,
         grid_col: 0,
@@ -710,7 +835,7 @@ impl Element for ParallelElement {
                 for (y, v) in [(0.0, axis.low), (1.0, axis.high)] {
                     layer.marks.push(Mark::Text {
                         at: [x + 0.03, y],
-                        text: format_value(v),
+                        text: crate::view::value_text(v, axis.time),
                         color: label_color,
                         anchor: TextAnchor::LeftOfText,
                         movable: None,
@@ -817,9 +942,10 @@ pub fn build_multivari_frame(
         .ok_or_else(|| invalid("a multi-vari chart needs a numeric column on the vertical axis"))?;
     let y = table.find(response).and_then(|i| table.column(i)).and_then(|c| c.as_numeric()).unwrap_or(&[]);
     let factor_cols: Vec<_> = plan.x.iter().filter_map(|c| table.find(c).and_then(|i| table.column(i))).collect();
-    let rs = select_rows(table, state, plan, options);
+    let mut rs = select_rows(table, state, plan, options);
     let style = options.style.for_panel(0);
     let styles = row_styles(table, state, plan, &rs.rows, &style);
+    let blank_groups = drop_blank_groups(&mut rs, &styles);
     let labels = |r: usize| -> Option<Vec<String>> {
         let l: Vec<String> = factor_cols.iter().map(|c| c.level_text(r).trim().to_owned()).collect();
         (l.iter().all(|s| !s.is_empty()) && y.get(r).is_some_and(|v| v.is_finite())).then_some(l)
@@ -838,8 +964,10 @@ pub fn build_multivari_frame(
         l.sort_by(|a, b| natural_order(a, b));
         l.dedup();
     }
+    let index: Vec<std::collections::HashMap<&str, usize>> =
+        levels.iter().map(|l| l.iter().enumerate().map(|(k, v)| (v.as_str(), k)).collect()).collect();
     let code = |l: &[String]| -> Vec<usize> {
-        l.iter().enumerate().map(|(d, v)| levels[d].iter().position(|x| x == v).unwrap_or(0)).collect()
+        l.iter().enumerate().map(|(d, v)| index[d].get(v.as_str()).copied().unwrap_or(0)).collect()
     };
     let cells: Vec<Vec<usize>> = {
         let set: std::collections::BTreeSet<Vec<usize>> = shown.iter().map(|(_, l)| code(l)).collect();
@@ -928,7 +1056,8 @@ pub fn build_multivari_frame(
     if missing > 0 {
         notes.push(format!("{missing} row(s) without the response or a factor are left out."));
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
+    notes.extend(blank_group_note(blank_groups));
     let panel = Panel {
         grid_row: 0,
         grid_col: 0,

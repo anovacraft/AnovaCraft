@@ -3,6 +3,7 @@
 //! objective, its gradient (scikit-learn's back-propagation) and the
 //! predictions agree, so both programs minimize the same function.
 
+use stat_core::accuracy::record_value;
 use stat_predictive::{Activation, Layer, Network, NetworkTask, Output};
 
 struct Case {
@@ -74,9 +75,11 @@ fn check(name: &str) {
     };
     let net = Network::from_layers(case.layers, case.activation, output).unwrap();
     let (objective, gradient) = net.evaluate(&rows, &task, case.alpha).unwrap();
+    record_value(file!(), &format!("{name} objective"), objective, case.loss, 1e-10 * case.loss);
     assert!((objective - case.loss).abs() < 1e-10 * case.loss, "{name}: objective {objective} vs {}", case.loss);
     assert_eq!(gradient.len(), case.gradient.len());
     for (k, (a, b)) in gradient.iter().zip(&case.gradient).enumerate() {
+        record_value(file!(), &format!("{name} gradient {k}"), *a, *b, 1e-10 * (1e-3 + b.abs()));
         assert!((a - b).abs() < 1e-10 * (1e-3 + b.abs()), "{name}: gradient {k}: {a} vs {b}");
     }
     for (r, expected) in rows.iter().zip(&case.predictions) {
@@ -84,6 +87,7 @@ fn check(name: &str) {
         // sklearn returns both class probabilities for two classes.
         assert_eq!(p.len(), expected.len());
         for (a, b) in p.iter().zip(expected) {
+            record_value(file!(), &format!("{name} prediction"), *a, *b, 1e-12 * (1.0 + b.abs()));
             assert!((a - b).abs() < 1e-12 * (1.0 + b.abs()), "{name}: prediction {a} vs {b}");
         }
     }

@@ -126,7 +126,17 @@ fn describe(formats: &[&str]) -> String {
     }
 }
 
-#[cfg(not(test))]
+/// The iPad build has no clipboard bridge yet; Copy plot says so.
+#[cfg(all(not(test), target_os = "ios"))]
+mod system {
+    use super::Entry;
+
+    pub(super) fn set(_: &[Entry]) -> Result<(), String> {
+        Err("the iPad version cannot copy plots yet; use Save plot instead".to_owned())
+    }
+}
+
+#[cfg(all(not(test), not(target_os = "ios")))]
 mod system {
     use super::Entry;
     use clipboard_rs::{Clipboard as _, ClipboardContent, ClipboardContext};

@@ -124,6 +124,7 @@ impl Problem<'_> {
             }
             (w, g)
         };
+        let mut converged = false;
         for _ in 0..100 {
             let (w, g) = weights_at(&eta);
             let z: Vec<f64> = (0..n).map(|i| eta[i] - base[i] + g[i] / w[i]).collect();
@@ -151,6 +152,7 @@ impl Problem<'_> {
             if change <= 1e-12 * (pdev.abs() + 1.0)
                 && step <= 1e-9 * (1.0 + u.iter().map(|v| v.abs()).fold(0.0, f64::max))
             {
+                converged = true;
                 break;
             }
         }
@@ -158,7 +160,7 @@ impl Problem<'_> {
         let zeros = vec![0.0; n];
         let sol = self.st.solve(&a, &weights, &zeros, false)?;
         let log_f: f64 = (0..n).map(|i| self.w[i] * ordinal_row(alpha, self.category(i), eta[i]).0).sum();
-        Some(Mode { u, beta: beta.to_vec(), mu: eta.clone(), eta, log_f, logdet_u: sol.logdet_u, weights })
+        Some(Mode { u, beta: beta.to_vec(), mu: eta.clone(), eta, log_f, logdet_u: sol.logdet_u, weights, converged })
     }
 }
 
@@ -303,6 +305,12 @@ pub(crate) fn fit_ordinal(problem: &Problem<'_>, options: &MixedOptions) -> Resu
     }
     if !converged {
         warnings.push("The optimizer reached its evaluation limit before converging.".to_owned());
+    }
+    if !mode.converged {
+        warnings.push(
+            "The conditional modes of the random effects did not settle within 100 iterations; estimates may be inaccurate."
+                .to_owned(),
+        );
     }
     if options.robust {
         warnings.push("Robust standard errors are available for normal responses only.".to_owned());

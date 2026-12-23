@@ -180,10 +180,11 @@ impl WarrantyData {
         for (i, c) in self.cohorts.iter().enumerate() {
             for (a, &r) in c.returns.iter().enumerate() {
                 if r > 0.0 {
-                    out.push(WarrantyLifeRow {
-                        cohort: i,
-                        observation: LifeObservation::interval(a as f64, a as f64 + 1.0, r),
-                    });
+                    // A warranty of 2.5 periods ends the third period at 2.5,
+                    // as it does for the units still in service.
+                    let (start, end) = (a as f64, a as f64 + 1.0);
+                    let end = self.warranty.filter(|&w| w > start).map_or(end, |w| end.min(w));
+                    out.push(WarrantyLifeRow { cohort: i, observation: LifeObservation::interval(start, end, r) });
                 }
             }
             let left = c.in_service();
@@ -294,7 +295,14 @@ fn value(fit: &CensoredFit, exposures: &[(Exposure, bool)], z: f64, period: usiz
         exposures.iter().map(|&((n, lo, hi, cond), _)| n * probability(dist, lo, hi, cond)).sum()
     };
     let parameter_std_error = fit.delta_std_error(&g);
-    let param_var = if parameter_std_error.is_finite() { parameter_std_error.powi(2) } else { 0.0 };
+    // An unavailable parameter error leaves the limits unknown, not narrower.
+    let param_var = if parameter_std_error.is_finite() {
+        parameter_std_error.powi(2)
+    } else if expected == 0.0 {
+        0.0
+    } else {
+        f64::NAN
+    };
     let std_error = (var + param_var).sqrt();
     ForecastValue {
         period,
@@ -303,7 +311,7 @@ fn value(fit: &CensoredFit, exposures: &[(Exposure, bool)], z: f64, period: usiz
         from_planned: planned,
         std_error,
         parameter_std_error,
-        lower: (expected - z * std_error).max(0.0),
+        lower: if std_error.is_nan() { f64::NAN } else { (expected - z * std_error).max(0.0) },
         upper: expected + z * std_error,
     }
 }
@@ -431,6 +439,12 @@ mod tests {
         assert!((c.expected - want).abs() < 1e-9 * want);
         let sum: f64 = f.periods.iter().map(|v| v.expected).sum();
         assert!((sum - c.expected).abs() < 1e-9 * want);
+        // Without the fit's covariance the limits are unknown, not narrower.
+        let mut bare = fit.clone();
+        bare.covariance = None;
+        let f = forecast_returns(&d, &bare, 1, &[], 0.95).unwrap();
+        let v = &f.periods[0];
+        assert!(v.std_error.is_nan() && v.lower.is_nan() && v.upper.is_nan(), "{v:?}");
     }
 
     #[test]
@@ -443,6 +457,10 @@ mod tests {
         let rows = d.life_rows();
         let oldest = rows.iter().find(|r| r.cohort == 0 && r.observation.upper.is_infinite()).unwrap();
         assert_eq!(oldest.observation.lower, 3.0);
+        // A warranty of 2.5 periods: third-period returns fall in (2, 2.5].
+        let half = WarrantyData::new(cohorts.clone(), 4, Some(2.5)).unwrap();
+        let third = half.life_rows().into_iter().find(|r| r.cohort == 0 && r.observation.lower == 2.0).unwrap();
+        assert_eq!(third.observation.upper, 2.5);
         assert!(WarrantyData::new(cohorts.clone(), 4, Some(2.0)).is_err());
         cohorts[0].returns[0] = 2000.0;
         assert!(WarrantyData::new(cohorts, 4, None).is_err());

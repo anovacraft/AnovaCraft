@@ -10,7 +10,7 @@ use stat_signal::convolve::{
     richardson_lucy, wiener_deconvolve,
 };
 
-use super::{SignalInput, Signals, count, flag, invalid, number, section, summary_table, text};
+use super::{SignalInput, Signals, Trace, count, flag, invalid, number, section, summary_table, text};
 use crate::format::format_number;
 use crate::project::s;
 use crate::report::{PlotSpec, PointGroups, Polyline, ReportSection, SectionContent, SectionKind, TextTable};
@@ -258,6 +258,31 @@ fn kernel_plot(name: &str, k: &[f64]) -> PlotSpec {
     }
 }
 
+/// Both signals of a cross-correlation on one even grid: the overlap of
+/// their time ranges at step `dt`, each read from its own rows by linear
+/// interpolation. Pairing the two traces by position instead would shift the
+/// lags when one signal starts later or is sampled at another spacing.
+///
+/// # Errors
+/// When the two signals overlap in fewer than four samples.
+fn common_grid(t: &Trace, u: &Trace, dt: f64) -> Result<(Vec<f64>, Vec<f64>)> {
+    let (Some(&t0), Some(&t1), Some(&u0), Some(&u1)) =
+        (t.row_time.first(), t.row_time.last(), u.row_time.first(), u.row_time.last())
+    else {
+        return Err(invalid("a signal has no rows"));
+    };
+    let (start, end) = (t0.max(u0), t1.min(u1));
+    let count = if end >= start { ((end - start) / dt + 1e-9).floor() as usize + 1 } else { 0 };
+    if count < 4 {
+        let group = if t.label.is_empty() { String::new() } else { format!(" (group {})", t.label) };
+        return Err(invalid(format!("the two signals overlap in fewer than 4 samples{group}")));
+    }
+    let grid = (0..count).map(|k| start + k as f64 * dt);
+    let a = grid.clone().map(|x| super::interpolate(&t.row_time, &t.row_values, x)).collect();
+    let b = grid.map(|x| super::interpolate(&u.row_time, &u.row_values, x)).collect();
+    Ok((a, b))
+}
+
 pub(super) fn run(
     table: &DataTable,
     states: &RowStateManager,
@@ -286,9 +311,10 @@ pub(super) fn run(
             let mut first_plot = None;
             for t in &sig.traces {
                 let Some(u) = second.traces.iter().find(|u| u.label == t.label) else { continue };
-                let n = t.values.len().min(u.values.len());
+                let (a, b) = common_grid(t, u, 1.0 / fs)?;
+                let n = a.len();
                 let ml = max_lag.unwrap_or((n / 4).max(1)).min(n - 1);
-                let r = cross_correlation(&t.values[..n], &u.values[..n], scaling, Some(ml))?;
+                let r = cross_correlation(&a, &b, scaling, Some(ml))?;
                 let mut row: Vec<String> = Vec::new();
                 if grouped {
                     row.push(t.label.clone());

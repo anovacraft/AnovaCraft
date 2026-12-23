@@ -133,3 +133,36 @@ fn json_round_trip() {
         assert_eq!(crate::project::report_from_json(&json, &t).unwrap(), saved);
     }
 }
+
+/// With more profiles than lines drawn, both plots draw lines for the same
+/// first 200 profiles (the log plot used to stop near 100, its terminal
+/// lines counting against the limit) and say so (fix-plan D30, 597).
+#[test]
+fn line_limit_counts_profiles() {
+    let (mut subject, mut time, mut conc) = (Vec::new(), Vec::new(), Vec::new());
+    for s in 0..250 {
+        for (k, t) in [0.5_f64, 1.0, 2.0, 4.0, 8.0, 12.0].into_iter().enumerate() {
+            subject.push(format!("S{s}"));
+            time.push(t);
+            conc.push(10.0 * (-0.2 * t).exp() * (1.0 - (-2.0 * t).exp()) + 0.01 * k as f64);
+        }
+    }
+    let t = DataTable::new(
+        "pk",
+        vec![
+            stat_data::Column::text("Subject", subject),
+            stat_data::Column::numeric("Time", time),
+            stat_data::Column::numeric("Conc", conc),
+        ],
+    )
+    .unwrap();
+    let a = PkAnalysis::run(&t, &RowStateManager::new(t.n_rows()), &PkRequest::new(0, 1, 2)).unwrap();
+    let s = a.sections();
+    for kind in [SectionKind::PkProfilePlot, SectionKind::PkSemiLogPlot] {
+        let plot = s.iter().find(|x| x.kind == kind).unwrap();
+        assert!(plot.title.contains("first 200 of 250 profiles"), "{}", plot.title);
+        let SectionContent::Plot(p) = &plot.content else { panic!() };
+        let profile_lines = p.segments.iter().filter(|l| l.len() > 2).count();
+        assert_eq!(profile_lines, 200, "{kind:?}");
+    }
+}

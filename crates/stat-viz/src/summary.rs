@@ -87,7 +87,18 @@ impl SummaryStat {
             Self::Max => "max".to_owned(),
             Self::StdDev => "sd".to_owned(),
             Self::Count => "count".to_owned(),
-            Self::Percentile(p) => format!("p{}", crate::view::format_value(p * 100.0)),
+            // Shortest round-trip form of the percent, rounded to 12
+            // significant digits so 0.99865 × 100 reads 99.865, not
+            // 99.86500000000001 (or a display-rounded 99.87).
+            Self::Percentile(p) => {
+                let percent = p * 100.0;
+                let rounded = if percent.is_finite() && percent != 0.0 {
+                    format!("{percent:.11e}").parse::<f64>().unwrap_or(percent)
+                } else {
+                    percent
+                };
+                format!("p{rounded}")
+            }
         }
     }
 
@@ -235,6 +246,219 @@ impl ErrorBarLook {
     }
 }
 
+/// A number that can be written beside a summary mark (a summary point or
+/// a bar): the plotted statistic, or a standard summary of the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ValueLabel {
+    /// The statistic the mark plots (e.g. a percentile); written only when
+    /// it is not already among the others (a mean, median, minimum, maximum
+    /// or count).
+    Plotted,
+    /// Weighted mean.
+    Mean,
+    /// Median.
+    Median,
+    /// Standard deviation (divisor `Σf − 1`).
+    StdDev,
+    /// Standard error of the mean, `s / √Σf`.
+    StdErr,
+    /// t-based confidence interval for the mean at the element's level.
+    Confidence,
+    /// Smallest value.
+    Min,
+    /// Largest value.
+    Max,
+    /// Number of observations `Σf`.
+    Count,
+}
+
+impl ValueLabel {
+    /// Every label, in the order they are written (top to bottom).
+    pub const ALL: [ValueLabel; 9] = [
+        ValueLabel::Plotted,
+        ValueLabel::Mean,
+        ValueLabel::Median,
+        ValueLabel::StdDev,
+        ValueLabel::StdErr,
+        ValueLabel::Confidence,
+        ValueLabel::Min,
+        ValueLabel::Max,
+        ValueLabel::Count,
+    ];
+
+    /// Name in menus.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plotted => "Plotted statistic",
+            Self::Mean => "Mean",
+            Self::Median => "Median",
+            Self::StdDev => "Standard deviation",
+            Self::StdErr => "Standard error",
+            Self::Confidence => "Confidence interval",
+            Self::Min => "Minimum",
+            Self::Max => "Maximum",
+            Self::Count => "Count (n)",
+        }
+    }
+
+    /// Short name for saving.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Plotted => "plotted",
+            Self::Mean => "mean",
+            Self::Median => "median",
+            Self::StdDev => "sd",
+            Self::StdErr => "se",
+            Self::Confidence => "ci",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Count => "n",
+        }
+    }
+
+    /// The label with this [`ValueLabel::key`].
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == key)
+    }
+
+    fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+
+    /// The statistic this label writes, when it is a plain statistic.
+    fn stat(self) -> Option<SummaryStat> {
+        match self {
+            Self::Mean => Some(SummaryStat::Mean),
+            Self::Median => Some(SummaryStat::Median),
+            Self::StdDev => Some(SummaryStat::StdDev),
+            Self::Min => Some(SummaryStat::Min),
+            Self::Max => Some(SummaryStat::Max),
+            Self::Count => Some(SummaryStat::Count),
+            Self::Plotted | Self::StdErr | Self::Confidence => None,
+        }
+    }
+}
+
+/// Which numbers are written beside each summary mark, and how they are
+/// rounded. Empty by default (no labels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct ValueLabels {
+    shown: u16,
+    /// Digits after the decimal point; `None` rounds to about four
+    /// significant digits.
+    pub decimals: Option<u8>,
+}
+
+impl ValueLabels {
+    /// Labels showing `items`, rounded automatically.
+    #[must_use]
+    pub fn of(items: &[ValueLabel]) -> Self {
+        let mut out = Self::default();
+        for &i in items {
+            out.set(i, true);
+        }
+        out
+    }
+
+    /// The same labels rounded to `decimals` places (`None`: automatically).
+    #[must_use]
+    pub fn with_decimals(mut self, decimals: Option<u8>) -> Self {
+        self.decimals = decimals;
+        self
+    }
+
+    /// `true` when `item` is written.
+    #[must_use]
+    pub fn shows(&self, item: ValueLabel) -> bool {
+        self.shown & item.bit() != 0
+    }
+
+    /// Write `item` (`on`) or stop writing it.
+    pub fn set(&mut self, item: ValueLabel, on: bool) {
+        if on {
+            self.shown |= item.bit();
+        } else {
+            self.shown &= !item.bit();
+        }
+    }
+
+    /// The labels written, in [`ValueLabel::ALL`] order.
+    #[must_use]
+    pub fn items(&self) -> Vec<ValueLabel> {
+        ValueLabel::ALL.into_iter().filter(|l| self.shows(*l)).collect()
+    }
+
+    /// `true` when nothing is written.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.shown == 0
+    }
+
+    fn number(&self, v: f64) -> String {
+        match self.decimals {
+            Some(d) => format!("{v:.*}", usize::from(d.min(10))),
+            None => crate::view::format_value(v),
+        }
+    }
+
+    /// The text written beside a mark for a group with observations `obs`
+    /// whose mark plots `plotted`: one line per chosen label, e.g.
+    /// `Mean 4.2`, `SD 1.581`, `SE 0.7071`, `95% CI 2.237 to 6.163`,
+    /// `n = 5`. Labels a group cannot give (a standard deviation of one
+    /// observation) are left out; `None` when no line remains. `level` is
+    /// the confidence level of the interval.
+    #[must_use]
+    pub fn text(&self, obs: &[Obs], plotted: SummaryStat, level: f64) -> Option<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for item in self.items() {
+            let line = match item {
+                ValueLabel::Plotted => {
+                    let already = ValueLabel::ALL
+                        .into_iter()
+                        .any(|l| self.shows(l) && l.stat() == Some(plotted));
+                    if already {
+                        continue;
+                    }
+                    summarize(obs, plotted).map(|v| format!("{} {}", plotted.label(), self.number(v)))
+                }
+                ValueLabel::Count => summarize(obs, SummaryStat::Count).map(|v| format!("n = {}", self.count(v))),
+                ValueLabel::StdErr => error_interval(obs, ErrorBars::StdErr, level)
+                    .map(|(lo, hi)| format!("SE {}", self.number(0.5 * (hi - lo)))),
+                ValueLabel::Confidence => error_interval(obs, ErrorBars::Confidence, level).map(|(lo, hi)| {
+                    format!("{}% CI {} to {}", percent_text(level), self.number(lo), self.number(hi))
+                }),
+                other => {
+                    let stat = other.stat().expect("a plain statistic");
+                    let name = match other {
+                        ValueLabel::StdDev => "SD",
+                        ValueLabel::Min => "Min",
+                        ValueLabel::Max => "Max",
+                        _ => other.label(),
+                    };
+                    summarize(obs, stat).map(|v| format!("{name} {}", self.number(v)))
+                }
+            };
+            if let Some(line) = line {
+                lines.push(line);
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// A count: whole frequencies as integers, others as numbers.
+    fn count(&self, v: f64) -> String {
+        if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { self.number(v) }
+    }
+}
+
+/// A confidence level as a percentage (`95`, `99.5`).
+fn percent_text(level: f64) -> String {
+    crate::view::format_value(level * 100.0)
+}
+
 /// One observation of a group: value, frequency, weight.
 pub type Obs = (f64, f64, f64);
 
@@ -362,12 +586,80 @@ mod tests {
         assert!(error_interval(&obs(&[3.0, 3.0]), ErrorBars::Confidence, 0.95).is_some_and(|(a, b)| a == b));
     }
 
+    /// The control group of Dobson's (1983) plant-weight data (R's
+    /// `PlantGrowth`). Reference values from NumPy 2 / SciPy 1.18:
+    /// `mean`, `std(ddof=1)`, `s/√n`, `stats.t.interval(level, n-1, mean, se)`,
+    /// `median`, `percentile(x, 90)` (linear, Hyndman–Fan 7).
+    #[test]
+    fn value_labels_match_an_independent_reference() {
+        let o = obs(&[4.17, 5.58, 5.18, 6.11, 4.50, 4.61, 5.17, 4.53, 5.33, 5.14]);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+        assert!(close(summarize(&o, SummaryStat::Mean).unwrap(), 5.031999999999999));
+        assert!(close(summarize(&o, SummaryStat::StdDev).unwrap(), 0.5830913783924057));
+        let (lo, hi) = error_interval(&o, ErrorBars::StdErr, 0.95).unwrap();
+        assert!(close(0.5 * (hi - lo), 0.18438968397270916));
+        let (lo, hi) = error_interval(&o, ErrorBars::Confidence, 0.95).unwrap();
+        assert!((lo - 4.614881555655038).abs() < 1e-9 && (hi - 5.44911844434496).abs() < 1e-9);
+        let (lo, hi) = error_interval(&o, ErrorBars::Confidence, 0.90).unwrap();
+        assert!((lo - 4.693992885661229).abs() < 1e-9 && (hi - 5.370007114338769).abs() < 1e-9);
+        assert!(close(summarize(&o, SummaryStat::Median).unwrap(), 5.155));
+        assert!(close(summarize(&o, SummaryStat::Percentile(0.9)).unwrap(), 5.633));
+
+        // The written text, in a fixed order, rounded automatically ...
+        let all = ValueLabels::of(&ValueLabel::ALL);
+        assert_eq!(
+            all.text(&o, SummaryStat::Mean, 0.95).unwrap(),
+            "Mean 5.032\nMedian 5.155\nSD 0.5831\nSE 0.1844\n95% CI 4.615 to 5.449\nMin 4.17\nMax 6.11\nn = 10"
+        );
+        // ... or to fixed decimals; a plotted percentile gets its own line.
+        let mut some = ValueLabels::of(&[ValueLabel::Plotted, ValueLabel::Confidence, ValueLabel::Count]);
+        some.decimals = Some(2);
+        assert_eq!(
+            some.text(&o, SummaryStat::Percentile(0.9), 0.9).unwrap(),
+            "90th percentile 5.63\n90% CI 4.69 to 5.37\nn = 10"
+        );
+        // The plotted mean is not written twice.
+        let twice = ValueLabels::of(&[ValueLabel::Plotted, ValueLabel::Mean]);
+        assert_eq!(twice.text(&o, SummaryStat::Mean, 0.95).unwrap(), "Mean 5.032");
+        // A single observation has no spread: those lines are left out.
+        let spread = ValueLabels::of(&[ValueLabel::StdDev, ValueLabel::StdErr, ValueLabel::Confidence]);
+        assert!(spread.text(&obs(&[3.0]), SummaryStat::Mean, 0.95).is_none());
+        let with_n = ValueLabels::of(&[ValueLabel::StdDev, ValueLabel::Count]);
+        assert_eq!(with_n.text(&obs(&[3.0]), SummaryStat::Mean, 0.95).unwrap(), "n = 1");
+        assert!(ValueLabels::default().text(&o, SummaryStat::Mean, 0.95).is_none());
+        // Frequencies count observations.
+        let f = vec![(1.0, 2.5, 1.0), (3.0, 1.0, 1.0)];
+        assert_eq!(ValueLabels::of(&[ValueLabel::Count]).text(&f, SummaryStat::Mean, 0.95).unwrap(), "n = 3.5");
+    }
+
+    #[test]
+    fn value_label_keys_round_trip() {
+        for l in ValueLabel::ALL {
+            assert_eq!(ValueLabel::from_key(l.key()), Some(l));
+        }
+        let mut v = ValueLabels::default();
+        assert!(v.is_empty());
+        v.set(ValueLabel::StdErr, true);
+        v.set(ValueLabel::Mean, true);
+        assert_eq!(v.items(), [ValueLabel::Mean, ValueLabel::StdErr]);
+        v.set(ValueLabel::Mean, false);
+        assert_eq!(v.items(), [ValueLabel::StdErr]);
+    }
+
     #[test]
     fn names_and_keys() {
         for s in SummaryStat::CHOICES {
             assert!(SummaryStat::from_key(&s.key()).is_some_and(|t| t.same_kind(s)));
         }
         assert_eq!(SummaryStat::from_key("p37.5"), Some(SummaryStat::Percentile(0.375)));
+        // Every digit of a percentile is kept.
+        assert_eq!(SummaryStat::Percentile(0.99865).key(), "p99.865");
+        assert_eq!(SummaryStat::Percentile(0.9).key(), "p90");
+        let Some(SummaryStat::Percentile(back)) = SummaryStat::from_key(&SummaryStat::Percentile(0.123456789).key())
+        else {
+            panic!()
+        };
+        assert!((back - 0.123456789).abs() < 1e-12);
         assert_eq!(SummaryStat::Percentile(0.9).label(), "90th percentile");
         assert_eq!(SummaryStat::Percentile(0.21).label(), "21st percentile");
         assert_eq!(SummaryStat::Percentile(0.12).label(), "12th percentile");

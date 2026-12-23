@@ -165,6 +165,89 @@ struct Search<'a> {
     /// Best `(rss, effects)` of each size, ascending.
     kept: Vec<Vec<(f64, Vec<usize>)>>,
     fits: usize,
+    /// The data reduced once to a small square matrix (see [`Reduced`]).
+    reduced: Option<Reduced>,
+}
+
+/// `[Z y_c]` (centred candidate columns scaled to unit length, centred
+/// response) reduced by one QR factorization to the `(P + 1) × (P + 1)`
+/// matrix `M` with `[Z y_c] = Q M`. Because `Q` has orthonormal columns,
+/// least squares on columns of `M` gives the residual sum of squares of the
+/// same columns of `[Z y_c]`, so each candidate model costs a QR of
+/// `P + 1` rows instead of `n`.
+pub(crate) struct Reduced {
+    m: Matrix,
+    /// Column of `M` holding the response.
+    y: usize,
+    /// Rows of the data.
+    rows: usize,
+    /// `‖x‖/‖x − x̄‖` per candidate column (rounding magnified by centring),
+    /// NaN for a constant column.
+    amplification: Vec<f64>,
+}
+
+impl Reduced {
+    /// `None` when there are too few rows for the reduction (`n ≤ P + 1`).
+    pub(crate) fn new(x: &Matrix, y: &[f64], columns: usize) -> Result<Option<Self>> {
+        let n = y.len();
+        if n <= columns + 1 {
+            return Ok(None);
+        }
+        let mut z = Matrix::zeros(n, columns + 1);
+        let mut amplification = vec![f64::NAN; columns];
+        for (j, a) in amplification.iter_mut().enumerate() {
+            let c = x.col(j);
+            let m = mean(c).unwrap_or(0.0);
+            let out = z.col_mut(j);
+            for (o, v) in out.iter_mut().zip(c) {
+                *o = v - m;
+            }
+            let norm = norm2(z.col(j));
+            if norm > 0.0 {
+                *a = norm2(c) / norm;
+                z.col_mut(j).iter_mut().for_each(|v| *v /= norm);
+            }
+        }
+        let y_mean = mean(y).unwrap_or(0.0);
+        for (o, v) in z.col_mut(columns).iter_mut().zip(y) {
+            *o = v - y_mean;
+        }
+        let qr = QrDecomposition::new(z)?;
+        let r = qr.r();
+        // Undo the pivoting: column j of the data is column perm⁻¹(j) of R.
+        let mut m = Matrix::zeros(columns + 1, columns + 1);
+        for (k, &j) in qr.permutation().iter().enumerate() {
+            m.col_mut(j).copy_from_slice(r.col(k));
+        }
+        Ok(Some(Self { m, y: columns, rows: n, amplification }))
+    }
+
+    /// RSS of the centred response on `cols` (data columns) and an
+    /// intercept; `None` when they are not of full rank (the rank test of
+    /// `fit_linear_model`, with its allowance for rounding magnified by
+    /// centring).
+    pub(crate) fn rss(&self, cols: &[usize]) -> Result<Option<f64>> {
+        let rows = self.m.nrows();
+        let mut design = Matrix::zeros(rows, cols.len());
+        let mut amplification = 1.0_f64;
+        for (k, &j) in cols.iter().enumerate() {
+            let a = self.amplification[j];
+            if a.is_nan() {
+                return Ok(None);
+            }
+            amplification = amplification.max(a);
+            design.col_mut(k).copy_from_slice(self.m.col(j));
+        }
+        let qr = QrDecomposition::new(design)?;
+        // The rank tolerance of a QR of the n data rows, as before reducing.
+        let tolerance = self.rows.max(cols.len()) as f64 * f64::EPSILON;
+        if qr.rank(tolerance * amplification) < cols.len() {
+            return Ok(None);
+        }
+        let mut r = self.m.col(self.y).to_vec();
+        qr.apply_qt(&mut r)?;
+        Ok(Some(sum_iter(r[cols.len()..].iter().map(|v| v * v))))
+    }
 }
 
 impl Search<'_> {
@@ -182,7 +265,13 @@ impl Search<'_> {
         if cols.len() + 1 >= n {
             return Ok(None);
         }
+        if let Some(reduced) = &self.reduced {
+            return reduced.rss(&cols);
+        }
         let mut design = Matrix::zeros(n, cols.len());
+        // Centering magnifies the rounding in the stored values by ‖x‖/‖x − x̄‖
+        // (see `fit_linear_model`); the rank test allows for it.
+        let mut amplification = 1.0_f64;
         for (k, &j) in cols.iter().enumerate() {
             let c = self.x.col(j);
             let m = mean(c).unwrap_or(0.0);
@@ -194,10 +283,11 @@ impl Search<'_> {
             if norm == 0.0 {
                 return Ok(None);
             }
+            amplification = amplification.max(norm2(c) / norm);
             design.col_mut(k).iter_mut().for_each(|v| *v /= norm);
         }
         let qr = QrDecomposition::new(design)?;
-        if qr.rank(qr.default_rank_tolerance()) < cols.len() {
+        if qr.rank(qr.default_rank_tolerance() * amplification) < cols.len() {
             return Ok(None);
         }
         qr.apply_qt(&mut centered_y)?;
@@ -231,8 +321,11 @@ impl Search<'_> {
         }
     }
 
-    /// Explore every model `I ⊆ S ⊆ I ∪ U`.
-    fn explore(&mut self, included: &mut Vec<usize>, undecided: &[usize]) -> Result<()> {
+    /// Explore every model `I ⊆ S ⊆ I ∪ U`. `known` is the RSS of `I ∪ U`
+    /// when the caller has it already (the branch that includes the next
+    /// effect has the same `I ∪ U` as its parent).
+    fn explore(&mut self, included: &mut Vec<usize>, undecided: &[usize], known: Option<Option<f64>>) -> Result<()> {
+        stat_core::interrupt::check()?;
         if included.len() > self.max_size {
             return Ok(());
         }
@@ -243,7 +336,10 @@ impl Search<'_> {
         if reach.is_empty() {
             return Ok(());
         }
-        let bound = self.rss(&all)?;
+        let bound = match known {
+            Some(b) => b,
+            None => self.rss(&all)?,
+        };
         if undecided.is_empty() {
             if let Some(rss) = bound {
                 if self.admissible(&all) {
@@ -259,9 +355,9 @@ impl Search<'_> {
         }
         let (&v, rest) = undecided.split_first().expect("non-empty");
         included.push(v);
-        self.explore(included, rest)?;
+        self.explore(included, rest, Some(bound))?;
         included.pop();
-        self.explore(included, rest)
+        self.explore(included, rest, None)
     }
 }
 
@@ -333,10 +429,11 @@ pub fn best_subsets(
         max_size,
         kept: vec![Vec::new(); effects.len() + 1],
         fits: 0,
+        reduced: Reduced::new(x, y, x.ncols())?,
     };
     let undecided: Vec<usize> = (0..effects.len()).filter(|e| !forced.contains(e)).collect();
     let mut included = forced.clone();
-    search.explore(&mut included, &undecided)?;
+    search.explore(&mut included, &undecided, None)?;
 
     // σ̂² from the model with every candidate, for Cp.
     let all: Vec<usize> = (0..effects.len()).collect();
@@ -409,6 +506,37 @@ fn invalid(message: impl Into<String>) -> StatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The RSS from the once-reduced data equals a full least-squares refit
+    /// for every subset, and both call the same subsets rank deficient: an
+    /// exact combination, a year-like column far from zero, and a column in
+    /// units 10⁶ larger.
+    #[test]
+    fn reduced_rss_equals_a_full_refit() {
+        let mut rng = stat_core::rng::Rng::new(11);
+        let n: u32 = 60;
+        let a: Vec<f64> = (0..n).map(|_| rng.normal()).collect();
+        let b: Vec<f64> = (0..n).map(|_| rng.normal()).collect();
+        let c: Vec<f64> = a.iter().zip(&b).map(|(x, y)| 2.0 * x - y).collect();
+        let year: Vec<f64> = (0..n).map(|i| 2000.0 + f64::from(i % 7)).collect();
+        let big: Vec<f64> = (0..n).map(|_| 1e6 * rng.normal()).collect();
+        let x = Matrix::from_columns(&[a, b, c, year, big]).unwrap();
+        let y: Vec<f64> = (0..n as usize).map(|i| x[(i, 0)] + 0.3 * x[(i, 3)] + 1e-6 * x[(i, 4)] + rng.normal()).collect();
+        let reduced = Reduced::new(&x, &y, 5).unwrap().unwrap();
+        for mask in 1u32..32 {
+            let cols: Vec<usize> = (0..5).filter(|j| mask & (1 << j) != 0).collect();
+            let columns: Vec<&[f64]> = cols.iter().map(|&j| x.col(j)).collect();
+            let full = match fit_linear_model(&Matrix::from_columns(&columns).unwrap(), &y, &OlsOptions::default()) {
+                Ok(fit) => Some(fit.anova().error.sum_of_squares),
+                Err(StatError::RankDeficient { .. }) => None,
+                Err(e) => panic!("{e}"),
+            };
+            match (reduced.rss(&cols).unwrap(), full) {
+                (Some(r), Some(f)) => assert!((r - f).abs() <= 1e-12 * f, "{cols:?}: {r} vs {f}"),
+                (r, f) => assert_eq!(r, f, "{cols:?}"),
+            }
+        }
+    }
 
     /// Hald's cement data (Draper & Smith, *Applied Regression Analysis*,
     /// 3rd ed., §15.1 and appendix 15A).

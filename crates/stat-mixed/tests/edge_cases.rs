@@ -231,3 +231,70 @@ fn satterthwaite_variance_limits() {
     }
     assert!(stat_mixed::satterthwaite_limits(0.0, 1.0, 0.95).is_none());
 }
+
+/// Df, standard errors and variance-component intervals do not depend on the
+/// units: a normal response in units 10⁵ times smaller (a residual SD near
+/// 10⁻⁵), and a binomial model whose covariate is 10⁶ times larger.
+#[test]
+fn inference_does_not_depend_on_the_units() {
+    let mut r = lcg(28);
+    let (g, per) = (10, 5);
+    let codes: Vec<usize> = (0..g * per).map(|i| i / per).collect();
+    let effects: Vec<f64> = (0..g).map(|_| normal(&mut r)).collect();
+    let y: Vec<f64> = codes.iter().map(|&c| 10.0 + effects[c] + normal(&mut r)).collect();
+    let options = MixedOptions::default();
+    let base = fit_mixed(&simple(y.clone(), codes.clone(), g, MixedFamily::Normal), &options).unwrap();
+    for scale in [1e-4, 2e-5, 1e-5, 1e-6] {
+        let small: Vec<f64> = y.iter().map(|v| v * scale).collect();
+        let fit = fit_mixed(&simple(small, codes.clone(), g, MixedFamily::Normal), &options).unwrap();
+        let (a, b) = (&base.fixed[0], &fit.fixed[0]);
+        let df = (a.df.unwrap(), b.df.unwrap());
+        assert!((df.0 - df.1).abs() < 1e-3 * df.0, "scale {scale}: df {df:?}");
+        assert!((b.std_error / scale / a.std_error - 1.0).abs() < 1e-4, "scale {scale}");
+        let (ca, cb) = (&base.variance_components[0], &fit.variance_components[0]);
+        let (sa, sb) = (ca.std_error.unwrap(), cb.std_error.expect("variance SE at small scale"));
+        assert!((sb / (scale * scale) / sa - 1.0).abs() < 1e-3, "scale {scale}: {sa} {sb}");
+    }
+
+    // Binomial with a covariate: the slope's z does not change with its units.
+    let n = 400;
+    let codes: Vec<usize> = (0..n).map(|i| i % 20).collect();
+    let u: Vec<f64> = (0..20).map(|_| 0.5 * normal(&mut r)).collect();
+    let x: Vec<f64> = (0..n).map(|_| r()).collect();
+    let yb: Vec<f64> = (0..n)
+        .map(|i| {
+            let eta = -0.5 + 1.2 * x[i] + u[codes[i]];
+            f64::from(r() < 1.0 / (1.0 + (-eta).exp()))
+        })
+        .collect();
+    let model = |x: &[f64]| MixedModel {
+        x: Matrix::from_columns(&[vec![1.0; n], x.to_vec()]).unwrap(),
+        x_names: vec!["Intercept".into(), "x".into()],
+        ..simple(yb.clone(), codes.clone(), 20, MixedFamily::Binomial)
+    };
+    let a = fit_mixed(&model(&x), &options).unwrap();
+    let big: Vec<f64> = x.iter().map(|v| v * 1e6).collect();
+    let b = fit_mixed(&model(&big), &options).unwrap();
+    for k in 0..2 {
+        let ratio = b.fixed[k].statistic / a.fixed[k].statistic;
+        assert!((ratio - 1.0).abs() < 1e-3, "coefficient {k}: z ratio {ratio}");
+    }
+}
+
+/// A row identifier as the grouping column of a normal model: the group and
+/// residual variances enter the likelihood only through their sum, so the
+/// model is refused instead of reporting an arbitrary split.
+#[test]
+fn one_row_per_level_is_refused_for_a_normal_response() {
+    let mut r = lcg(5);
+    let y: Vec<f64> = (0..12).map(|_| normal(&mut r)).collect();
+    let ids = simple(y.clone(), (0..12).collect(), 12, MixedFamily::Normal);
+    let err = fit_mixed(&ids, &MixedOptions::default()).unwrap_err();
+    assert!(err.to_string().contains("too many to tell"), "{err}");
+    // Two rows per level is fine; so is a binomial response with one row per level.
+    let pairs = simple(y, (0..12).map(|i| i / 2).collect(), 6, MixedFamily::Normal);
+    assert!(fit_mixed(&pairs, &MixedOptions::default()).is_ok());
+    let ones: Vec<f64> = (0..12).map(|i| f64::from(i % 2)).collect();
+    let binary = simple(ones, (0..12).collect(), 12, MixedFamily::Binomial);
+    assert!(fit_mixed(&binary, &MixedOptions::default()).is_ok());
+}

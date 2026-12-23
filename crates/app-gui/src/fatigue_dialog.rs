@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Fatigue (stress–life) curves…: cycles to failure
+//! Dialog for Reliability ▸ Life data with predictors ▸ Fatigue (stress–life) curves…: cycles to failure
 //! or run-out at each stress amplitude, the S–N curve form and the scatter
 //! distribution.
 
@@ -135,7 +135,7 @@ impl FatigueDialog {
             ui.end_row();
         });
         kit::more_options(ui, |ui| {
-            ui.checkbox(&mut self.stress_dependent_scale, "Scatter depends on stress (ln σ linear in ln S)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.stress_dependent_scale, "Scatter depends on stress (ln σ linear in ln S)"));
             egui::Grid::new("fatigue_settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Quantile curves (% failing):");
                 ui.add(egui::TextEdit::singleline(&mut self.percentiles).desired_width(kit::combo_width(ui)));

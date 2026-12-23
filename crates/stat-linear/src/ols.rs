@@ -268,13 +268,20 @@ pub fn fit_linear_model(x: &Matrix, y: &[f64], options: &OlsOptions) -> Result<L
     let mut scaled = x.clone();
     let mut centered = x.clone();
     let mut column_scales = Vec::with_capacity(p);
+    // How much centering magnifies the rounding already in the stored values:
+    // ‖x‖ / ‖x − x̄‖. A column far from zero relative to its spread (Kelvin
+    // beside Celsius, calendar years) carries rounding of about ε·‖x‖, which
+    // the rank test must not take for an independent direction.
+    let mut amplification = 1.0_f64;
     for j in 0..p {
         let m = predictor_means[j];
+        let raw_norm = norm2(x.col(j));
         centered.col_mut(j).iter_mut().for_each(|v| *v -= m);
         let norm = norm2(centered.col(j));
         if norm == 0.0 {
             return Err(StatError::RankDeficient { rank: k - 1, columns: k });
         }
+        amplification = amplification.max(raw_norm / norm);
         let scale = power_of_two_near(norm);
         centered.col_mut(j).iter_mut().for_each(|v| *v /= scale);
         scaled.col_mut(j).iter_mut().for_each(|v| *v /= scale);
@@ -284,7 +291,7 @@ pub fn fit_linear_model(x: &Matrix, y: &[f64], options: &OlsOptions) -> Result<L
 
     // 3. Pivoted QR of the centered design, and rank check.
     let qr = QrDecomposition::new(centered)?;
-    let tol = options.rank_tolerance.unwrap_or_else(|| qr.default_rank_tolerance());
+    let tol = options.rank_tolerance.unwrap_or_else(|| qr.default_rank_tolerance() * amplification);
     let rank = qr.rank(tol);
     if rank < p {
         return Err(StatError::RankDeficient { rank: rank + usize::from(options.intercept), columns: k });
@@ -936,6 +943,48 @@ mod tests {
         assert!(fit_linear_model(&x, &y, &o_bad).is_err());
         let o_names = OlsOptions { predictor_names: vec!["a".into(), "b".into()], ..OlsOptions::default() };
         assert!(fit_linear_model(&x, &y, &o_names).is_err());
+    }
+
+    /// A predictor and an offset copy of it (Celsius and Kelvin, a year and
+    /// the years since a date, mixture parts adding to 100) are exactly
+    /// collinear; the rounding in the stored offset values must not hide it.
+    #[test]
+    fn rejects_collinear_predictors_with_an_offset() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut uniform = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for n in [12, 30, 200] {
+            for _ in 0..20 {
+                let c: Vec<f64> = (0..n).map(|_| 19.5 + uniform()).collect();
+                let kelvin: Vec<f64> = c.iter().map(|v| v + 273.15).collect();
+                let tenths: Vec<f64> = (0..n).map(|_| ((18.0 + 4.0 * uniform()) * 10.0).round() / 10.0).collect();
+                let tenths_k: Vec<f64> = tenths.iter().map(|v| v + 273.15).collect();
+                let year: Vec<f64> = (0..n).map(|i| 1990.0 + 0.1 * i as f64).collect();
+                let since: Vec<f64> = year.iter().map(|v| v - 1900.5).collect();
+                let a: Vec<f64> = (0..n).map(|_| 20.0 + 10.0 * uniform()).collect();
+                let b: Vec<f64> = (0..n).map(|_| 30.0 + 10.0 * uniform()).collect();
+                let rest: Vec<f64> = a.iter().zip(&b).map(|(a, b)| 100.0 - a - b).collect();
+                let y: Vec<f64> = (0..n).map(|_| uniform()).collect();
+                let cases = [
+                    Matrix::from_columns(&[c.clone(), kelvin]).unwrap(),
+                    Matrix::from_columns(&[tenths, tenths_k]).unwrap(),
+                    Matrix::from_columns(&[year, since]).unwrap(),
+                    Matrix::from_columns(&[a, b, rest]).unwrap(),
+                ];
+                for (case, x) in cases.iter().enumerate() {
+                    let fit = fit_linear_model(x, &y, &OlsOptions::default());
+                    assert!(matches!(fit, Err(StatError::RankDeficient { .. })), "case {case}, n = {n}");
+                }
+                // An ordinary second predictor still fits.
+                let other: Vec<f64> = (0..n).map(|_| uniform()).collect();
+                let x = Matrix::from_columns(&[c, other]).unwrap();
+                assert!(fit_linear_model(&x, &y, &OlsOptions::default()).is_ok(), "n = {n}");
+            }
+        }
     }
 
     #[test]

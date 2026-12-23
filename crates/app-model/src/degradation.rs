@@ -19,8 +19,8 @@
 //!
 //! Excluded rows and rows with missing values are left out.
 
-use crate::format::{format_number, format_p_value};
-use crate::life_stress::{StressColumn, log_ticks, numbers, numbers_from, plotting_position, probability_ticks};
+use crate::format::format_number;
+use crate::life_stress::{StressColumn, log_ticks, numbers, numbers_from, probability_ticks};
 use crate::project::{SavedReport, invalid as json_invalid, member, s};
 use crate::report::{PlotSpec, PointGroups, Polyline, ReportSection, RowPoint, SectionContent, SectionKind, TextTable};
 use stat_core::{Result, StatError};
@@ -206,6 +206,15 @@ pub struct DegradationUnit {
     pub path: std::result::Result<UnitPath, String>,
 }
 
+impl DegradationUnit {
+    /// The unit's last measurement time: a crossing after it is an
+    /// extrapolation.
+    #[must_use]
+    pub fn last_time(&self) -> f64 {
+        self.times.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
 /// The life information derived from the paths.
 #[derive(Debug, Clone)]
 enum LifeResult {
@@ -278,6 +287,7 @@ impl DegradationAnalysis {
                 let unit_column = table.column(unit).ok_or_else(|| invalid("no unit column"))?;
                 let mut labels: Vec<String> = Vec::new();
                 let mut members: Vec<Vec<usize>> = Vec::new();
+                let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 for r in 0..table.n_rows() {
                     if states.is_excluded(r) {
                         continue;
@@ -287,7 +297,7 @@ impl DegradationAnalysis {
                     if label.is_empty() || !value(time, r).is_finite() || !value(response, r).is_finite() || !s_ok {
                         continue;
                     }
-                    let g = labels.iter().position(|l| *l == label).unwrap_or_else(|| {
+                    let g = *index.entry(label.clone()).or_insert_with(|| {
                         labels.push(label);
                         members.push(Vec::new());
                         labels.len() - 1
@@ -555,24 +565,29 @@ impl DegradationAnalysis {
             }
             _ => {
                 let measurements: usize = self.units.iter().map(|u| u.rows.len()).sum();
-                let count = |f: &dyn Fn(&Crossing) -> bool| {
-                    self.units.iter().filter(|u| u.path.as_ref().is_ok_and(|p| f(&p.crossing))).count()
+                // Each unit's crossing is judged against its own last
+                // measurement: past it, the time is an extrapolation.
+                let count = |f: &dyn Fn(&Crossing, f64) -> bool| {
+                    self.units.iter().filter(|u| u.path.as_ref().is_ok_and(|p| f(&p.crossing, u.last_time()))).count()
                 };
-                let t_max = self.units.iter().flat_map(|u| u.times.iter().copied()).fold(0.0, f64::max);
                 t.push(vec!["Units".to_owned(), self.units.len().to_string()]);
                 t.push(vec!["Measurements".to_owned(), measurements.to_string()]);
                 t.push(vec![
                     "Reached the threshold during the test".to_owned(),
-                    count(&|c| matches!(c, Crossing::At(x) if *x <= t_max)).to_string(),
+                    count(&|c, last| matches!(c, Crossing::At(x) if *x <= last)).to_string(),
                 ]);
                 t.push(vec![
                     "Projected to reach it later".to_owned(),
-                    count(&|c| matches!(c, Crossing::At(x) if *x > t_max)).to_string(),
+                    count(&|c, last| matches!(c, Crossing::At(x) if *x > last)).to_string(),
                 ]);
                 t.push(vec![
                     "Never reach it (censored at the last measurement)".to_owned(),
-                    count(&|c| matches!(c, Crossing::Never(_))).to_string(),
+                    count(&|c, _| matches!(c, Crossing::Never(_))).to_string(),
                 ]);
+                let before = count(&|c, _| matches!(c, Crossing::Before(_)));
+                if before > 0 {
+                    t.push(vec!["Past it at the first measurement".to_owned(), before.to_string()]);
+                }
                 let failed_paths = self.units.iter().filter(|u| u.path.is_err()).count();
                 if failed_paths > 0 {
                     t.push(vec!["Paths that could not be fitted".to_owned(), failed_paths.to_string()]);
@@ -586,7 +601,7 @@ impl DegradationAnalysis {
     fn path_plot(&self) -> ReportSection {
         let mut points = Vec::new();
         let mut segments = Vec::new();
-        let (mut t_hi, mut y_lo, mut y_hi) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+        let mut t_hi = 0.0f64;
         let mut groups = None;
         match &self.life {
             LifeResult::Destructive { fit, rows, data } => {
@@ -598,12 +613,11 @@ impl DegradationAnalysis {
                     points.push(RowPoint { row: r, x: data.times[k], y: data.values[k] });
                     membership.push(levels.iter().position(|l| Some(*l) == data.stresses.get(k).copied()).unwrap_or(0));
                     t_hi = t_hi.max(data.times[k]);
-                    (y_lo, y_hi) = (y_lo.min(data.values[k]), y_hi.max(data.values[k]));
                 }
                 let curve = |s: Option<f64>| -> Polyline {
                     (0..=CURVE_POINTS)
                         .map(|i| t_hi * i as f64 / CURVE_POINTS as f64)
-                        .map(|t| [t, fit.location_at(t, s)])
+                        .map(|t| [t, fit.median_at(t, s)])
                         .filter(|p| p[1].is_finite())
                         .collect()
                 };
@@ -624,7 +638,6 @@ impl DegradationAnalysis {
                     for (k, &r) in u.rows.iter().enumerate() {
                         points.push(RowPoint { row: r, x: u.times[k], y: u.values[k] });
                         t_hi = t_hi.max(u.times[k]);
-                        (y_lo, y_hi) = (y_lo.min(u.values[k]), y_hi.max(u.values[k]));
                     }
                 }
                 // Extend the fitted paths to the threshold when that is not far beyond the test.
@@ -672,7 +685,6 @@ impl DegradationAnalysis {
             }
             DegradationLayout::Destructive { .. } => "thin line: fitted median response",
         };
-        let _ = (y_lo, y_hi);
         section(
             SectionKind::DegradationPathPlot,
             format!("Degradation Paths ({what}; horizontal line: {})", self.threshold_text()),
@@ -694,7 +706,6 @@ impl DegradationAnalysis {
             "Pseudo failure time".to_owned(),
             "Status".to_owned(),
         ]);
-        let t_max = self.units.iter().flat_map(|u| u.times.iter().copied()).fold(0.0, f64::max);
         let mut t = TextTable::new(heads);
         for u in &self.units {
             let mut row = vec![u.label.clone()];
@@ -705,7 +716,9 @@ impl DegradationAnalysis {
             match &u.path {
                 Ok(p) => {
                     let (time, status) = match p.crossing {
-                        Crossing::At(x) if x <= t_max => (num(x), "Reached during the test (interpolated)".to_owned()),
+                        Crossing::At(x) if x <= u.last_time() => {
+                            (num(x), "Reached during the test (interpolated)".to_owned())
+                        }
                         Crossing::At(x) => (num(x), "Extrapolated".to_owned()),
                         Crossing::Never(x) => {
                             (format!("> {}", num(x)), "Never reaches the threshold: censored at last time".to_owned())
@@ -782,12 +795,13 @@ impl DegradationAnalysis {
         let mut points = Vec::new();
         let (mut y_lo, mut y_hi, mut t_lo, mut t_hi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, 0.0f64);
         if let Ok(np) = turnbull(data) {
+            let positions = np.lookup();
             let fitted: Vec<&DegradationUnit> = self.units.iter().filter(|u| u.path.is_ok()).collect();
             for (u, o) in fitted.iter().zip(data.observations()) {
                 if !o.upper.is_finite() || o.upper <= 0.0 {
                     continue;
                 }
-                let Some(p) = plotting_position(&np, o.upper).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
+                let Some(p) = positions.plotting_position(o.upper).filter(|p| *p > 0.0 && *p < 1.0) else { continue };
                 let y = d.standard_quantile(p);
                 points.push(RowPoint { row: u.rows[u.rows.len() - 1], x: o.upper.ln(), y });
                 (y_lo, y_hi, t_lo, t_hi) = (y_lo.min(y), y_hi.max(y), t_lo.min(o.upper), t_hi.max(o.upper));
@@ -1170,7 +1184,6 @@ impl DegradationAnalysis {
                 SectionContent::Table(t),
             ));
         }
-        let _ = format_p_value;
         out
     }
 }

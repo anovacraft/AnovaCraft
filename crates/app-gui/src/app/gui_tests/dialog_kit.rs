@@ -302,3 +302,22 @@ fn drop_down_overflow_cue_stays_inside_the_list() {
     let fade = fades.iter().find(|r| (r.bottom() - cue.1.bottom()).abs() < 12.0).expect("a fade above the ▾");
     assert!(fade.width() < screen.width() / 2.0, "the fade spans the list, not the window: {fade:?}");
 }
+
+/// Enter on a focused Cancel button cancels the dialog: it does not run it.
+#[test]
+fn enter_on_a_focused_cancel_does_not_run() {
+    const T: &str = "Linear model";
+    let mut gui = Gui::with_sample("Longley");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    gui.menu(&["Model", "Linear model…"]);
+    gui.choose(T, 0, "Employed");
+    tick(&mut gui, "GNP");
+    assert!(!gui.widget("Run").is_disabled());
+    gui.widget("Cancel").focus();
+    gui.run();
+    gui.harness.press_key(egui::Key::Enter);
+    gui.run();
+    gui.run();
+    assert!(gui.app().documents[active].reports.is_empty(), "the dialog did not run");
+}

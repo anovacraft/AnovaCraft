@@ -222,9 +222,19 @@ pub(crate) fn stage(target: &DataTable, pairs: &[(String, String)], reserved: &[
     Ok(Staged { table, back })
 }
 
+/// The columns renamed since they were called `before`, as (old, new).
+#[must_use]
+pub fn renames(before: &[String], table: &DataTable) -> Vec<(String, String)> {
+    if before.len() != table.n_cols() {
+        return Vec::new();
+    }
+    let now = table.columns().iter().map(|c| c.name.clone());
+    before.iter().cloned().zip(now).filter(|(old, new)| old != new).collect()
+}
+
 /// Apply the renames `back` (old, new) to whatever `rename` renames, through
 /// placeholders so that one rename never catches another's result.
-pub(crate) fn rename_all(back: &[(String, String)], mut rename: impl FnMut(&str, &str)) {
+pub fn rename_all(back: &[(String, String)], mut rename: impl FnMut(&str, &str)) {
     for (i, (old, _)) in back.iter().enumerate() {
         rename(old, &placeholder(i));
     }
@@ -327,6 +337,18 @@ mod tests {
         // Its project form names the target's columns.
         let json = report_to_json(&copy, &target).to_pretty();
         assert!(json.contains("\"Force\"") && json.contains("\"Rate\""));
+    }
+
+    #[test]
+    fn a_graph_follows_two_columns_that_trade_names() {
+        let mut spec = GraphSpec::default();
+        spec.encoding.assign(Role::X, "A");
+        spec.encoding.assign(Role::Y, "B");
+        let mut graph = SavedReport::Graph { spec: Box::new(spec) };
+        let renamed = renames(&["A".to_owned(), "B".to_owned()], &table("T", &["B", "A"]));
+        rename_all(&renamed, |old, new| graph.rename_column(old, new));
+        let SavedReport::Graph { spec } = &graph else { panic!() };
+        assert_eq!((spec.encoding.x.as_slice(), spec.encoding.y.as_slice()), (&["B".to_owned()][..], &["A".to_owned()][..]));
     }
 
     #[test]

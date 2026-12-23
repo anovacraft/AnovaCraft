@@ -19,6 +19,7 @@
 //! out.
 
 use crate::format::{format_number, format_p_value};
+use crate::life_stress::{layout_columns, log_ticks, map_layout, observation, probability_ticks, value};
 use crate::report::{
     PlotSpec, PointGroups, Polyline, ReportSection, RowPoint, SectionContent, SectionKind, SurvivalCurveSpec,
     SurvivalPlotSpec, TextTable,
@@ -129,10 +130,7 @@ impl LifeDistributionRequest {
     /// Every column the request reads.
     #[must_use]
     pub fn columns(&self) -> Vec<usize> {
-        let mut out = match self.layout {
-            LifeDataLayout::Times { time, censor, .. } => std::iter::once(time).chain(censor).collect(),
-            LifeDataLayout::Intervals { start, end } => vec![start, end],
-        };
+        let mut out = layout_columns(&self.layout);
         out.extend(self.frequency);
         out.extend(self.group);
         out
@@ -140,16 +138,7 @@ impl LifeDistributionRequest {
 
     /// Pass every column index through `f`.
     pub fn map_columns(&mut self, f: &impl Fn(usize) -> usize) {
-        match &mut self.layout {
-            LifeDataLayout::Times { time, censor, .. } => {
-                *time = f(*time);
-                *censor = censor.map(f);
-            }
-            LifeDataLayout::Intervals { start, end } => {
-                *start = f(*start);
-                *end = f(*end);
-            }
-        }
+        map_layout(&mut self.layout, f);
         self.frequency = self.frequency.map(f);
         self.group = self.group.map(f);
     }
@@ -204,11 +193,6 @@ pub struct LifeDistributionAnalysis {
     n_skipped: usize,
 }
 
-/// A cell's number, NaN when missing or not numeric text.
-fn value(table: &DataTable, col: usize, row: usize) -> f64 {
-    table.column(col).and_then(|c| c.as_numeric()).map_or(f64::NAN, |v| v[row])
-}
-
 impl LifeDistributionAnalysis {
     /// Fit the requested families to the included rows.
     ///
@@ -239,6 +223,7 @@ impl LifeDistributionAnalysis {
         };
         let group_col = request.group.map(column).transpose()?;
         let mut labels: Vec<String> = Vec::new();
+        let mut index = crate::level_index::LevelIndex::new();
         let mut members: Vec<Vec<(usize, LifeObservation)>> = Vec::new();
         let mut used = 0;
         for r in 0..table.n_rows() {
@@ -249,45 +234,16 @@ impl LifeDistributionAnalysis {
             if !(weight.is_finite() && weight > 0.0) {
                 continue;
             }
-            let obs = match request.layout {
-                LifeDataLayout::Times { time, censor, coding } => {
-                    let t = value(table, time, r);
-                    if !t.is_finite() {
-                        continue;
-                    }
-                    let censored = match censor {
-                        Some(c) => {
-                            let s = value(table, c, r);
-                            if !s.is_finite() {
-                                continue;
-                            }
-                            (s != 0.0) == (coding == StatusCoding::NonzeroIsCensored)
-                        }
-                        None => false,
-                    };
-                    if censored { LifeObservation::right(t, weight) } else { LifeObservation::exact(t, weight) }
-                }
-                LifeDataLayout::Intervals { start, end } => {
-                    let (a, b) = (value(table, start, r), value(table, end, r));
-                    let (lo, hi) = (
-                        if a.is_finite() { a } else { f64::NEG_INFINITY },
-                        if b.is_finite() { b } else { f64::INFINITY },
-                    );
-                    if !lo.is_finite() && !hi.is_finite() || lo > hi {
-                        continue;
-                    }
-                    LifeObservation::interval(lo, hi, weight)
-                }
-            };
+            let Some(obs) = observation(table, &request.layout, r, weight) else { continue };
             let label = group_col.map(|c| c.level_text(r)).unwrap_or_default();
             if group_col.is_some() && label.is_empty() {
                 continue;
             }
-            let g = labels.iter().position(|l| *l == label).unwrap_or_else(|| {
+            let g = index.number(&label);
+            if g == members.len() {
                 labels.push(label);
                 members.push(Vec::new());
-                labels.len() - 1
-            });
+            }
             members[g].push((r, obs));
             used += 1;
         }
@@ -570,20 +526,13 @@ impl LifeDistributionAnalysis {
         let mut fitted_line = None;
         let (mut y_lo, mut y_hi) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut t_lo, mut t_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        // Each group's own time range: a three-parameter group's line is
+        // drawn over its times, which lie above its threshold.
+        let mut ranges = vec![(f64::INFINITY, f64::NEG_INFINITY); fitted.len()];
         for (k, (g, fit)) in fitted.iter().enumerate() {
             let d = &fit.distribution;
-            let cum = g.nonparametric.cumulative();
-            // Plotting position at a time: the midpoint of the estimate's
-            // jump there, or the estimate itself.
-            let position = |t: f64| -> Option<f64> {
-                for (j, iv) in g.nonparametric.intervals.iter().enumerate() {
-                    if iv.upper == t && iv.probability > 0.0 {
-                        let before = if j == 0 { 0.0 } else { cum[j - 1] };
-                        return Some(0.5 * (before + cum[j]));
-                    }
-                }
-                g.nonparametric.cdf_at(t)
-            };
+            let lookup = g.nonparametric.lookup();
+            let position = |t: f64| lookup.plotting_position(t);
             for &(row, o) in &g.rows {
                 if !o.upper.is_finite() {
                     continue;
@@ -595,15 +544,17 @@ impl LifeDistributionAnalysis {
                     membership.push(k);
                     (y_lo, y_hi) = (y_lo.min(y), y_hi.max(y));
                     (t_lo, t_hi) = (t_lo.min(o.upper), t_hi.max(o.upper));
+                    ranges[k] = (ranges[k].0.min(o.upper), ranges[k].1.max(o.upper));
                 }
             }
         }
         if !t_lo.is_finite() {
             (t_lo, t_hi) = (0.0, 1.0);
         }
-        for (g, fit) in fitted {
+        for (k, (g, fit)) in fitted.iter().enumerate() {
             let d = &fit.distribution;
             let lb = d.lower_bound();
+            let (t_lo, t_hi) = if fitted.len() > 1 && ranges[k].0.is_finite() { ranges[k] } else { (t_lo, t_hi) };
             let span = (t_hi - t_lo).max(1e-9 * t_hi.abs()).max(1e-12);
             let (a, b) = if log_x {
                 let a = (t_lo - lb).max(1e-12);
@@ -649,16 +600,7 @@ impl LifeDistributionAnalysis {
         // Probability ticks over the plotted range.
         let d0 = &fitted[0].1.distribution;
         let (y_lo, y_hi) = if y_lo.is_finite() { (y_lo, y_hi) } else { (-2.0, 2.0) };
-        let pad = 0.15 * (y_hi - y_lo).max(1.0);
-        let y_ticks: Vec<(f64, String)> = [
-            0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99,
-            0.995, 0.999, 0.9999,
-        ]
-        .iter()
-        .map(|&p| (d0.standard_quantile(p), p))
-        .filter(|(y, _)| *y >= y_lo - pad && *y <= y_hi + pad)
-        .map(|(y, p)| (y, format!("{}%", format_number(p * 100.0, 3))))
-        .collect();
+        let y_ticks = probability_ticks(&|p| d0.standard_quantile(p), y_lo, y_hi);
         let x_ticks = log_x.then(|| {
             let lb = if family.has_threshold() && fitted.len() == 1 { d0.threshold } else { 0.0 };
             log_ticks(t_lo - lb, t_hi - lb).into_iter().map(|v| (v.ln(), format_number(v, 4))).collect()
@@ -815,7 +757,8 @@ impl LifeDistributionAnalysis {
         let (start, end) = self.time_range();
         let (mut points, mut censored, mut membership, mut curves) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (k, g) in self.groups.iter().enumerate() {
-            let surv = |t: f64| g.nonparametric.cdf_at(t).map(|f| 1.0 - f);
+            let lookup = g.nonparametric.lookup();
+            let surv = |t: f64| lookup.cdf_at(t).map(|f| 1.0 - f);
             for &(row, o) in &g.rows {
                 let t = match o.kind() {
                     CensorKind::Exact | CensorKind::Right => o.lower,
@@ -859,6 +802,7 @@ impl LifeDistributionAnalysis {
                 membership,
                 estimate: None,
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }
@@ -901,6 +845,7 @@ impl LifeDistributionAnalysis {
                 membership: Vec::new(),
                 estimate: Some(format!("{} hazard", family.label())),
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }
@@ -1002,32 +947,6 @@ impl LifeDistributionAnalysis {
     }
 }
 
-/// Values `{1, 2, 5} × 10ᵏ` covering `[lo, hi]` (positive), at least two.
-fn log_ticks(lo: f64, hi: f64) -> Vec<f64> {
-    let lo = lo.max(1e-300);
-    let hi = hi.max(lo * 1.0001);
-    let mut out = Vec::new();
-    let start = lo.log10().floor() as i32 - 1;
-    let stop = hi.log10().ceil() as i32 + 1;
-    let decades = stop - start;
-    let mantissas: &[f64] = if decades > 4 {
-        &[1.0]
-    } else if decades > 2 {
-        &[1.0, 2.0, 5.0]
-    } else {
-        &[1.0, 1.5, 2.0, 3.0, 5.0, 7.0]
-    };
-    for k in start..=stop {
-        for &m in mantissas {
-            let v = m * 10f64.powi(k);
-            if v >= lo / 1.6 && v <= hi * 1.6 {
-                out.push(v);
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,6 +1019,49 @@ mod tests {
         assert!(LifeDistributionAnalysis::run(&t, &rows, &same).is_err());
         let none = LifeDistributionRequest { families: Vec::new(), ..r };
         assert!(LifeDistributionAnalysis::run(&t, &rows, &none).is_err());
+    }
+
+    /// Grouped three-parameter fits: each group's line covers its own
+    /// times, above its threshold (fix-plan D28, 579). With the shared range
+    /// the late group's line started at ln(1e-12) or was empty.
+    #[test]
+    fn grouped_threshold_lines_use_each_groups_times() {
+        let mut hours = Vec::new();
+        let mut group = Vec::new();
+        for (g, base) in [("early", 10.0), ("late", 1000.0)] {
+            for i in 1..=12 {
+                // Weibull (shape 1.5, scale 50) quantiles above the threshold.
+                let q = (f64::from(i) - 0.3) / 12.4;
+                hours.push(base + 50.0 * (-(1.0 - q).ln()).powf(1.0 / 1.5));
+                group.push(g.to_owned());
+            }
+        }
+        let t = DataTable::new(
+            "t",
+            vec![stat_data::Column::numeric("Hours", hours.clone()), stat_data::Column::text("Batch", group)],
+        )
+        .unwrap();
+        let rows = RowStateManager::new(t.n_rows());
+        let r = LifeDistributionRequest {
+            group: Some(1),
+            families: vec![FitFamily::Weibull3],
+            detail: Some(FitFamily::Weibull3),
+            ..LifeDistributionRequest::new(LifeDataLayout::Times { time: 0, censor: None, coding: StatusCoding::NonzeroIsCensored })
+        };
+        let a = LifeDistributionAnalysis::run(&t, &rows, &r).unwrap();
+        let s = a.sections();
+        let plot = s.iter().find(|s| s.kind == SectionKind::LifeProbabilityPlot).unwrap();
+        let SectionContent::Plot(p) = &plot.content else { panic!() };
+        assert!(p.groups.is_some(), "{}", plot.title);
+        let lines = &p.groups.as_ref().unwrap().lines;
+        assert_eq!(lines.len(), 2);
+        let (x_lo, x_hi) = p.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+        for line in lines {
+            assert!(!line.is_empty(), "every group has a line");
+            for q in line {
+                assert!(q[0] > x_lo - 10.0 && q[0] < x_hi + 10.0, "line point {q:?} far outside the points {x_lo}..{x_hi}");
+            }
+        }
     }
 
     #[test]

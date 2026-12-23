@@ -243,7 +243,9 @@ pub(crate) fn run_linear(
     let y: Vec<f64> = rows.iter().map(|&i| data.y_all[i]).collect();
     let requested = if r.effects.is_empty() { main_effects(r.predictors.len()) } else { r.effects.clone() };
     let closed = hierarchical_closure(&requested);
-    let added = closed.len() - requested.len();
+    // Closure drops repeated effects, so count what it added rather than
+    // subtracting lengths.
+    let added = closed.iter().filter(|e| !requested.contains(e)).count();
     let parents = parent_indices(&closed);
     let mut effects = Vec::with_capacity(closed.len());
     for (e, p) in closed.iter().zip(parents) {
@@ -284,7 +286,7 @@ pub(crate) fn run_linear(
             format_bf(m.ln_bf.exp()),
             format_bf((m.ln_bf - best_ln).exp()),
             format_number(m.r_squared, 4),
-            if m.error > 0.0 { format!("{:.2}", 100.0 * m.error) } else { String::new() },
+            if m.error > 0.0 { crate::format::format_fixed(100.0 * m.error, 2) } else { String::new() },
         ]);
     }
     let search = if r.full_model_only {
@@ -733,9 +735,9 @@ fn summary_table(params: &[&ParameterSummary], level: f64) -> TextTable {
             format_number(q.interval.1, DIGITS),
             format_number(q.hpd.0, DIGITS),
             format_number(q.hpd.1, DIGITS),
-            format!("{:.3}", d.rhat),
-            format!("{:.0}", d.ess_bulk),
-            format!("{:.0}", d.ess_tail),
+            crate::format::format_fixed(d.rhat, 3),
+            crate::format::format_fixed(d.ess_bulk, 0),
+            crate::format::format_fixed(d.ess_tail, 0),
             format_number(d.mcse_mean, 3),
         ]);
     }
@@ -941,10 +943,10 @@ fn sampler_sections(fit: &BayesGlmFit, settings: &NutsSettings) -> Vec<ReportSec
         t.push([
             (k + 1).to_string(),
             format_number(c.step_size, 4),
-            format!("{acc:.3}"),
+            crate::format::format_fixed(acc, 3),
             d.to_string(),
             h.to_string(),
-            format!("{e:.3}"),
+            crate::format::format_fixed(e, 3),
         ]);
     }
     let mut warnings = Vec::new();
@@ -1403,6 +1405,15 @@ mod tests {
         assert!(s.last().unwrap().title == "Prior");
         let SectionContent::Note(prior) = &s.last().unwrap().content else { panic!() };
         assert!(prior.contains("2 lower-order effect(s) were added"));
+        // A repeated interaction is dropped by the closure, which must not
+        // make the added count wrap below zero (fix-plan D26, 547).
+        let mut twice = BayesLinearRequest::new(0, vec![1, 2, 3]);
+        twice.effects = vec![vec![(0, 1)], vec![(1, 1)], vec![(0, 1), (1, 1)], vec![(0, 1), (1, 1)]];
+        twice.draws = 200;
+        let rep = BayesReport::run(&t, &RowStateManager::new(n), &BayesRequest::Linear(twice)).unwrap();
+        let sections = rep.sections();
+        let SectionContent::Note(prior) = &sections.last().unwrap().content else { panic!() };
+        assert!(!prior.contains("were added"), "{prior}");
         let full = BayesLinearRequest::new(0, vec![1, 3]);
         let rep = BayesReport::run(&t, &RowStateManager::new(n), &BayesRequest::Linear(full)).unwrap();
         assert_eq!(rep.title(), "Bayesian Linear Model: Y");

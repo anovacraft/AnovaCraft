@@ -114,9 +114,11 @@ pub fn paired_differences(a: &[f64], b: &[f64]) -> Result<Vec<f64>> {
 /// As [`one_sample_t`] on the differences, plus unequal lengths.
 pub fn paired_t(a: &[f64], b: &[f64], delta0: f64, level: f64, alternative: Alternative) -> Result<TestResult> {
     let d = paired_differences(a, b)?;
-    let mut r = one_sample_t(&d, delta0, level, alternative)?;
-    r.method = "Paired t";
-    Ok(r)
+    check_sample(&d, 2)?;
+    // Differences carry the rounding of the pairs they come from.
+    let (m, v) = crate::common::mean_var_at_scale(&d, crate::common::max_abs(a).max(crate::common::max_abs(b)));
+    let n = d.len() as f64;
+    location_test("Paired t", m, delta0, (v / n).sqrt(), n - 1.0, level, alternative)
 }
 
 /// Two-sample t test of `mean(a) − mean(b) = Δ₀`, pooled (`equal_variances`)
@@ -441,5 +443,26 @@ pub(crate) mod tests {
 
     fn close_p(x: f64, y: f64) {
         assert!((x - y).abs() <= 1e-10, "{x} vs {y}");
+    }
+
+    /// Data that are constant up to rounding have no variation: a constant
+    /// column whose mean is 1 ulp off, and paired data with a constant change
+    /// (1.1 − 1.0, 2.1 − 2.0, …), were tested with t near 10¹⁵ and p = 0.
+    #[test]
+    fn constant_data_up_to_rounding_have_no_variation() {
+        let e = one_sample_t(&[0.1, 0.1, 0.1], 0.0, 0.95, Alternative::TwoSided).unwrap_err();
+        assert!(e.to_string().contains("no variation"), "{e}");
+        assert!(one_sample_t(&[0.1; 6], 0.1, 0.95, Alternative::TwoSided).is_err());
+        let before = [1.0, 2.0, 5.0, 3.2];
+        let after = [1.1, 2.1, 5.1, 3.3];
+        assert!(paired_t(&after, &before, 0.0, 0.95, Alternative::TwoSided).is_err());
+        assert!(two_sample_t(&[0.1, 0.1, 0.1], &[0.3, 0.3, 0.3], 0.0, false, 0.95, Alternative::TwoSided).is_err());
+        let groups = [vec![0.1, 0.1, 0.1], vec![0.3, 0.3, 0.3], vec![0.7, 0.7]];
+        assert!(crate::multiple::tukey_kramer(&groups, 0.95).is_err());
+        let rows = [vec![1.1, 1.0], vec![2.1, 2.0], vec![5.1, 5.0], vec![3.3, 3.2]];
+        assert!(crate::repeated::repeated_measures_anova(&rows).is_err());
+        // Real variation is untouched, however small next to the mean.
+        let tiny = [1e6 + 1e-6, 1e6 - 1e-6, 1e6 + 2e-6, 1e6];
+        assert!(one_sample_t(&tiny, 1e6, 0.95, Alternative::TwoSided).is_ok());
     }
 }

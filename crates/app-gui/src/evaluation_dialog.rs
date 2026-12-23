@@ -331,7 +331,7 @@ pub fn report_settings(ui: &mut egui::Ui, saved: &mut SavedReport) -> bool {
             for (label, value) in [("Low", low), ("High", high)] {
                 ui.horizontal(|ui| {
                     let mut used = value.is_some();
-                    ui.checkbox(&mut used, label);
+                    ui.add(crate::dialog_kit::CheckBox::new(&mut used, label));
                     let mut v = value.unwrap_or(if label == "Low" { -1.0 } else { 1.0 });
                     ui.add_enabled(used, egui::DragValue::new(&mut v).speed(0.01));
                     *value = used.then_some(v);

@@ -28,7 +28,7 @@ enum Storage {
 impl Storage {
     fn label(self) -> &'static str {
         match self {
-            Self::Automatic => "As computed",
+            Self::Automatic => "Type of the result",
             Self::Kind(ColumnKind::Numeric) => "Numbers",
             Self::Kind(ColumnKind::Text) => "Text",
             Self::Kind(ColumnKind::DateTime(d)) => d.format.label(),
@@ -61,11 +61,17 @@ pub struct FormulaDialog {
     text: String,
     storage: Storage,
     filter: String,
+    /// Text the Columns list is filtered by.
+    column_filter: String,
     /// Character position of the text cursor, for inserting.
     cursor: usize,
     /// `(formula, table revision)` the preview was made for, and the preview.
     preview_key: Option<(String, u64)>,
     preview: Option<Result<Evaluation, FormulaError>>,
+    /// Columns the formula reads (the first four), made with the preview.
+    used: Vec<usize>,
+    /// The formula typeset, for (formula, column name).
+    typeset: Option<((String, String), Option<stat_viz::MathText>)>,
     /// Failures over the whole table, once checked on Apply; applying again
     /// accepts them.
     confirm: Option<String>,
@@ -90,9 +96,12 @@ impl FormulaDialog {
             text,
             storage,
             filter: String::new(),
+            column_filter: String::new(),
             cursor,
             preview_key: None,
             preview: None,
+            used: Vec::new(),
+            typeset: None,
             confirm: None,
             focus: true,
         }
@@ -137,11 +146,11 @@ impl FormulaDialog {
         if !self.follow_target(table) {
             return Outcome::Cancel;
         }
-        let key = (self.text.clone(), table.revision());
-        if self.preview_key.as_ref() != Some(&key) {
+        if self.preview_key.as_ref().is_none_or(|(text, revision)| *text != self.text || *revision != table.revision()) {
             let rows = 0..PREVIEW_ROWS.min(table.n_rows());
             self.preview = Some(formula::evaluate(table, self.target, &self.text, rows));
-            self.preview_key = Some(key);
+            self.used = formula::references(table, &self.text).into_iter().take(4).collect();
+            self.preview_key = Some((self.text.clone(), table.revision()));
         }
         let title = match self.target {
             Some(_) => format!("Formula for “{}”", self.name),
@@ -225,6 +234,9 @@ impl FormulaDialog {
         if name.is_empty() {
             return Err("Name the column".into());
         }
+        if self.target.is_none() && table.find(name).is_some() {
+            return Err(format!("There is already a column named “{name}”"));
+        }
         if self.text.trim().is_empty() {
             return Err("Write a formula".into());
         }
@@ -242,13 +254,9 @@ impl FormulaDialog {
     /// failures first).
     fn apply(&mut self, table: &DataTable) -> Option<(Edit, String)> {
         let name = self.name.trim().to_owned();
+        // The dialog is not ready with a name already taken (see `contents`).
         if self.target.is_none() && table.find(&name).is_some() {
             self.confirm = None;
-            self.preview = Some(Err(FormulaError {
-                message: format!("there is already a column named “{name}”"),
-                position: None,
-            }));
-            self.preview_key = None;
             return None;
         }
         if let Err(e) = formula::check(table, self.target, &self.text) {
@@ -287,10 +295,12 @@ impl FormulaDialog {
 
     fn column_browser(&mut self, ui: &mut egui::Ui, table: &DataTable, editor_id: egui::Id) {
         ui.label(RichText::new("Columns").strong());
-        ui.label(RichText::new("Click to insert").weak().small());
-        egui::ScrollArea::vertical().id_salt("formula_columns").max_height(kit::em(ui) * 12.0).show(ui, |ui| {
+        let search = egui::TextEdit::singleline(&mut self.column_filter).hint_text("Search").desired_width(f32::INFINITY);
+        ui.add(search).on_hover_text("Show only the columns whose names contain this text; click a column to insert it");
+        let wanted = self.column_filter.to_lowercase();
+        egui::ScrollArea::vertical().id_salt("formula_columns").max_height(kit::em(ui) * 11.0).show(ui, |ui| {
             for (j, c) in table.columns().iter().enumerate() {
-                if Some(j) == self.target {
+                if Some(j) == self.target || !(wanted.is_empty() || c.name.to_lowercase().contains(&wanted)) {
                     continue;
                 }
                 let reference = formula::column_reference(&c.name);
@@ -386,20 +396,24 @@ impl FormulaDialog {
 
     /// The formula drawn as mathematics (fraction bars, powers, roots,
     /// sums, row subscripts) when it compiles and is a single expression.
-    fn typeset_view(&self, ui: &mut egui::Ui) {
+    fn typeset_view(&mut self, ui: &mut egui::Ui) {
         if !matches!(&self.preview, Some(Ok(_))) {
             return;
         }
-        let Some(markup) = formula_typeset::typeset(&self.text) else { return };
-        let name = self.name.trim();
-        let name = if name.is_empty() { "Result" } else { name };
-        let math = stat_viz::MathText::parse(&format!("{} = {markup}", formula_typeset::escape(name)));
+        if self.typeset.as_ref().is_none_or(|((text, name), _)| *text != self.text || *name != self.name) {
+            let name = self.name.trim();
+            let name = if name.is_empty() { "Result" } else { name };
+            let math = formula_typeset::typeset(&self.text)
+                .map(|markup| stat_viz::MathText::parse(&format!("{} = {markup}", formula_typeset::escape(name))));
+            self.typeset = Some(((self.text.clone(), self.name.clone()), math));
+        }
+        let Some((_, Some(math))) = &self.typeset else { return };
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Reads as").weak())
                 .on_hover_text("The formula drawn as mathematics. Parentheses show how it is computed.");
             let font = egui::FontId::proportional(17.0 * theme::text_scale(ui));
-            let galley = stat_viz::math_text::egui_text::galley(ui.ctx(), &math, &font, ui.visuals().strong_text_color());
+            let galley = stat_viz::math_text::egui_text::galley(ui.ctx(), math, &font, ui.visuals().strong_text_color());
             let spoken = format!("Typeset formula: {}", math.plain_text());
             egui::ScrollArea::horizontal().id_salt(("formula_typeset", self.document)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::WidgetText::Galley(galley)).selectable(false))
@@ -414,11 +428,11 @@ impl FormulaDialog {
             ui.label(RichText::new("Write a formula to see its first values.").weak().small());
             return;
         };
-        let used: Vec<usize> = formula::references(table, &self.text).into_iter().take(4).collect();
+        let used = &self.used;
         let mono = |s: String| RichText::new(s).text_style(TextStyle::Monospace);
         egui::Grid::new(("formula_preview", self.document)).striped(true).min_col_width(60.0).show(ui, |ui| {
             ui.label(RichText::new("Row").weak());
-            for &j in &used {
+            for &j in used {
                 ui.label(RichText::new(&table.columns()[j].name).weak());
             }
             ui.strong(if self.name.trim().is_empty() { "Result" } else { self.name.trim() });
@@ -426,7 +440,7 @@ impl FormulaDialog {
             for (k, value) in eval.values.iter().enumerate() {
                 let failure = eval.failures.iter().find(|(r, _)| *r == k);
                 ui.label(RichText::new((k + 1).to_string()).weak());
-                for &j in &used {
+                for &j in used {
                     ui.label(mono(table.columns()[j].cell_text(k)));
                 }
                 match failure {
@@ -434,11 +448,19 @@ impl FormulaDialog {
                         ui.colored_label(theme::ERROR, "⚠ error").on_hover_text(message);
                     }
                     None => {
+                        let full = value.text();
                         let text = match (self.storage, value) {
                             (Storage::Kind(ColumnKind::DateTime(d)), formula::FormulaValue::Number(x)) => d.text(*x),
-                            _ => value.text(),
+                            // Rounded for reading (7 significant digits); the column keeps the full value.
+                            (_, formula::FormulaValue::Number(x)) if x.is_finite() => {
+                                app_model::format::format_number(*x, 7)
+                            }
+                            _ => full.clone(),
                         };
-                        ui.label(mono(text));
+                        let shown = ui.label(mono(text.clone()));
+                        if text != full {
+                            shown.on_hover_text(full);
+                        }
                     }
                 }
                 ui.end_row();

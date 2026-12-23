@@ -37,7 +37,7 @@ use stat_multivariate::pcoa::{NegativeCorrection, PrincipalCoordinates, principa
 const DIGITS: usize = 6;
 /// Largest number of objects (the full matrix is kept).
 pub const DISTANCE_LIMIT: usize = 3000;
-/// Most coordinate axes reported and saved.
+/// Most coordinate axes reported (three at most are saved).
 const MAX_AXES: usize = 10;
 
 fn invalid(message: impl Into<String>) -> StatError {
@@ -573,7 +573,7 @@ impl PcoaAnalysis {
         )
     }
 
-    /// Columns a report can add to the table: the first two coordinates
+    /// Columns a report can add to the table: the first three coordinates
     /// (or as many as there are), NaN for rows not used.
     #[must_use]
     pub fn saveable_columns(&self) -> Vec<ReportColumn> {

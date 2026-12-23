@@ -17,17 +17,60 @@ fn notes_viewport() -> egui::ViewportId {
 const NOTES_HINT: &str = "Notes about this project: what the data are, decisions, things to check. Saved with the \
                           project.";
 
-/// The notes box: a multi-line editor of `notes` at least `rows` lines high,
-/// filling the width.
-fn notes_editor(ui: &mut egui::Ui, notes: &mut String, rows: usize, salt: impl std::hash::Hash) -> egui::Response {
-    ui.add(
-        egui::TextEdit::multiline(notes)
-            .id_salt(salt)
-            .hint_text(NOTES_HINT)
-            .desired_rows(rows)
-            .desired_width(f32::INFINITY),
-    )
-    .on_hover_text("Saved with the project; the first line shows beside it in the start page's recent projects")
+/// Height of the sidebar's notes box, in points, until it is dragged.
+pub(super) const NOTES_DEFAULT_HEIGHT: f32 = 240.0;
+/// The shortest the sidebar's notes box can be dragged, in points.
+pub(super) const NOTES_MIN_HEIGHT: f32 = 60.0;
+/// Room (points) the sidebar keeps for its variable list and the lines
+/// above the notes when the notes box is dragged taller.
+const NOTES_SIDEBAR_RESERVE: f32 = 200.0;
+
+/// Id of the grip above the sidebar's notes box.
+fn notes_grip_id() -> egui::Id {
+    egui::Id::new("sidebar_notes_grip")
+}
+
+/// The notes box: a multi-line editor of `notes` at least `height` points
+/// tall, filling the width; longer notes scroll inside it.
+fn notes_editor(ui: &mut egui::Ui, notes: &mut String, height: f32, salt: impl std::hash::Hash + Copy) -> egui::Response {
+    egui::ScrollArea::vertical()
+        .id_salt(("notes_scroll", salt))
+        .max_height(height)
+        // At least `height` even where the room left is less (the sidebar's
+        // footer grows to fit it on the next frame).
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(notes)
+                    .id_salt(salt)
+                    .hint_text(NOTES_HINT)
+                    .desired_rows(1)
+                    .min_size(egui::vec2(0.0, height))
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("Saved with the project; the first line shows beside it in the start page's recent projects")
+        })
+        .inner
+}
+
+/// The grip at the top of the sidebar's notes box: dragging it up makes the
+/// box taller, down shorter. Returns the drag's response.
+fn notes_grip(ui: &mut egui::Ui) -> egui::Response {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 8.0));
+    let grip = ui
+        .interact(rect, notes_grip_id(), egui::Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("Drag to make the notes taller or shorter");
+    let stroke = if grip.hovered() || grip.dragged() {
+        egui::Stroke::new(2.0_f32, ui.visuals().widgets.active.fg_stroke.color)
+    } else {
+        egui::Stroke::new(2.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color)
+    };
+    let c = rect.center();
+    ui.painter().line_segment([egui::pos2(c.x - 14.0, c.y), egui::pos2(c.x + 14.0, c.y)], stroke);
+    grip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Resize notes"));
+    grip
 }
 
 impl StatsApp {
@@ -40,17 +83,35 @@ impl StatsApp {
     /// The sidebar's Notes section: a heading with a button that moves the
     /// notes into a window of their own, then the notes (or, while they are
     /// in their window, a line saying so and a button to bring them back).
-    pub(super) fn notes_section(&mut self, ui: &mut egui::Ui) {
+    ///
+    /// The notes box is as tall as last dragged (its grip sits at its top
+    /// edge), at most `room` points less what the rest of the sidebar needs.
+    pub(super) fn notes_section(&mut self, ui: &mut egui::Ui, room: f32) {
         let Some(project) = self.notes_project() else { return };
         let name = self.project_name(project);
+        let has_notes = self.project(project).is_some_and(|p| !p.notes.trim().is_empty());
+        // Folded until opened (or when the project has none), so empty notes
+        // do not take the sidebar; the choice holds for every project.
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id("sidebar_notes"),
+            has_notes,
+        );
+        let open = state.is_open();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Notes").strong()).on_hover_text(format!("Notes kept with the project “{name}”"));
+            let tip = format!("Notes kept with the project “{name}”; click to show or fold them");
+            let chevron = crate::dialog_kit::fold_toggle(ui, open, "Notes").on_hover_text(&tip);
+            let heading = ui.add(egui::Label::new(theme::kicker_text(ui, "Notes")).sense(egui::Sense::click()));
+            if chevron.clicked() || heading.on_hover_text(tip).clicked() {
+                state.toggle(ui);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.notes_window && notes_window_button(ui).clicked() {
                     self.notes_window = true;
                 }
             });
         });
+        state.store(ui.ctx());
         if self.notes_window {
             ui.label(RichText::new("In a window of their own").weak().small());
             ui.horizontal(|ui| {
@@ -63,9 +124,25 @@ impl StatsApp {
             });
             return;
         }
-        let rows = ((ui.available_height() - 8.0) / ui.text_style_height(&egui::TextStyle::Body)).floor();
+        if !state.is_open() {
+            return;
+        }
+        let most = (room - NOTES_SIDEBAR_RESERVE).max(NOTES_MIN_HEIGHT);
+        let height = self.settings.notes_height.map_or(NOTES_DEFAULT_HEIGHT, f32::from).clamp(NOTES_MIN_HEIGHT, most);
+        let grip = notes_grip(ui);
+        if grip.dragged() {
+            // Up is taller: the box is pinned to the sidebar's bottom edge.
+            let new = (height - grip.drag_delta().y).clamp(NOTES_MIN_HEIGHT, most);
+            self.settings.notes_height = Some(new.round().clamp(0.0, f32::from(u16::MAX)) as u16);
+            self.notes_resizing = true;
+        } else if std::mem::take(&mut self.notes_resizing) {
+            // Remember the height for next time once the drag ends.
+            if let Err(e) = save_settings(&self.settings) {
+                self.error(format!("The notes' height could not be saved for next time: {e}"));
+            }
+        }
         if let Some(p) = self.project_mut(project) {
-            notes_editor(ui, &mut p.notes, (rows as usize).clamp(3, 30), ("project_notes", project));
+            notes_editor(ui, &mut p.notes, height, ("project_notes", project));
         }
     }
 
@@ -102,11 +179,9 @@ impl StatsApp {
                 });
                 ui.label(RichText::new("Shows the notes of the project you are working in.").weak().small());
                 let Some(project) = project else { return };
-                let rows = ((ui.available_height() - 8.0) / ui.text_style_height(&egui::TextStyle::Body)).floor();
+                let height = (ui.available_height() - 8.0).max(NOTES_MIN_HEIGHT);
                 if let Some(p) = self.project_mut(project) {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        notes_editor(ui, &mut p.notes, (rows as usize).max(3), ("project_notes_window", project));
-                    });
+                    notes_editor(ui, &mut p.notes, height, ("project_notes_window", project));
                 }
             };
             if class == egui::ViewportClass::Embedded {
@@ -116,7 +191,7 @@ impl StatsApp {
                     .default_size([420.0, 360.0])
                     .collapsible(false)
                     .resizable(true)
-                    .show(ctx, |ui| contents(ui));
+                    .show_dialog(ctx, |ui| contents(ui));
             } else {
                 egui::CentralPanel::default().show(ctx, |ui| contents(ui));
                 if ctx.input(|i| i.viewport().close_requested()) {

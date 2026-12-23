@@ -94,3 +94,29 @@ fn cancel_keeps_the_previous_result_until_computed_again() {
     assert_eq!(shown, expected);
     assert_ne!(shown, before);
 }
+
+/// A new model search computed in the background opens its best model's
+/// full report below it once the ranking is in (as it does in the frame).
+#[test]
+fn background_model_search_opens_the_best_report() {
+    let mut gui = Gui::with_sample("Polymer batches");
+    let active = gui.app().active;
+    gui.app_mut().documents[active].reports.clear();
+    let ctx = gui.harness.ctx.clone();
+    gui.app_mut().report_jobs = Some(ReportJobs::with_workers(&ctx, 2));
+    let table = &gui.app().documents[active].table;
+    let column = |name: &str| table.find(name).unwrap();
+    let mut request = app_model::ModelSearchRequest::new(
+        column("Tensile strength (MPa)"),
+        ["Cure temperature (°C)", "Pressure (bar)", "Catalyst (%)", "Mixing time (min)"].map(column).to_vec(),
+    );
+    request.models = vec![app_model::ModelKind::DecisionTree, app_model::ModelKind::Mars];
+    gui.app_mut().place_report(ReportRequest::ModelSearch(request), crate::dialog_kit::Placement::New);
+    finish_jobs(&mut gui, active);
+    finish_jobs(&mut gui, active);
+    let doc = &gui.app().documents[active];
+    assert_eq!(doc.reports.len(), 2, "the search and its best model");
+    let app_model::SavedReport::ModelSearch { request } = doc.reports[0].saved() else { panic!("search first") };
+    let search = app_model::ModelSearch::run(&doc.table, &doc.rows, &request).unwrap();
+    assert_eq!(doc.reports[1].saved(), search.model_report(search.best().unwrap()));
+}

@@ -82,6 +82,29 @@ fn one_parameter_wald_is_the_squared_scalar_t() {
     close(w.statistic, s.t * s.t, 1e-12);
 }
 
+/// With complete-data df and k(m − 1) ≤ 4 (one parameter and up to five
+/// imputations) Reiter's df is undefined (always 4 at t = 4, NaN at t = 2,
+/// negative at t = 1). One parameter then takes its coefficient's
+/// Barnard–Rubin df, so the test's p equals the t test's.
+#[test]
+fn one_parameter_test_with_few_imputations_matches_the_t_test() {
+    for m in 2..=5 {
+        let est: Vec<Vec<f64>> = Q[..m].iter().map(|&q| vec![q]).collect();
+        let cov: Vec<Vec<Vec<f64>>> = U[..m].iter().map(|&u| vec![vec![u]]).collect();
+        let w = pool_wald(&est, &cov, &[0.0], 50.0).unwrap();
+        let s = pool_scalar(&Q[..m], &U[..m], 50.0, 0.0, 0.95).unwrap();
+        close(w.df_den, s.df, 1e-12);
+        close(w.p_value, s.p_value, 1e-10);
+    }
+    // Two parameters and two or three imputations (t = 2, 4): a finite,
+    // positive df no larger than the observed-data df.
+    let (est, cov) = wald_inputs();
+    for m in [2, 3] {
+        let t = pool_wald(&est[..m], &cov[..m], &[0.0, 0.0], 30.0).unwrap();
+        assert!(t.df_den.is_finite() && t.df_den > 0.0 && t.df_den <= 31.0 / 33.0 * 30.0, "m = {m}: {}", t.df_den);
+    }
+}
+
 #[test]
 fn likelihood_ratio_test_follows_meng_rubin() {
     let own = [10.0, 12.0, 9.0, 11.0];

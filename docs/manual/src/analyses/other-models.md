@@ -2,7 +2,7 @@
 
 ## Generalized linear model
 
-Model ▸ Generalized linear model… fits binomial, Poisson, Gaussian and Gamma
+Model ▸ Generalized, nonlinear and mixed ▸ Generalized linear model… fits binomial, Poisson, Gaussian and Gamma
 families, with categorical predictors. Choose the response first: the dialog
 then suggests a distribution from its values (binomial for a column with two
 values or text, Poisson for whole numbers of zero or more, normal otherwise),
@@ -49,7 +49,7 @@ a formula column: the inverse link applied to the linear predictor —
 
 ## Ordinal and nominal logistic regression
 
-Model ▸ Ordinal or nominal logistic regression… models a response with
+Model ▸ Generalized, nonlinear and mixed ▸ Ordinal or nominal logistic regression… models a response with
 several categories (a rating scale, a choice among options). Any column can
 be the response; its categories are the distinct values of the rows used.
 
@@ -112,7 +112,7 @@ datasets.
 
 ## Mixed model
 
-Model ▸ Mixed model… fits linear and generalized linear mixed models.
+Model ▸ Generalized, nonlinear and mixed ▸ Mixed model… fits linear and generalized linear mixed models.
 
 - **Random effects:** random intercepts, and random slopes that are correlated
   or independent, for grouping columns that are crossed or nested.
@@ -121,8 +121,11 @@ Model ▸ Mixed model… fits linear and generalized linear mixed models.
   logit link).
 - **Estimation** for non-normal families: the Laplace approximation, or
   adaptive Gauss–Hermite quadrature when there is a single random intercept.
+  If the conditional modes of the random effects do not settle within 100
+  iterations at the estimates, the report says so in its warnings.
 - **Frequency and weight:** a *frequency* column (whole numbers) makes each
-  row count as that many identical observations; a *weight* column gives
+  row count as that many identical observations (5 million in all at
+  most, since the rows are expanded); a *weight* column gives
   prior weights, so the residual variance of a row is σ²/w (normal) or its
   dispersion is divided by w (Poisson, Gamma, negative binomial). Weights are
   not offered for the binomial family, whose number of trials already plays
@@ -177,6 +180,15 @@ expected category number (1 for the lowest category).
 correlations between random effects, and conditional modes (the estimated
 random effects). The Response Explorer works at the population level.
 
+A variance component the fit drives to zero is **at the boundary**: the
+table shows it as 0 with no standard error or limits (they mean nothing
+there), and says so in its title; the model is then the one without that
+random effect. When a component is estimated so loosely that its
+Satterthwaite degrees of freedom, 2(σ̂²/se)², fall below ½, the upper limit
+is shown as **unbounded**: the data set a lower limit but put no useful
+upper limit on it. Both usually mean too few groups to estimate the
+component.
+
 **Comparisons** (More options): **comparisons within slices** of a
 two-factor interaction and **slopes by group**, as for the
 [linear model](linear-models.md#linear-model), on the fixed effects. For a
@@ -199,7 +211,7 @@ errors.
 
 ## Penalized regression
 
-Model ▸ Penalized regression (lasso, ridge)… fits the lasso, ridge regression
+Model ▸ Predictive models ▸ Penalized regression (lasso, ridge)… fits the lasso, ridge regression
 and the elastic net.
 
 - The penalty λ is chosen by k-fold cross-validation, reporting both λ_min
@@ -208,6 +220,9 @@ and the elastic net.
   training rows gets a zero coefficient in that fold; a predictor whose
   values are all equal in the whole table is refused.
 - **Coefficient paths** show each coefficient as λ changes.
+- If coordinate descent stops at its iteration limit before settling at
+  some λ, the summary adds a **Warning** row; the coefficients there may be
+  slightly off.
 - Coefficients are reported in the original units of the predictors.
 - Response Explorer and 3-D profiler.
 

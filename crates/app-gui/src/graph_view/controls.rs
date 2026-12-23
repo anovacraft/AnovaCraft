@@ -12,22 +12,32 @@ use stat_viz::{
 
 use super::shelves::shelf;
 
-/// Axis scales, selection tool and the shelves toggle.
+/// Label of the button that shows the row filter under the view bar.
+pub(super) const FILTER_LABEL: &str = "Row filter";
+
+/// The view bar: chart form, axis scales, selection tool, reference lines,
+/// the row filter's fold, and the shelves toggle while they are hidden.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn view_bar(
     ui: &mut egui::Ui,
     spec: &mut GraphSpec,
     lasso: &mut bool,
     hide_shelves: &mut bool,
-    key_editor: &mut bool,
+    filter_open: &mut bool,
+    filter_beside: bool,
     id: u64,
 ) {
+    let chrome = crate::theme::Chrome::of(ui);
+    let caption = |ui: &mut egui::Ui, text: &str| {
+        ui.label(RichText::new(text).color(chrome.secondary));
+    };
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Chart:").strong());
+        caption(ui, "Chart:");
         let treemap = match spec.form {
             GraphForm::Treemap(t) => t,
             _ => TreemapSettings { size_by_sum: false, labels: true },
         };
-        egui::ComboBox::from_id_salt("graph_form").selected_text(spec.form.label()).show_list(ui, |ui| {
+        crate::dialog_kit::unbroken(ui, "graph_form", |ui| egui::ComboBox::from_id_salt("graph_form").selected_text(spec.form.label()).show_list(ui, |ui| {
             for (form, hint) in [
                 (GraphForm::Panels, "Axes and layers, split into panels by the panel shelves"),
                 (GraphForm::Treemap(treemap), "Nested rectangles: one level per horizontal-axis column, outer first"),
@@ -41,6 +51,11 @@ pub(super) fn view_bar(
                     GraphForm::ScatterMatrix,
                     "Every pair of the continuous columns on the axis shelves in a grid; histograms on the \
                      diagonal, the other layers (points, density ellipses, fits) off it",
+                ),
+                (
+                    GraphForm::Margins,
+                    "A scatter plot of the first horizontal and vertical columns with a histogram of each in the \
+                     margins above and to the right",
                 ),
                 (
                     keep(&spec.form, GraphForm::Pie(PieSettings::default())),
@@ -93,30 +108,40 @@ pub(super) fn view_bar(
                     super::form_settings::on_chosen(spec);
                 }
             }
-        });
+        }));
         if let GraphForm::Treemap(t) = &mut spec.form {
-            ui.checkbox(&mut t.size_by_sum, "size by the vertical column's sum")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut t.size_by_sum, "size by the vertical column's sum"))
                 .on_hover_text("Otherwise each tile's area is its number of rows");
-            ui.checkbox(&mut t.labels, "labels");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut t.labels, "labels"));
         }
         form_settings(ui, &mut spec.form);
-        ui.separator();
-        ui.label(RichText::new("Scales:").strong());
-        scale_choice(ui, "Horizontal", &mut spec.options.x_scale);
-        scale_choice(ui, "Vertical", &mut spec.options.y_scale);
-        ui.separator();
-        ui.label(RichText::new("Select by:").strong());
-        ui.radio_value(lasso, false, "box").on_hover_text("Drag a rectangle in a panel to select the rows inside it");
-        ui.radio_value(lasso, true, "lasso")
-            .on_hover_text("Draw a freehand outline in a panel to select the rows inside it");
-        ui.separator();
-        ui.toggle_value(hide_shelves, "Hide shelves").on_hover_text("Fold the column shelves away");
-        ui.separator();
-        if ui.button("Edit key…").on_hover_text("Rename, hide or reorder the key's entries").clicked() {
-            *key_editor = true;
+        ui.add_space(6.0);
+        // Only the scales the chart draws with: a heat map, pie or flow
+        // diagram has no axis a log scale could change.
+        let (x_scale, y_scale) = scales_used(spec.form);
+        if x_scale || y_scale {
+            crate::dialog_kit::unbroken(ui, "graph_scales", |ui| {
+                if x_scale {
+                    // A scatterplot matrix puts each column on both axes: one scale.
+                    caption(ui, if y_scale || spec.form != GraphForm::ScatterMatrix { "X scale:" } else { "Scale:" });
+                    scale_choice(ui, "Horizontal", &mut spec.options.x_scale);
+                }
+                if x_scale && y_scale {
+                    ui.add_space(6.0);
+                }
+                if y_scale {
+                    caption(ui, "Y scale:");
+                    scale_choice(ui, "Vertical", &mut spec.options.y_scale);
+                }
+            });
+            ui.add_space(6.0);
         }
+        crate::dialog_kit::unbroken(ui, "graph_selection", |ui| {
+            caption(ui, "Selection:");
+            crate::dialog_kit::segmented(ui, lasso, &[(false, "Box".to_owned()), (true, "Lasso".to_owned())]);
+        });
         if spec.form == GraphForm::Panels {
-            ui.separator();
+            ui.add_space(6.0);
             let n = spec.axes.style.as_ref().map_or(0, |s| s.reference.lines.len() + s.reference.bands.len());
             let label = if n == 0 {
                 crate::reference_lines_ui::OPEN_LABEL.to_owned()
@@ -127,7 +152,51 @@ pub(super) fn view_bar(
                 ui.ctx().data_mut(|d| d.insert_temp(super::reference_open_id(id), true));
             }
         }
+        if !filter_beside {
+            ui.add_space(6.0);
+            crate::dialog_kit::unbroken(ui, "graph_filter_fold", |ui| filter_fold(ui, spec, filter_open));
+        }
+        if *hide_shelves {
+            // The shelves' own toggle is folded away with them.
+            ui.add_space(6.0);
+            ui.toggle_value(hide_shelves, "Hide shelves").on_hover_text("Show the column shelves again");
+        }
     });
+}
+
+/// Which axis scales (horizontal, vertical) chart form `form` draws with;
+/// the view bar offers only those. The other forms either have no x–y axes
+/// (heat maps, treemaps, pies, flows, round charts) or keep a linear scale
+/// and say so (estimation plots, waterfall charts).
+fn scales_used(form: GraphForm) -> (bool, bool) {
+    match form {
+        GraphForm::Panels | GraphForm::Margins | GraphForm::VectorField(_) => (true, true),
+        GraphForm::Ridgeline(_) | GraphForm::ScatterMatrix => (true, false),
+        _ => (false, false),
+    }
+}
+
+/// The row filter's fold in the view bar: a chevron, "Filter:" and what
+/// the filter keeps.
+fn filter_fold(ui: &mut egui::Ui, spec: &GraphSpec, open: &mut bool) {
+    let chrome = crate::theme::Chrome::of(ui);
+    let filter = &spec.options.filter;
+    let n = filter.conditions.len();
+    let summary = if filter.is_active() {
+        format!("{n} condition{}", if n == 1 { "" } else { "s" })
+    } else {
+        "All data rows".to_owned()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    job.append(if *open { "▾  " } else { "▸  " }, 0.0, egui::TextFormat::simple(font.clone(), chrome.secondary));
+    job.append("Filter: ", 0.0, egui::TextFormat::simple(font.clone(), chrome.secondary));
+    job.append(&summary, 0.0, egui::TextFormat::simple(font, chrome.text));
+    let response = ui.add(egui::Button::new(job).frame(false)).on_hover_text("The rows this graph draws");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, *open, FILTER_LABEL));
+    if response.clicked() {
+        *open = !*open;
+    }
 }
 
 /// `form` with the settings of `current` when it is the same kind of chart
@@ -141,42 +210,44 @@ fn keep(current: &GraphForm, form: GraphForm) -> GraphForm {
 fn form_settings(ui: &mut egui::Ui, form: &mut GraphForm) {
     match form {
         GraphForm::Pie(p) => {
-            ui.checkbox(&mut p.donut, "donut").on_hover_text("Leave the centre open and write the total there");
-            ui.checkbox(&mut p.size_by_sum, "size by the vertical column's sum")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut p.donut, "donut")).on_hover_text("Leave the centre open and write the total there");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut p.size_by_sum, "size by the vertical column's sum"))
                 .on_hover_text("Otherwise each slice's angle is its number of rows");
-            ui.checkbox(&mut p.labels, "labels").on_hover_text("Each slice's level, share and value beside it");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut p.labels, "labels")).on_hover_text("Each slice's level, share and value beside it");
         }
         GraphForm::Radar(r) => {
-            ui.checkbox(&mut r.group_means, "group means")
+            ui.add(crate::dialog_kit::CheckBox::new(&mut r.group_means, "group means"))
                 .on_hover_text("One polygon through each colour or subgroup level's means, instead of one per row");
-            ui.checkbox(&mut r.fill, "fill");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut r.fill, "fill"));
         }
         GraphForm::Polar(p) => {
-            egui::ComboBox::from_id_salt("polar_angle").selected_text(p.angle.label()).show_list(ui, |ui| {
-                for u in AngleUnit::ALL {
-                    ui.selectable_value(&mut p.angle, u, u.label());
-                }
+            crate::dialog_kit::unbroken(ui, "polar_angle", |ui| {
+                egui::ComboBox::from_id_salt("polar_angle").selected_text(p.angle.label()).show_list(ui, |ui| {
+                    for u in AngleUnit::ALL {
+                        ui.selectable_value(&mut p.angle, u, u.label());
+                    }
+                })
             });
-            ui.checkbox(&mut p.connect, "join in row order");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut p.connect, "join in row order"));
         }
         GraphForm::WindRose(w) => {
             ui.label("sectors");
             for k in [8, 16, 36] {
                 ui.radio_value(&mut w.sectors, k, k.to_string());
             }
-            ui.checkbox(&mut w.percent, "rings in %").on_hover_text("Otherwise the rings count rows");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut w.percent, "rings in %")).on_hover_text("Otherwise the rings count rows");
         }
         GraphForm::Waterfall(w) => {
-            ui.checkbox(&mut w.total, "total bar");
-            ui.checkbox(&mut w.labels, "labels").on_hover_text("Each bar's signed value (+12, −5)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut w.total, "total bar"));
+            ui.add(crate::dialog_kit::CheckBox::new(&mut w.labels, "labels")).on_hover_text("Each bar's signed value (+12, −5)");
         }
         GraphForm::Ridgeline(r) => {
-            ui.add(egui::Slider::new(&mut r.height, 50..=300).text("height %"))
+            crate::dialog_kit::unbroken(ui, "ridge_height", |ui| crate::dialog_kit::slider(ui, egui::Slider::new(&mut r.height, 50..=300).text("height %")))
                 .on_hover_text("Height of the tallest peak, in percent of the gap between ridges");
-            ui.checkbox(&mut r.rug, "rug").on_hover_text("A tick for each row under its ridge");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut r.rug, "rug")).on_hover_text("A tick for each row under its ridge");
         }
         GraphForm::VectorField(v) => {
-            ui.add(egui::Slider::new(&mut v.scale, 10..=500).text("arrow length %"))
+            crate::dialog_kit::unbroken(ui, "arrow_length", |ui| crate::dialog_kit::slider(ui, egui::Slider::new(&mut v.scale, 10..=500).text("arrow length %")))
                 .on_hover_text("Percent of the automatic length (the longest arrow about the points' spacing)");
         }
         _ => {}
@@ -184,7 +255,6 @@ fn form_settings(ui: &mut egui::Ui, form: &mut GraphForm) {
 }
 
 fn scale_choice(ui: &mut egui::Ui, label: &str, scale: &mut AxisScale) {
-    ui.label(label);
     egui::ComboBox::from_id_salt(("graph_scale", label)).selected_text(scale.label()).show_list(ui, |ui| {
         for s in AxisScale::ALL {
             ui.selectable_value(scale, s, s.label());
@@ -192,8 +262,9 @@ fn scale_choice(ui: &mut egui::Ui, label: &str, scale: &mut AxisScale) {
     });
 }
 
-/// The graph's own row filter, folded under a "Row filter" heading unless
-/// it is shown beside the graph (`beside`).
+/// The graph's own row filter, under the view bar while its fold is open
+/// (unless it is shown beside the graph).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn filter_panel(
     ui: &mut egui::Ui,
     spec: &mut GraphSpec,
@@ -201,25 +272,15 @@ pub(super) fn filter_panel(
     rows: &mut RowStateManager,
     panel: &mut FilterPanelState,
     beside: &mut bool,
+    open: bool,
     id: u64,
 ) {
-    if *beside {
+    if *beside || !open {
         return;
     }
-    let filter = &spec.options.filter;
-    let heading = if filter.is_active() {
-        format!(
-            "Row filter ({} condition{})",
-            filter.conditions.len(),
-            if filter.conditions.len() == 1 { "" } else { "s" }
-        )
-    } else {
-        "Row filter".to_owned()
-    };
-    egui::CollapsingHeader::new(RichText::new(heading).strong())
-        .id_salt(("graph_filter", id))
-        .default_open(false)
-        .show(ui, |ui| filter_body(ui, spec, table, rows, panel, beside, id));
+    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 0, top: 2, bottom: 4 }).show(ui, |ui| {
+        filter_body(ui, spec, table, rows, panel, beside, id);
+    });
 }
 
 /// The row filter's form: a condition per column (levels to keep, or an
@@ -253,11 +314,11 @@ pub(super) fn filter_body(
     });
     crate::filter_panel::filter_panel(ui, &mut filter.conditions, table, panel, ("graph_filter_panel", id));
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut filter.show_only, "Show only matching rows")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut filter.show_only, "Show only matching rows"))
             .on_hover_text("Rows outside the filter are not drawn");
-        ui.checkbox(&mut filter.include_only, "Analyse only matching rows")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut filter.include_only, "Analyse only matching rows"))
             .on_hover_text("Fits, smoothers and summaries use matching rows only; others drawn are hollow");
-        ui.checkbox(&mut filter.select, "Select matching rows")
+        ui.add(crate::dialog_kit::CheckBox::new(&mut filter.select, "Select matching rows"))
             .on_hover_text("Make the matching rows the selection in every view whenever the filter changes");
         if ui
             .add_enabled(filter.is_active(), egui::Button::new("Select them now"))
@@ -268,7 +329,9 @@ pub(super) fn filter_body(
         }
     });
     if filter.is_active() {
-        let n = filter.matching_rows(table).len();
+        let key = (table.revision(), filter.clone());
+        let id = ui.id().with("matching_rows");
+        let n = *crate::dialog_kit::cached(ui.ctx(), id, key, || filter.matching_rows(table).len());
         ui.label(RichText::new(format!("{n} of {} rows match: {}", table.n_rows(), filter.describe())).weak().small());
     }
     let filter = &spec.options.filter;
@@ -278,7 +341,7 @@ pub(super) fn filter_body(
 }
 
 /// The settings of one filter condition, laid out in a row: a check box
-/// per level with "all" and "none", or "from" and "to" sliders. `levels`
+/// per level with Select all and Clear, or "from" and "to" sliders. `levels`
 /// and `range` are what the data offer (for a dashboard filter, across the
 /// tables that have the column). Returns `true` when the condition changed.
 pub(crate) fn condition_editor(
@@ -290,15 +353,20 @@ pub(crate) fn condition_editor(
     let before = c.clone();
     match c {
         FilterCondition::Levels { levels: chosen, .. } => {
-            if ui.small_button("all").clicked() {
-                *chosen = levels.to_vec();
-            }
-            if ui.small_button("none").clicked() {
-                chosen.clear();
-            }
+            // The bulk buttons on a row of their own, apart from the levels
+            // (which may themselves be "All" or "None").
+            ui.horizontal(|ui| {
+                if ui.small_button("Select all").clicked() {
+                    *chosen = levels.to_vec();
+                }
+                if ui.small_button("Clear").clicked() {
+                    chosen.clear();
+                }
+            });
+            ui.separator();
             for level in levels {
                 let mut on = chosen.contains(level);
-                if ui.checkbox(&mut on, level.as_str()).changed() {
+                if ui.add(crate::dialog_kit::CheckBox::new(&mut on, level.as_str())).changed() {
                     if on {
                         chosen.push(level.clone());
                     } else {
@@ -310,10 +378,14 @@ pub(crate) fn condition_editor(
         FilterCondition::Range { min, max, .. } => {
             let (lo, hi) = range;
             let speed = ((hi - lo) / 200.0).max(1e-9);
-            ui.label("from");
-            ui.add(egui::Slider::new(min, lo..=hi).drag_value_speed(speed).clamping(egui::SliderClamping::Never));
-            ui.label("to");
-            ui.add(egui::Slider::new(max, lo..=hi).drag_value_speed(speed).clamping(egui::SliderClamping::Never));
+            crate::dialog_kit::unbroken(ui, "range_from", |ui| {
+                ui.label("from");
+                crate::dialog_kit::slider(ui, egui::Slider::new(min, lo..=hi).drag_value_speed(speed).clamping(egui::SliderClamping::Never));
+            });
+            crate::dialog_kit::unbroken(ui, "range_to", |ui| {
+                ui.label("to");
+                crate::dialog_kit::slider(ui, egui::Slider::new(max, lo..=hi).drag_value_speed(speed).clamping(egui::SliderClamping::Never));
+            });
             if *min > *max {
                 std::mem::swap(min, max);
             }
@@ -344,16 +416,18 @@ pub(super) fn switcher_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, table: &Data
             if ui.small_button("Previous").on_hover_text("Show the previous column in the list").clicked() {
                 steps.push((k, -1));
             }
-            egui::ComboBox::from_id_salt(("graph_switcher", id, k)).selected_text(current.as_str()).show_list(
-                ui,
-                |ui| {
-                    for c in &w.choices {
-                        if ui.selectable_label(*c == current, c.as_str()).clicked() {
-                            pick = Some((k, c.clone()));
+            crate::dialog_kit::unbroken(ui, ("graph_switcher", k), |ui| {
+                egui::ComboBox::from_id_salt(("graph_switcher", id, k)).selected_text(current.as_str()).show_list(
+                    ui,
+                    |ui| {
+                        for c in &w.choices {
+                            if ui.selectable_label(*c == current, c.as_str()).clicked() {
+                                pick = Some((k, c.clone()));
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                )
+            });
             if ui.small_button("Next").on_hover_text("Show the next column in the list").clicked() {
                 steps.push((k, 1));
             }
@@ -361,7 +435,7 @@ pub(super) fn switcher_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, table: &Data
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for col in table.columns() {
                         let mut on = w.choices.contains(&col.name);
-                        if ui.checkbox(&mut on, col.name.as_str()).changed() {
+                        if crate::dialog_kit::tick(ui, &mut on, col.name.as_str()).changed() {
                             if on {
                                 w.choices.push(col.name.clone());
                             } else {
@@ -395,21 +469,22 @@ pub(super) fn page_bar(ui: &mut egui::Ui, spec: &mut GraphSpec, pages: &[String]
         return;
     }
     let column = spec.encoding.page.clone().unwrap_or_default();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Page:").strong());
         if ui.add_enabled(page > 0, egui::Button::new("Previous").small()).clicked() {
             spec.options.page = page - 1;
         }
-        egui::ComboBox::from_id_salt(("graph_page", id)).selected_text(format!("{column}: {}", pages[page])).show_list(
-            ui,
-            |ui| {
-                for (k, p) in pages.iter().enumerate() {
-                    if ui.selectable_label(k == page, format!("{column}: {p}")).clicked() {
-                        spec.options.page = k;
+        crate::dialog_kit::unbroken(ui, "graph_page", |ui| {
+            egui::ComboBox::from_id_salt(("graph_page", id))
+                .selected_text(format!("{column}: {}", pages[page]))
+                .show_list(ui, |ui| {
+                    for (k, p) in pages.iter().enumerate() {
+                        if ui.selectable_label(k == page, format!("{column}: {p}")).clicked() {
+                            spec.options.page = k;
+                        }
                     }
-                }
-            },
-        );
+                })
+        });
         if ui.add_enabled(page + 1 < pages.len(), egui::Button::new("Next").small()).clicked() {
             spec.options.page = page + 1;
         }

@@ -327,8 +327,12 @@ pub fn fit_manova(x: &Matrix, y: &[Vec<f64>], effects: &[(String, Range<usize>)]
     let coefficients: Vec<Vec<f64>> = (0..k).map(|c| coefficients_by_response.iter().map(|b| b[c]).collect()).collect();
     let error_sscp = residual_sscp(&qr, y)?;
     let df_error = n - k;
+    // Residuals that are only rounding of a response's values (an exact fit)
+    // leave a tiny positive SSCP that the relative pivot test would accept.
+    let mean_square: Vec<Vec<f64>> = error_sscp.iter().map(|r| r.iter().map(|v| v / n as f64).collect()).collect();
+    let scales: Vec<f64> = y.iter().map(|v| v.iter().fold(0.0_f64, |m, x| m.max(x.abs()))).collect();
     if (0..p).any(|j| error_sscp[j][j].is_nan() || error_sscp[j][j] <= 0.0)
-        || stat_core::eigen::cholesky(&error_sscp).is_none()
+        || stat_core::eigen::covariance_cholesky(&mean_square, &scales).is_none()
     {
         return Err(invalid(
             "the error SSCP matrix is singular: a response is fitted exactly or is a linear combination of the others",

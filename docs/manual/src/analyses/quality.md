@@ -8,7 +8,7 @@ chart).
 
 ## Control charts
 
-Quality ▸ Control chart… draws variables control charts: **X̄ and R**,
+Quality ▸ Control charts ▸ Control chart… draws variables control charts: **X̄ and R**,
 **X̄ and S** (subgroups) and **individuals and moving range**, with the eight
 **Nelson run rules**, and the **moving-average**, **three-way
 (between/within)**, **zone** and **short-run** charts described below.
@@ -186,7 +186,7 @@ after the tool slipped stand out).
 
 ## Count and rare-event charts
 
-Quality ▸ Count and rare-event chart (p, np, c, u, p′, u′, g, t)… charts
+Quality ▸ Control charts ▸ Count and rare-event chart (p, np, c, u, p′, u′, g, t)… charts
 counts, one row per subgroup:
 
 - **p** and **np** charts for defective units, **c** and **u** charts for
@@ -230,7 +230,7 @@ becoming more frequent).
 
 ## EWMA and CUSUM charts
 
-Quality ▸ EWMA chart… and CUSUM chart… detect small, persistent shifts. The
+Quality ▸ Control charts ▸ EWMA chart… and CUSUM chart… detect small, persistent shifts. The
 target and σ can be given or estimated from the data: without them the
 target is the mean and σ the average moving range ÷ d₂. A signals table
 lists where the chart signals.
@@ -252,7 +252,7 @@ In scripts these are the `ewma-chart` (`lambda`, `width`) and
 
 ## Multivariate control charts
 
-Quality ▸ Multivariate control chart… watches two or more correlated
+Quality ▸ Control charts ▸ Multivariate control chart… watches two or more correlated
 measurements together, where separate charts for each would miss a point
 that is unusual only in combination (a high fill volume without the torque
 that normally goes with it). Tick the measurements, then choose:
@@ -302,7 +302,7 @@ MEWMA chart of the bottles, each estimated from the first part of the run).
 
 ## Principal-components control chart
 
-Quality ▸ Principal-components control chart… watches many correlated
+Quality ▸ Control charts ▸ Principal-components control chart… watches many correlated
 measurements, such as the sensors on a reactor, through a
 principal-components model of a reference period (Jackson & Mudholkar 1979;
 Nomikos & MacGregor 1995; Kourti & MacGregor 1996). Where a Hotelling T²
@@ -338,7 +338,9 @@ Two charts follow, both with an upper limit only:
   the usual correlations break, for example when one sensor drifts while
   the others do not follow. The limit is Jackson and Mudholkar's
   approximation from the eigenvalues the model leaves out, or Box's scaled
-  χ² (More options). With every component retained nothing is left over and
+  χ² (More options). Jackson and Mudholkar's formula needs its h₀ to be
+  positive; when one left-out eigenvalue is much larger than the rest it
+  is not, and the scaled χ² limit is used. With every component retained nothing is left over and
   there is no SPE limit.
 
 α (0.0027 by default, that of three-sigma limits) is the false-alarm
@@ -373,7 +375,7 @@ caught by the T² chart).
 
 ## Environmental monitoring limits
 
-Quality ▸ Monitoring alert and action limits… sets alert and action levels
+Quality ▸ Control charts ▸ Monitoring alert and action limits… sets alert and action levels
 for environmental monitoring of clean rooms and similar areas, from the
 data themselves, and charts each sampling location against them (USP
 ⟨1116⟩; PDA Technical Report 13). Choose what the readings are:
@@ -384,12 +386,16 @@ data themselves, and charts each sampling location against them (USP
   (more plates with no growth than either expects; Lambert 1992; Hilbe
   2011).
 - **Positive samples out of samples taken**, such as contact plates with
-  any growth: give the number taken, from a column or the same for every
-  reading. The candidates are the binomial and the beta-binomial (positives
+  any growth: give the number taken (at most 100,000 per reading), from a
+  column or the same for every reading. The candidates are the binomial and the beta-binomial (positives
   that vary more from day to day than a binomial). Readings and levels are
   shown as proportions.
 - **Continuous readings** of zero or more, such as particle counts per m³:
   the fourteen continuous families of distribution identification.
+
+Counts of any size are handled: levels beyond 10,000 are found from the
+family's distribution function directly, so counts in the millions take no
+longer than small ones.
 
 Each family is fitted by maximum likelihood and the one with the smallest
 AIC is used, unless you pick a family. A family whose extra parameter runs
@@ -442,7 +448,7 @@ plates, and particle counts by location).
 
 ## Analysis of means
 
-Quality ▸ Analysis of means… compares each group with the overall value,
+Quality ▸ Problem-solving tools ▸ Analysis of means… compares each group with the overall value,
 instead of comparing groups with each other: the chart shows each group's
 mean, proportion or rate, the overall value as a center line, and decision
 limits around it (Ott 1967). A group outside the limits differs from the
@@ -479,7 +485,7 @@ cracked proportion by furnace and the pit rate by shift).
 
 ## Process capability
 
-Quality ▸ Process capability… compares a process with its specification
+Quality ▸ Process capability ▸ Process capability… compares a process with its specification
 limits:
 
 - within-subgroup indices **Cp, Cpk, Cpl, Cpu**; overall indices **Pp, Ppk,
@@ -527,7 +533,13 @@ of magnitude. Choose another **Process distribution** in the dialog:
 - **Normal after Box–Cox:** transforms the data and limits by a power λ
   and computes the usual indices on that scale.
 - **A distribution** (lognormal, Weibull, gamma, … with or without a
-  threshold), or **Best fit by AIC** among all fourteen.
+  threshold, or the **folded normal**), or **Best fit by AIC** among the
+  fourteen families of distribution identification. The folded normal is the
+  distribution of |Y| for a normal Y (Leone, Nelson & Nottingham 1961): use it
+  for a characteristic that is the size of a deviation from zero, such as
+  runout, flatness, position or concentricity, whose values cannot be
+  negative and pile up near zero. Its parameters μ ≥ 0 and σ are fitted by
+  maximum likelihood (σ̂² = mean of x² − μ̂²; Tsagris, Beneki & Hassani 2014).
 - **Johnson transformation:** a transformation to normality chosen from the
   data's percentiles.
 - **Nonparametric:** the sample's own percentiles. These need many values
@@ -568,7 +580,7 @@ Weibull with threshold.
 
 ## Between/within capability
 
-Quality ▸ Between/within capability… is for a process run in batches, or in
+Quality ▸ Process capability ▸ Between/within capability… is for a process run in batches, or in
 parallel streams such as mould cavities or filling heads, whose means differ
 from one another. The ordinary within-subgroup σ ignores that
 batch-to-batch variation and makes the process look better than it is; the
@@ -597,7 +609,7 @@ ordinary capability report opened beside it.
 
 ## Attribute capability
 
-Quality ▸ Attribute capability… estimates capability from counts, one sample
+Quality ▸ Process capability ▸ Attribute capability… estimates capability from counts, one sample
 per row. **Binomial** takes the number of defective units and the units
 inspected, and reports the percent defective and defective PPM with exact
 (Clopper–Pearson) intervals and the process Z, the normal deviate with the
@@ -662,7 +674,7 @@ misses the producer's point) and a double plan.
 ![Supplier lots acceptance sampling report: plan table and OC curves of the three plans with the risk points](../images/acceptance-sampling.png)
 ## Capability summary page
 
-Quality ▸ Capability summary page… opens the same dialog with **Summary
+Quality ▸ Process capability ▸ Capability summary page… opens the same dialog with **Summary
 page layout** ticked (it can also be switched on in any capability
 report's Options menu). The report then gathers on one page:
 
@@ -684,7 +696,7 @@ intervals).
 
 ## Gauge R&R
 
-Quality ▸ Gauge R&R… runs a measurement systems study and reports the
+Quality ▸ Measurement systems ▸ Gauge R&R… runs a measurement systems study and reports the
 variance components: repeatability, reproducibility and part-to-part
 variation, with %contribution, %study variation, %tolerance (when you enter
 a tolerance) and the number of distinct categories. The data are one row per
@@ -758,12 +770,12 @@ holds only that operator's parts.
 
 ![Bore gauges expanded study: variance components, intervals and the gauge run chart](../images/gauge-expanded.png)
 
-To plan a study, Quality ▸ Gauge study worksheet… creates a randomized run
+To plan a study, Quality ▸ Measurement systems ▸ Gauge study worksheet… creates a randomized run
 sheet as a new table; see [Design](design.md#gauge-study-worksheet).
 
 ## Bias and linearity
 
-Quality ▸ Bias and linearity… checks a gauge's accuracy over its range.
+Quality ▸ Measurement systems ▸ Bias and linearity… checks a gauge's accuracy over its range.
 Measure several reference parts of known value repeatedly, then choose the
 reference-value column and the measurement column. Following the AIAG
 measurement systems analysis method, each measurement's bias (measured
@@ -793,7 +805,7 @@ The confidence level and the process variation can be changed in place.
 
 ## Gauge repeatability (Cg, Cgk)
 
-Quality ▸ Gauge repeatability (Cg, Cgk)… evaluates one gauge by measuring
+Quality ▸ Measurement systems ▸ Gauge repeatability (Cg, Cgk)… evaluates one gauge by measuring
 one master part of known reference value many times (Dietrich & Schulze,
 *Measurement Process Qualification*). Choose the measurement column and
 enter the reference value and the tolerance T of the feature the gauge
@@ -840,7 +852,7 @@ slowly upward over the run.
 
 ## Intraclass correlation
 
-Quality ▸ Intraclass correlation… asks how well a measurement separates
+Quality ▸ Measurement systems ▸ Intraclass correlation… asks how well a measurement separates
 the parts, using a crossed study (every operator measures every part,
 optionally with replicates). Choose the part, operator and measurement
 columns. The report shows:
@@ -872,7 +884,7 @@ report).
 
 ## Attribute agreement
 
-Quality ▸ Attribute agreement… studies a measurement that sorts parts into
+Quality ▸ Measurement systems ▸ Attribute agreement… studies a measurement that sorts parts into
 categories (pass/fail, a defect type, a 1–5 grade) rather than measuring
 them. Several appraisers rate the same parts, usually more than once, and
 ideally the right category of every part (the standard) is known.
@@ -933,7 +945,7 @@ study, both against the standard).
 
 ## Attribute gauge bias and repeatability
 
-Quality ▸ Attribute gauge bias and repeatability… evaluates a go/no-go
+Quality ▸ Measurement systems ▸ Attribute gauge bias and repeatability… evaluates a go/no-go
 gauge by the analytic method of the AIAG *Measurement Systems Analysis*
 manual. Parts of known reference value spanning the region where the gauge
 changes from rejecting to accepting are each checked the same number of
@@ -965,7 +977,7 @@ can be changed in place.
 
 ## Pareto charts
 
-Quality ▸ Pareto chart… ranks the categories of a column (defect types,
+Quality ▸ Problem-solving tools ▸ Pareto chart… ranks the categories of a column (defect types,
 complaint reasons, causes) by how often they occur, largest first, with a
 line of cumulative percentages (Juran's "vital few and useful many"). Each
 row counts once, or choose a **frequency** column whose values are added up
@@ -998,7 +1010,7 @@ causes pool into Other.
 
 ## Cause-and-effect diagrams
 
-Quality ▸ Cause-and-effect diagram… draws a fishbone diagram (Ishikawa)
+Quality ▸ Problem-solving tools ▸ Cause-and-effect diagram… draws a fishbone diagram (Ishikawa)
 from columns of your table: the first column names the **main branches**
 (categories of causes, such as machine, method, material), the second the
 **causes** on each branch and the third, optionally, their **sub-causes**.
@@ -1021,7 +1033,7 @@ category, cause and sub-cause columns.
 
 ## Multi-vari charts
 
-Quality ▸ Multi-vari chart… shows how a response varies across up to four
+Quality ▸ Problem-solving tools ▸ Multi-vari chart… shows how a response varies across up to four
 factors, outermost first (Seder 1950) — for example batch (time), shaft
 within batch (piece to piece) and position on the shaft (within piece).
 Factors can be nested (shaft 1 of one batch is not shaft 1 of another) or

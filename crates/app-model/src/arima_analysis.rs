@@ -1,4 +1,4 @@
-//! Series and Signals ▸ ARIMA: a seasonal ARIMA(p,d,q)(P,D,Q)ₘ model
+//! Series and Signals ▸ Forecasting models ▸ ARIMA: a seasonal ARIMA(p,d,q)(P,D,Q)ₘ model
 //! ([`stat_timeseries::arima`]) fitted to one numeric column by exact maximum
 //! likelihood, with orders chosen by the user or by the stepwise automatic
 //! search (differencing chosen by KPSS and seasonal-strength tests, then

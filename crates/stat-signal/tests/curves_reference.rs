@@ -44,6 +44,7 @@ fn indices(v: &JsonValue, k: &str) -> Vec<usize> {
 fn close(ours: &[f64], theirs: &[f64], tol: f64, what: &str) {
     assert_eq!(ours.len(), theirs.len(), "{what}: lengths");
     let scale = theirs.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+    stat_core::accuracy::record_values(file!(), what, ours, theirs, tol * scale);
     for (i, (a, b)) in ours.iter().zip(theirs).enumerate() {
         assert!((a - b).abs() <= tol * scale, "{what}[{i}]: {a} vs {b}");
     }

@@ -325,6 +325,9 @@ impl CompetingRisksAnalysis {
         let mut labels: Vec<String> = usable.iter().map(|u| u.4.clone()).collect();
         labels.sort_by(|a, b| natural_order(a, b));
         labels.dedup();
+        let number: std::collections::HashMap<&str, usize> =
+            labels.iter().enumerate().map(|(k, l)| (l.as_str(), k)).collect();
+        let group_index: Vec<usize> = usable.iter().map(|u| number.get(u.4.as_str()).copied().unwrap_or(0)).collect();
         let obs_of = |u: &UsableRow| CompetingObservation {
             time: u.1,
             cause: u.2.as_ref().and_then(|c| causes.iter().position(|x| x == c)),
@@ -332,9 +335,14 @@ impl CompetingRisksAnalysis {
         };
         let groups = labels
             .iter()
-            .map(|label| {
-                let rows: Vec<(usize, CompetingObservation)> =
-                    usable.iter().filter(|u| u.4 == *label).map(|u| (u.0, obs_of(u))).collect();
+            .enumerate()
+            .map(|(k, label)| {
+                let rows: Vec<(usize, CompetingObservation)> = usable
+                    .iter()
+                    .zip(&group_index)
+                    .filter(|&(_, &g)| g == k)
+                    .map(|(u, _)| (u.0, obs_of(u)))
+                    .collect();
                 let obs: Vec<CompetingObservation> = rows.iter().map(|r| r.1).collect();
                 let name = if label.is_empty() { String::new() } else { format!("{label}: ") };
                 let incidence = aalen_johansen(&obs, causes.len()).map_err(|e| invalid(format!("{name}{e}")))?;
@@ -343,8 +351,6 @@ impl CompetingRisksAnalysis {
             .collect::<Result<Vec<_>>>()?;
         let all_obs: Vec<CompetingObservation> = usable.iter().map(obs_of).collect();
         let gray = if groups.len() >= 2 {
-            let group_index: Vec<usize> =
-                usable.iter().map(|u| labels.iter().position(|l| *l == u.4).unwrap_or(0)).collect();
             (0..causes.len())
                 .map(|j| gray_test(&all_obs, &group_index, groups.len(), j).map_err(|e| e.to_string()))
                 .collect()
@@ -508,10 +514,17 @@ impl CompetingRisksAnalysis {
     }
 
     fn incidence_plot(&self) -> ReportSection {
+        use crate::report::LinePattern;
+        const GROUP_PATTERNS: [LinePattern; 4] =
+            [LinePattern::Solid, LinePattern::Dashed, LinePattern::Dotted, LinePattern::DashDot];
         let k = self.causes.len();
         let stacked = self.request.stacked;
         let (mut curves, mut points, mut censored, mut membership) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for g in &self.groups {
+        // With groups, each cause keeps one colour (all causes the next)
+        // and each group its own line pattern.
+        let mut styles = Vec::new();
+        for (gi, g) in self.groups.iter().enumerate() {
+            let pattern = GROUP_PATTERNS[gi % GROUP_PATTERNS.len()];
             let base = curves.len();
             let aj = &g.incidence;
             for (j, cause) in self.causes.iter().enumerate() {
@@ -528,6 +541,7 @@ impl CompetingRisksAnalysis {
                     band,
                     fitted: Vec::new(),
                 });
+                styles.push((j, pattern));
             }
             // The all-causes curve (1 − Ŝ), which is the top stacked curve.
             let all_index = if stacked {
@@ -547,6 +561,7 @@ impl CompetingRisksAnalysis {
                     band: Vec::new(),
                     fitted: Vec::new(),
                 });
+                styles.push((k, pattern));
                 base + k
             };
             for &(row, o) in &g.rows {
@@ -587,6 +602,7 @@ impl CompetingRisksAnalysis {
                 membership,
                 estimate: None,
                 risk_table: None,
+                styles: if self.grouped() { styles } else { Vec::new() },
             })),
         )
     }
@@ -737,6 +753,7 @@ impl CompetingRisksAnalysis {
                 membership: Vec::new(),
                 estimate: None,
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }
@@ -861,10 +878,12 @@ impl CompetingRisksAnalysis {
             fitted: vec![("Series system fit".to_owned(), LinePattern::Solid, system_line)],
         });
         let (mut points, mut censored, mut membership) = (Vec::new(), Vec::new(), Vec::new());
+        let lookups: Vec<_> = estimates.iter().map(|e| e.as_ref().map(NonparametricEstimate::lookup)).collect();
+        let system_lookup = system_np.as_ref().map(NonparametricEstimate::lookup);
         for &(row, o) in &all {
             let (curve, est) = match o.cause {
-                Some(j) => (j, estimates[j].as_ref()),
-                None => (system_index, system_np.as_ref()),
+                Some(j) => (j, lookups[j].as_ref()),
+                None => (system_index, system_lookup.as_ref()),
             };
             let y = est.and_then(|e| e.cdf_at(o.time)).unwrap_or(f64::NAN);
             if y.is_finite() {
@@ -890,6 +909,7 @@ impl CompetingRisksAnalysis {
                 membership,
                 estimate: None,
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }

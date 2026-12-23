@@ -840,6 +840,26 @@ impl SurfaceModel for TreeAnalysis {
             .collect()
     }
 
+    fn tree_shapley(&self, points: &[Vec<TermValue>]) -> Option<crate::model_explanation::TreeShapley> {
+        let p = self.predictors.len();
+        let mut expected = f64::NAN;
+        let values = points
+            .iter()
+            .map(|s| {
+                let (phi, e) = stat_predictive::explain::cart_tree_shap(
+                    &self.tree,
+                    self.alpha,
+                    self.profile_class,
+                    &|j| s.get(j).map_or(Value::Missing, |v| self.value_of(j, v)),
+                    p,
+                );
+                expected = e;
+                phi
+            })
+            .collect();
+        Some(crate::model_explanation::TreeShapley { values, expected, scale: None })
+    }
+
     fn profile_note(&self) -> Option<String> {
         Some(format!(
             "Predictions of the kept tree, which change in steps at its split points; no confidence bands.{}",

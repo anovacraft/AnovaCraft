@@ -53,6 +53,21 @@ fn workbook_table_is_picked_in_the_preview() {
     assert_eq!(doc.table.name(), "shift_weights_report \u{2013} Line 1");
 }
 
+/// With one setting for every chosen sheet, a sheet ticked after the
+/// setting changed takes it too.
+#[test]
+fn a_sheet_ticked_later_takes_the_shared_settings() {
+    let mut gui = Gui::start();
+    gui.perform(Action::OpenPaths(vec![report_workbook()]));
+    gui.click("Open sheet Line 2");
+    gui.choose(SHIFTS, 0, "Row of column names");
+    gui.click("Row 2, column 1");
+    assert_eq!(gui.app().open_data[0].block_of(0).header_row, Some(2));
+    assert_ne!(gui.app().open_data[0].block_of(1).header_row, Some(2), "not ticked: left alone");
+    gui.click("Open sheet Line 2");
+    assert_eq!(gui.app().open_data[0].block_of(1), gui.app().open_data[0].block_of(0));
+}
+
 /// The two sheets of the report stack into one table with a column of sheet
 /// names.
 #[test]

@@ -17,7 +17,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
     let icon = manifest_dir.join("assets").join("icon.ico");
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_owned());
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".to_owned());
     let numeric: Vec<u32> = version.split(['.', '-']).filter_map(|p| p.parse().ok()).take(3).collect();
     let (major, minor, patch) = (
         numeric.first().copied().unwrap_or(0),

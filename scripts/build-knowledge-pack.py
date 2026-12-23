@@ -26,6 +26,7 @@ Run it after documentation or public API changes; it needs only Python 3.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -51,12 +52,15 @@ def read(path: Path) -> str:
 
 
 def git_head() -> str:
+    # A release export is built outside any checkout and names its release instead.
+    if os.environ.get("KNOWLEDGE_PACK_REVISION"):
+        return os.environ["KNOWLEDGE_PACK_REVISION"]
     try:
-        return subprocess.run(
+        return "commit " + subprocess.run(
             ["git", "log", "-1", "--format=%h (%cs)"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+        return "commit unknown"
 
 
 def demote(text: str, levels: int) -> str:
@@ -143,15 +147,29 @@ def first_sentence(doc: list[str]) -> str:
 def module_summary(path: Path) -> tuple[str, list[tuple[str, str, str]]]:
     """Module docs (`//!`) and top-level public items with their first doc sentence."""
     module_doc, items, doc = [], [], []
-    in_tests = False
+    # `#[cfg(test)]` at the top level hides only the item it is attached to
+    # (a `mod tests;` line, or a block up to its closing brace), not the rest
+    # of the file.
+    test_item = False
+    depth = 0
     for raw in read(path).splitlines():
         line = raw.rstrip()
+        if depth > 0:
+            depth += line.count("{") - line.count("}")
+            continue
         if line.startswith("//!"):
             module_doc.append(line[3:][1:] if line[3:].startswith(" ") else line[3:])
             continue
         if line.startswith("#[cfg(test)]"):
-            in_tests = True
-        if in_tests:
+            test_item = True
+            doc = []
+            continue
+        if test_item:
+            if not line or line.startswith("#[") or line.startswith("//"):
+                continue
+            test_item = False
+            depth = max(line.count("{") - line.count("}"), 0)
+            doc = []
             continue
         if line.startswith("///"):
             doc.append(line[3:])
@@ -338,9 +356,8 @@ def development() -> str:
         "- Pull requests use `.github/pull_request_template.md` and are merged with a merge commit."
     )
     parts.append("## Project rules (CLAUDE.md)\n\n" + demote(claude, 2))
-    for _, path in book_pages(ROOT / "docs/manual"):
-        if "maintaining" in path.parts:
-            parts.append(demote(unlink(strip_images(read(path))), 1))
+    for path in sorted((ROOT / "docs/developer").glob("*.md")):
+        parts.append(demote(unlink(strip_images(read(path))), 1))
     parts.append(demote(unlink(read(ROOT / "ROADMAP.md")), 1))
     pending = ROOT / "docs/pending-ui.md"
     if pending.exists():
@@ -451,7 +468,7 @@ def build() -> dict[str, str]:
         "experiments, quality and reliability tools, time series and text analysis, with linked interactive "
         "plots and Rhai scripting.",
         "",
-        f"Knowledge pack built from {REPO_URL} at commit {git_head()}. Give an assistant all eight files below "
+        f"Knowledge pack built from {REPO_URL} at {git_head()}. Give an assistant all eight files below "
         f"(about {total // 1000}k words without the essentials file), or only `00-essentials.md` "
         f"(about {words(files['00-essentials.md']) // 1000}k words) when it accepts less. Ask it to answer from "
         "these files.",
@@ -500,7 +517,7 @@ def main() -> None:
         stale = [n for n, t in files.items() if not (OUT / n).exists() or read(OUT / n) != t]
         # The commit line in llms.txt always differs after a new commit; compare it without that line.
         if "llms.txt" in stale and (OUT / "llms.txt").exists():
-            strip = lambda s: re.sub(r"at commit .*?\. Give", "Give", s)
+            strip = lambda s: re.sub(r"at (?:commit|release) .*?\. Give", "Give", s)
             if strip(read(OUT / "llms.txt")) == strip(files["llms.txt"]):
                 stale.remove("llms.txt")
         if stale:

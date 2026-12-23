@@ -37,7 +37,7 @@
 //! of the edge value, filters forwards, then backwards, and trims the
 //! padding (Gustafsson 1996, *IEEE Trans. Signal Processing* 44(4); the
 //! conventions of SciPy's `sosfiltfilt` and `filtfilt`, which
-//! `tests/filter_reference.rs` checks).
+//! `tests/reference.rs` checks).
 //!
 //! # FIR design
 //! The windowed-sinc method: the ideal impulse response
@@ -703,8 +703,11 @@ pub fn design_iir(family: IirFamily, order: usize, band: Band, sampling_rate: f6
             elliptic_prototype(order, rp, rs)
         }
     };
-    let fs = sampling_rate;
-    let warp = |f: f64| 2.0 * fs * (PI * f / fs).tan();
+    // Designed at a sampling rate of 1 (frequencies in cycles per sample):
+    // the digital filter is the same, and products over 60 poles of size
+    // 2·fs no longer overflow at megahertz rates.
+    let fs = 1.0;
+    let warp = |f: f64| 2.0 * (PI * f / sampling_rate).tan();
     let analog = match band {
         Band::Lowpass(f) => lp2lp(proto, warp(f)),
         Band::Highpass(f) => lp2hp(proto, warp(f)),
@@ -798,7 +801,37 @@ pub fn fir_filter(b: &[f64], x: &[f64]) -> Vec<f64> {
     fir_filter_from(b, x, None)
 }
 
+/// Above this many multiply–adds (rows × taps), with at least
+/// [`FIR_FFT_MIN_TAPS`] taps, FIR filtering goes through the FFT.
+const FIR_FFT_WORK: usize = 1 << 22;
+/// Fewest taps for the FFT route (short filters are faster summed).
+const FIR_FFT_MIN_TAPS: usize = 64;
+
 fn fir_filter_from(b: &[f64], x: &[f64], zi: Option<(&[f64], f64)>) -> Vec<f64> {
+    let n = x.len();
+    let fft_route = b.len() >= FIR_FFT_MIN_TAPS && n.saturating_mul(b.len()) > FIR_FFT_WORK;
+    let mut y = match fft_route.then(|| {
+        crate::convolve::convolve(x, b, crate::convolve::ConvolutionMode::Full, crate::convolve::ConvolutionMethod::Fft)
+    }) {
+        // The first n terms of the full convolution are the causal output.
+        Some(Ok(mut full)) => {
+            full.truncate(n);
+            full
+        }
+        _ => fir_direct(b, x),
+    };
+    if let Some((z, scale)) = zi {
+        // The state of a filter that has seen a constant `scale` forever adds
+        // z[t]·scale to the first outputs.
+        for (t, &zt) in z.iter().enumerate().take(n) {
+            y[t] += zt * scale;
+        }
+    }
+    y
+}
+
+/// Direct causal FIR sums, `O(rows × taps)`.
+fn fir_direct(b: &[f64], x: &[f64]) -> Vec<f64> {
     let n = x.len();
     let mut y = vec![0.0; n];
     for t in 0..n {
@@ -807,13 +840,6 @@ fn fir_filter_from(b: &[f64], x: &[f64], zi: Option<(&[f64], f64)>) -> Vec<f64> 
             s += bj * x[t - j];
         }
         y[t] = s;
-    }
-    if let Some((z, scale)) = zi {
-        // The state of a filter that has seen a constant `scale` forever adds
-        // z[t]·scale to the first outputs.
-        for (t, &zt) in z.iter().enumerate().take(n) {
-            y[t] += zt * scale;
-        }
     }
     y
 }
@@ -919,6 +945,22 @@ pub fn fft_filter(x: &[f64], band: Band, shape: FftFilterShape, sampling_rate: f
 mod tests {
     use super::*;
 
+    /// Long filters on long signals go through the FFT and give the direct
+    /// sums to rounding.
+    #[test]
+    fn long_fir_filters_use_the_fft() {
+        let n = 200_000;
+        let x: Vec<f64> = (0..n).map(|i| (i as f64 * 0.013).sin() + 0.3 * ((i * 7919) % 101) as f64 / 101.0).collect();
+        let b = design_fir(801, Band::Lowpass(0.05), Window::Hamming, 1.0).unwrap();
+        let start = std::time::Instant::now();
+        let fast = fir_filter(&b, &x);
+        let elapsed = start.elapsed();
+        let direct = fir_direct(&b, &x);
+        let worst = fast.iter().zip(&direct).map(|(a, d)| (a - d).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-12, "{worst}");
+        assert!(elapsed.as_secs_f64() < 0.5, "{elapsed:?}");
+    }
+
     #[test]
     fn butterworth_lowpass_has_unit_dc_gain_and_minus_3db_at_cutoff() {
         for order in 1..=8 {
@@ -928,6 +970,21 @@ mod tests {
             // 10 Hz is grid point 200 of 1000 over 0..50 Hz.
             assert!((r.magnitude_db[200] + 3.0103).abs() < 1e-3, "order {order}");
         }
+    }
+
+    /// An order-25 band-pass at 1 GHz is the same filter as at 1 Hz with the
+    /// band scaled (poles in rad/s at 1 GHz overflowed to a gain of 0 or NaN).
+    #[test]
+    fn high_sampling_rates_give_the_same_filter() {
+        let at = |fs: f64| design_iir(IirFamily::Butterworth, 25, Band::Bandpass(0.1 * fs, 0.2 * fs), fs).unwrap();
+        let (unit, giga) = (at(1.0), at(1e9));
+        for (a, b) in unit.sections.iter().zip(&giga.sections) {
+            for (x, y) in a.iter().zip(b) {
+                assert!(y.is_finite() && (x - y).abs() <= 1e-9 * (1.0 + x.abs()), "{a:?} vs {b:?}");
+            }
+        }
+        let r = giga.frequency_response(1000, 1e9);
+        assert!((r.magnitude[300] - 1.0).abs() < 1e-6, "{}", r.magnitude[300]);
     }
 
     #[test]

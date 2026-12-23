@@ -235,7 +235,9 @@ impl Response {
         if classes.len() < 2 {
             return Err(invalid(format!("the response {:?} needs at least two classes", c.name)));
         }
-        let codes = labels.iter().map(|l| classes.iter().position(|k| k == l)).collect();
+        let index: std::collections::HashMap<&str, usize> =
+            classes.iter().enumerate().map(|(k, c)| (c.as_str(), k)).collect();
+        let codes = labels.iter().map(|l| index.get(l.as_str()).copied()).collect();
         Ok(Self::Categorical { classes, codes })
     }
 
@@ -350,7 +352,8 @@ impl FeatureSet {
                         train.iter().map(|&r| labels[r].clone()).filter(|l| !l.trim().is_empty()).collect();
                     levels.sort_by(|a, b| natural_order(a, b));
                     levels.dedup();
-                    let codes: Vec<Option<usize>> = labels.iter().map(|l| levels.iter().position(|k| k == l)).collect();
+                    let index = crate::level_index::positions(&levels);
+                    let codes: Vec<Option<usize>> = labels.iter().map(|l| index.get(l.as_str()).copied()).collect();
                     let mut counts = vec![0usize; levels.len()];
                     for &r in train {
                         if let Some(k) = codes[r] {

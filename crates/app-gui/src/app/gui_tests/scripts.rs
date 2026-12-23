@@ -26,3 +26,20 @@ fn closing_the_script_window_mid_question_does_not_block_quitting() {
     gui.click("Don't Save");
     assert!(gui.app().quit_confirmed);
 }
+
+/// "Don't Save" before opening another script, then cancelling the file
+/// picker, keeps the script marked as unsaved.
+#[test]
+fn dont_save_then_cancelling_open_keeps_the_changes_unsaved() {
+    let mut gui = Gui::start();
+    gui.menu(&["Scripts", "Script window"]);
+    gui.harness.get_by_role(Role::MultilineTextInput).type_text("print(1);");
+    gui.run();
+    let open = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("Open…");
+    gui.harness.get_all_by(open).last().expect("the Script window's Open…").simulate_click();
+    gui.run();
+    assert!(gui.shows("Save the changes to this script before opening another script?"));
+    crate::file_io::test_save_answer::set(None);
+    gui.click("Don't Save");
+    assert!(gui.app().script.is_modified());
+}

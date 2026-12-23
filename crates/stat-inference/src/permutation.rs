@@ -26,7 +26,9 @@
 //! arrangement counted as one more (Davison & Hinkley 1997, eq. 4.11; Phipson
 //! & Smyth 2010) — never zero, and a valid test. The two-sided p-value is
 //! twice the smaller tail, capped at 1. Values within `10⁻⁹` of the data's
-//! scale of the observed statistic count as equal to it, so arrangements that
+//! spread (two-sample data are taken about their pooled mean, so an offset
+//! such as a date's does not count) or of the observed statistic count as
+//! equal to it, so arrangements that
 //! give the observed value in exact arithmetic are not lost to rounding.
 //!
 //! Random arrangement `b` is drawn by a generator seeded with
@@ -221,6 +223,12 @@ pub fn two_groups(
     }
     check_finite(first, "first sample")?;
     check_finite(second, "second sample")?;
+    // Both statistics are unchanged by a shift: work about the pooled mean, so
+    // that the tolerance for ties follows the data's spread, not an offset
+    // such as the 1.7·10⁹ seconds of a date-time.
+    let center = mean(&first.iter().chain(second).copied().collect::<Vec<f64>>());
+    let first: &[f64] = &first.iter().map(|v| v - center).collect::<Vec<f64>>();
+    let second: &[f64] = &second.iter().map(|v| v - center).collect::<Vec<f64>>();
     let pooled: Vec<f64> = first.iter().chain(second).copied().collect();
     let (n, n1) = (pooled.len(), first.len());
     let total: f64 = pooled.iter().sum();
@@ -275,7 +283,10 @@ pub fn two_groups(
             })
             .collect()
     };
-    Ok(finish(statistic.label(), observed, null_values, exact, arrangements, max_abs(&pooled), options.alternative))
+    // Ties are judged on the spread, but no finer than the rounding the
+    // values carried at their original size (64 ulps of the centre).
+    let scale = max_abs(&pooled).max(64.0 * f64::EPSILON * center.abs() / 1e-9);
+    Ok(finish(statistic.label(), observed, null_values, exact, arrangements, scale, options.alternative))
 }
 
 /// Permutation (sign-flip) test of paired differences `differences`
@@ -351,7 +362,9 @@ pub fn correlation(
     let n = x.len();
     let (xc, sxx) = centered(&x);
     let (yc, syy) = centered(&y);
-    if sxx <= 0.0 || syy <= 0.0 {
+    let scale = |v: &[f64]| v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    let df = (n - 1) as f64;
+    if crate::common::no_variation(sxx / df, scale(&x)) || crate::common::no_variation(syy / df, scale(&y)) {
         return Err(invalid("a correlation needs both variables to vary"));
     }
     let norm = (sxx * syy).sqrt();
@@ -416,6 +429,32 @@ mod tests {
         assert_eq!(c.evaluated(), 24);
         // Every ordering appears once: the null distribution is symmetric about 0.
         assert!(c.null_values.iter().sum::<f64>().abs() < 1e-12);
+    }
+
+    /// Timestamps (seconds since 1970) one second apart: the tolerance for
+    /// ties follows the spread, not the offset (it was 1.7 s, which made
+    /// every arrangement a tie and p = 1).
+    #[test]
+    fn offsets_do_not_create_ties() {
+        let o = PermutationOptions::default();
+        let base = 1.7e9;
+        let a: Vec<f64> = [0.0, 0.2, 0.4].iter().map(|v| base + v).collect();
+        let b: Vec<f64> = [1.0, 1.2, 1.4, 1.6].iter().map(|v| base + v).collect();
+        let t = two_groups(&a, &b, GroupStatistic::MeanDifference, &o).unwrap();
+        let plain = two_groups(&[0.0, 0.2, 0.4], &[1.0, 1.2, 1.4, 1.6], GroupStatistic::MeanDifference, &o).unwrap();
+        assert!((t.p_value - 2.0 / 35.0).abs() < 1e-15, "{}", t.p_value);
+        assert_eq!(t.p_value, plain.p_value);
+        assert!((t.observed - plain.observed).abs() < 1e-6);
+        // {2.8, 2.3} and {2.9, 2.2} have equal sums in decimal, but not after
+        // rounding at 1.7·10⁹: still a tie.
+        let (a, b) = ([2.8, 2.3], [2.2, 1.6, 2.9]);
+        let shifted = |v: &[f64]| v.iter().map(|x| base + x).collect::<Vec<f64>>();
+        for alternative in [Alternative::Less, Alternative::Greater] {
+            let o = PermutationOptions { alternative, ..PermutationOptions::default() };
+            let plain = two_groups(&a, &b, GroupStatistic::MeanDifference, &o).unwrap();
+            let t = two_groups(&shifted(&a), &shifted(&b), GroupStatistic::MeanDifference, &o).unwrap();
+            assert_eq!(t.p_value, plain.p_value, "{alternative:?}");
+        }
     }
 
     #[test]

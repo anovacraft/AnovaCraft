@@ -1,6 +1,6 @@
 # Model: partial least squares
 
-Model ▸ Partial least squares… regresses the response on a few **factors**:
+Model ▸ Predictive models ▸ Partial least squares… regresses the response on a few **factors**:
 weighted sums of the predictors, chosen to explain both the predictors and
 the response (Wold; de Jong, 1993). It suits many strongly correlated
 predictors, such as the absorbances of a spectrum, even when there are more

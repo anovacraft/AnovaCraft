@@ -1,4 +1,4 @@
-//! Multivariate ▸ Gaussian mixture clustering…, Latent class analysis… and
+//! Multivariate ▸ Clusters ▸ Gaussian mixture clustering…, Latent class analysis… and
 //! Dimension reduction (MDS, t-SNE, UMAP)…: fill each dialog, run it, check
 //! the report, and reopen it with "Edit analysis…".
 

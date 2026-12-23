@@ -341,11 +341,10 @@ impl DoseResponseAnalysis {
         let mut segments = Vec::new();
         for e in &f.effective_doses {
             segments.push(vec![[lo, e.probability], [e.x, e.probability], [e.x, 0.0]]);
-            if let Some((l, h)) = e.fiducial {
-                if let (Some(l), Some(h)) = (scale.forward(l), scale.forward(h)) {
+            if let Some((l, h)) = e.fiducial
+                && let (Some(l), Some(h)) = (scale.forward(l), scale.forward(h)) {
                     segments.push(vec![[l, e.probability], [h, e.probability]]);
                 }
-            }
         }
         let x_label = match scale {
             DoseScale::Linear => self.dose_name.clone(),

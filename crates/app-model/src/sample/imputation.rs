@@ -1,5 +1,6 @@
 //! Sample for missing-value imputation.
 
+use stat_core::portable::PortableMath;
 use super::{Noise, Sample, col, round_to, table};
 use crate::project::SavedReport;
 use crate::{ImputationMethod, ImputationRequest};
@@ -25,7 +26,7 @@ pub fn air_quality() -> DataTable {
     let mut values: Vec<Vec<f64>> = (0..5).map(|_| Vec::with_capacity(n)).collect();
     let mut p = 0.0;
     for d in 0..n {
-        let t = 18.0 + 8.0 * (std::f64::consts::TAU * d as f64 / n as f64).sin() + 2.0 * noise.normal();
+        let t = 18.0 + 8.0 * (std::f64::consts::TAU * d as f64 / n as f64).p_sin() + 2.0 * noise.normal();
         let h = (65.0 - 1.2 * (t - 18.0) + 6.0 * noise.normal()).clamp(20.0, 100.0);
         p = 0.7 * p + noise.normal();
         let no2 = (25.0 + 8.0 * p + 3.0 * noise.normal()).max(1.0);

@@ -288,8 +288,14 @@ impl SurvivalRegressionAnalysis {
         Ok(out)
     }
 
+    /// Profiler and curve defaults: each row counts its frequency (units).
+    fn unit_defaults(&self) -> Vec<TermValue> {
+        let weights: Vec<f64> = self.observations.iter().map(|o| o.weight).collect();
+        self.data.weighted_default_settings(&self.design, Some(&weights))
+    }
+
     fn curve_settings(&self) -> Vec<CurveSetting> {
-        let defaults = self.data.default_settings(&self.design);
+        let defaults = self.unit_defaults();
         let position = self.request.curve_by.and_then(|c| self.request.predictors.iter().position(|&p| p == c));
         let Some(j) = position else {
             return vec![CurveSetting { label: "Average unit".to_owned(), settings: defaults, rows: Vec::new() }];
@@ -480,16 +486,7 @@ impl SurvivalRegressionAnalysis {
     }
 
     fn reference_levels(&self) -> String {
-        let refs: Vec<String> = self
-            .design
-            .terms()
-            .iter()
-            .filter_map(|term| match &term.kind {
-                TermKind::Categorical { levels } => Some(format!("{} = {}", term.name, levels[0])),
-                TermKind::Continuous => None,
-            })
-            .collect();
-        if refs.is_empty() { String::new() } else { format!("; reference levels: {}", refs.join(", ")) }
+        crate::linear_analysis::coding_note(&self.design)
     }
 
     fn interval_heads(&self, first: &[&str]) -> Vec<String> {
@@ -680,13 +677,14 @@ impl SurvivalRegressionAnalysis {
                 let obs: Vec<LifeObservation> = c.rows.iter().map(|&k| self.observations[k]).collect();
                 if let Ok(est) = LifeData::new(obs).and_then(|d| turnbull(&d)) {
                     steps = est.survival_polyline(start);
+                    let lookup = est.lookup();
                     for &kk in &c.rows {
                         let o = self.observations[kk];
                         let t = match o.kind() {
                             CensorKind::Exact | CensorKind::Right => o.lower,
                             CensorKind::Left | CensorKind::Interval => o.upper,
                         };
-                        if let Some(f) = est.cdf_at(t) {
+                        if let Some(f) = lookup.cdf_at(t) {
                             points.push(RowPoint { row: self.data.rows_used[kk], x: t, y: 1.0 - f });
                             censored.push(o.kind() != CensorKind::Exact);
                             membership.push(k);
@@ -721,6 +719,7 @@ impl SurvivalRegressionAnalysis {
                 membership,
                 estimate: None,
                 risk_table: None,
+                styles: Vec::new(),
             })),
         )
     }
@@ -744,11 +743,12 @@ impl SurvivalRegressionAnalysis {
         let mut points = Vec::new();
         let mut top = 0.0_f64;
         if let Ok(est) = LifeData::new(obs.clone()).and_then(|d| turnbull(&d)) {
+            let lookup = est.lookup();
             for (k, o) in obs.iter().enumerate() {
                 if !o.upper.is_finite() {
                     continue;
                 }
-                if let Some(f) = est.cdf_at(o.upper).filter(|f| *f < 1.0) {
+                if let Some(f) = lookup.cdf_at(o.upper).filter(|f| *f < 1.0) {
                     let y = -(1.0 - f).ln();
                     points.push(RowPoint { row: self.data.rows_used[k], x: o.upper, y });
                     top = top.max(o.upper).max(y);
@@ -824,7 +824,7 @@ impl crate::surface_profiler::SurfaceModel for SurvivalRegressionAnalysis {
     }
 
     fn default_profile_settings(&self) -> Vec<TermValue> {
-        self.data.default_settings(&self.design)
+        self.unit_defaults()
     }
 
     fn predict_settings(&self, points: &[Vec<TermValue>]) -> Result<Vec<f64>> {
@@ -1025,6 +1025,18 @@ mod tests {
         assert!(p.curves.iter().all(|c| !c.steps.is_empty() && !c.fitted.is_empty()));
         let cols = a.saveable_columns();
         assert_eq!(cols.len(), 2);
+        // The average unit weights each row by its units (fix-plan D32,
+        // 643): the default temperature is the units-weighted mean.
+        let (temp, units) = (col(&t, "Temperature (°C)"), col(&t, "Units"));
+        let num = |j: usize, r: usize| t.column(j).unwrap().as_numeric().unwrap()[r];
+        let (mut sum, mut n) = (0.0, 0.0);
+        for &r in &a.data.rows_used {
+            sum += num(units, r) * num(temp, r);
+            n += num(units, r);
+        }
+        use crate::surface_profiler::SurfaceModel;
+        let TermValue::Number(x) = a.default_profile_settings()[0] else { panic!() };
+        assert!((x - sum / n).abs() < 1e-9, "{x} vs {}", sum / n);
     }
 
     #[test]

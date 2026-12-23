@@ -257,7 +257,12 @@ impl MixtureDesignDialog {
             );
         });
         if vertices {
-            kit::note(ui, "Bounds are in the units chosen under \"Components as\" in More options.");
+            let units = match self.total {
+                TotalChoice::Proportions => "proportions (sum 1)".to_owned(),
+                TotalChoice::Percent => "percentages (sum 100)".to_owned(),
+                TotalChoice::Amount => format!("amounts summing to {}", self.amount),
+            };
+            kit::note(ui, &format!("Bounds are in {units}; change this under Components as in More options."));
         }
         ui.separator();
 
@@ -269,16 +274,16 @@ impl MixtureDesignDialog {
                 ui.radio_value(&mut self.vertex_centroids, 1, "edges");
                 ui.radio_value(&mut self.vertex_centroids, 2, "edges and faces");
             });
-            ui.checkbox(&mut self.overall_centroid, "Add the overall centroid (the average of the vertices)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.overall_centroid, "Add the overall centroid (the average of the vertices)"));
         } else if self.choice == DesignChoice::Lattice {
             ui.horizontal(|ui| {
                 ui.label("Lattice degree m:");
                 ui.add(egui::DragValue::new(&mut self.degree).range(1..=6));
                 ui.label(RichText::new(format!("(steps of 1/{})", self.degree)).weak());
             });
-            ui.checkbox(&mut self.add_centroid, "Add the overall centroid (equal parts of every component)");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.add_centroid, "Add the overall centroid (equal parts of every component)"));
         }
-        ui.checkbox(&mut self.axial, "Add axial check blends (interior points for testing the model's fit)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.axial, "Add axial check blends (interior points for testing the model's fit)"));
         ui.horizontal(|ui| {
             ui.label("Replicates:");
             ui.add(egui::DragValue::new(&mut self.replicates).range(1..=MAX_MIXTURE_REPLICATES));
@@ -298,7 +303,7 @@ impl MixtureDesignDialog {
                 );
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.randomize, "Randomize run order, seed");
+                ui.add(crate::dialog_kit::CheckBox::new(&mut self.randomize, "Randomize run order, seed"));
                 ui.add_enabled(self.randomize, crate::dialog_kit::seed_value(&mut self.random_seed));
             });
             ui.horizontal(|ui| {

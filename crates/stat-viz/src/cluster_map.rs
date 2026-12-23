@@ -255,13 +255,21 @@ pub fn build_cluster_map_frame(
             });
         }
     }
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     if n_r > MAX_ROW_LABELS {
         notes.push(format!("Row labels are left out above {MAX_ROW_LABELS} rows; hover the cells to read them."));
     }
     let linkage = settings.linkage.label();
     let what = if settings.standardize { "standardized values" } else { "values" };
-    notes.push(format!("Rows and columns clustered by {linkage} linkage on Euclidean distances of the {what}."));
+    let clustered = match (settings.cluster_rows, settings.cluster_columns) {
+        (true, true) => Some("Rows and columns"),
+        (true, false) => Some("Rows"),
+        (false, true) => Some("Columns"),
+        (false, false) => None,
+    };
+    if let Some(which) = clustered {
+        notes.push(format!("{which} clustered by {linkage} linkage on Euclidean distances of the {what}."));
+    }
     let geometry = ClusterMapGeometry {
         columns: column_order.iter().map(|&j| columns[j].clone()).collect(),
         rows: display_rows,
@@ -297,6 +305,7 @@ pub fn build_cluster_map_frame(
         notes,
         pages: rs.pages,
         page: rs.page,
+        shares: None,
     })
 }
 
@@ -416,6 +425,23 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    /// The note names only what was clustered.
+    #[test]
+    fn the_note_names_what_was_clustered() {
+        let t = table();
+        let state = RowStateManager::new(6);
+        let plan = EncodingPlan { x: vec!["a".into(), "c".into(), "b".into()], ..Default::default() };
+        let note = |rows: bool, columns: bool| {
+            let settings = ClusterMapSettings { cluster_rows: rows, cluster_columns: columns, ..ClusterMapSettings::default() };
+            let f = build_cluster_map_frame(&t, &state, &plan, &FrameOptions::default(), settings).unwrap();
+            f.notes.into_iter().find(|n| n.contains("clustered by"))
+        };
+        assert!(note(true, true).unwrap().starts_with("Rows and columns"));
+        assert!(note(false, true).unwrap().starts_with("Columns clustered"));
+        assert!(note(true, false).unwrap().starts_with("Rows clustered"));
+        assert_eq!(note(false, false), None);
     }
 
     #[test]

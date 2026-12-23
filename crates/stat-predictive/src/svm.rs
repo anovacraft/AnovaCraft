@@ -175,6 +175,9 @@ fn solve(kernel: &mut KernelRows<'_>, point: &[usize], y: &[f64], p: &[f64], c: 
     let mut iterations = 0;
     let mut converged = false;
     while iterations < max_iter {
+        if iterations % 1024 == 0 && crate::cancelled() {
+            break;
+        }
         // i: the most violating variable among those that can move up.
         let mut gmax = f64::NEG_INFINITY;
         let mut i = usize::MAX;
@@ -396,6 +399,7 @@ pub fn fit_svc(x: &[&[f64]], positive: &[bool], cost: f64, kernel: Kernel, optio
     let point: Vec<usize> = (0..n).collect();
     let mut rows = KernelRows::new(x, kernel, options.cache_entries);
     let s = solve(&mut rows, &point, &y, &vec![-1.0; n], cost, options);
+    stat_core::interrupt::check()?;
     let coef: Vec<f64> = (0..n).map(|i| y[i] * s.alpha[i]).collect();
     Ok(SvmMachine::from_coefficients(x, kernel, &coef, cost, &s))
 }
@@ -426,6 +430,7 @@ pub fn fit_svr(
     let p: Vec<f64> = (0..2 * n).map(|t| if t < n { epsilon - z[t] } else { epsilon + z[t - n] }).collect();
     let mut rows = KernelRows::new(x, kernel, options.cache_entries);
     let s = solve(&mut rows, &point, &y, &p, cost, options);
+    stat_core::interrupt::check()?;
     let coef: Vec<f64> = (0..n).map(|i| s.alpha[i] - s.alpha[i + n]).collect();
     Ok(SvmMachine::from_coefficients(x, kernel, &coef, cost, &s))
 }
@@ -666,9 +671,10 @@ pub fn fit_classifier(
     }
     let pairs: Vec<(usize, usize)> =
         present.iter().enumerate().flat_map(|(a, &i)| present[a + 1..].iter().map(move |&j| (i, j))).collect();
+    let interrupt = stat_core::interrupt::current();
     let fitted: Vec<Result<PairMachine>> = pairs
         .par_iter()
-        .map(|&(first, second)| {
+        .map(|&(first, second)| crate::within(&interrupt, || {
             let rows: Vec<usize> = (0..x.len()).filter(|&r| class[r] == first || class[r] == second).collect();
             let px: Vec<&[f64]> = rows.iter().map(|&r| x[r]).collect();
             let pos: Vec<bool> = rows.iter().map(|&r| class[r] == first).collect();
@@ -690,7 +696,7 @@ pub fn fit_classifier(
                 fit_platt(&decision, &pos)
             });
             Ok(PairMachine { first, second, machine, platt, constant })
-        })
+        }))
         .collect();
     let pairs = fitted.into_iter().collect::<Result<Vec<_>>>()?;
     let support_vectors = {
@@ -782,6 +788,13 @@ fn held_out_loss(
     Ok(match task {
         SvmTask::Classification { class, classes } => {
             let ty: Vec<usize> = train.iter().map(|&i| class[i]).collect();
+            // A fold whose training rows hold a single class (a rare class
+            // can fall wholly into one fold) predicts that class.
+            if let Some(&only) = ty.first()
+                && ty.iter().all(|&c| c == only)
+            {
+                return Ok(valid.iter().filter(|&&i| class[i] != only).count() as f64);
+            }
             let m = fit_classifier(&tx, &ty, *classes, cost, kernel, None, options)?;
             valid.iter().filter(|&&i| m.vote(x[i]) != class[i]).count() as f64
         }
@@ -797,9 +810,11 @@ fn held_out_loss(
 /// rate (by vote) or mean squared error, on the validation points or over
 /// the folds. Candidates are fitted in parallel.
 ///
+/// A fold whose training points hold a single class predicts that class
+/// for its held-out points.
+///
 /// # Errors
-/// An empty split, or a fit that fails (for example a fold whose training
-/// points hold a single class).
+/// An empty split, or a fit that fails.
 pub fn tune(
     x: &[&[f64]],
     task: &SvmTask,
@@ -825,14 +840,17 @@ pub fn tune(
     if measured == 0 || pieces.iter().any(|(t, _)| t.is_empty()) {
         return Err(invalid("tuning needs rows to fit and rows to measure"));
     }
+    let interrupt = stat_core::interrupt::current();
     candidates
         .par_iter()
         .map(|&(kernel, cost)| {
-            let mut total = 0.0;
-            for (t, v) in &pieces {
-                total += held_out_loss(x, task, t, v, kernel, cost, options)?;
-            }
-            Ok(total / measured as f64)
+            crate::within(&interrupt, || {
+                let mut total = 0.0;
+                for (t, v) in &pieces {
+                    total += held_out_loss(x, task, t, v, kernel, cost, options)?;
+                }
+                Ok(total / measured as f64)
+            })
         })
         .collect()
 }
@@ -985,6 +1003,13 @@ mod tests {
         let cand = [(Kernel::Rbf { gamma: 0.5 }, 1e-3), (Kernel::Rbf { gamma: 0.5 }, 1.0)];
         let e = tune(&refs(&x), &task, &cand, &TuningSplit::Folds(folds), &opts).unwrap();
         assert!(e[1] < e[0] && e[1] < 0.2, "{e:?}");
+        // A fold holding the only row of a class leaves a single class to
+        // train on: that fold predicts it instead of failing (fix-plan D32,
+        // 642).
+        let two = SvmTask::Classification { class: (0..10).map(|i| usize::from(i == 0)).collect(), classes: 2 };
+        let fold: Vec<usize> = (0..10).map(|i| i % 2).collect();
+        let e = tune(&refs(&x[..10]), &two, &cand, &TuningSplit::Folds(fold), &opts).unwrap();
+        assert!(e.iter().all(|v| v.is_finite()), "{e:?}");
         // Errors.
         assert!(fit_svc(&refs(&x[..2]), &[true, true], 1.0, Kernel::Linear, &opts).is_err());
         assert!(fit_svc(&refs(&x[..2]), &[true, false], 0.0, Kernel::Linear, &opts).is_err());

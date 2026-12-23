@@ -1,4 +1,4 @@
-//! Dialog for Reliability ▸ Competing risks…: a time column, a cause (failure
+//! Dialog for Reliability ▸ Life data ▸ Competing risks…: a time column, a cause (failure
 //! mode) column with the value meaning "censored", optional group, frequency
 //! and covariate columns, and the display and model settings.
 
@@ -7,7 +7,6 @@ use app_model::{CompetingRisksRequest, SavedReport};
 use eframe::egui;
 use stat_core::distribution_fit::FitFamily;
 use stat_data::DataTable;
-use stat_data::natural_order;
 
 use crate::dialog_kit::{self as kit, Readiness};
 
@@ -58,10 +57,12 @@ impl Default for CompetingRisksDialog {
 
 /// The distinct non-empty values of a column, in natural order (at most 60).
 fn distinct_values(table: &DataTable, column: usize) -> Vec<String> {
-    let Some(c) = table.column(column) else { return Vec::new() };
-    let mut values: Vec<String> =
-        (0..table.n_rows()).map(|r| c.level_text(r).trim().to_owned()).filter(|v| !v.is_empty()).collect();
-    values.sort_by(|a, b| natural_order(a, b));
+    // Cached by table revision: the dialog asks every frame.
+    let mut values: Vec<String> = app_model::counts::column_levels(table, column)
+        .into_iter()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .collect();
     values.dedup();
     values.truncate(60);
     values
@@ -157,9 +158,9 @@ impl CompetingRisksDialog {
             ui.end_row();
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut self.stacked, "Stack the incidence curves (each band between curves is one cause)");
+        ui.add(crate::dialog_kit::CheckBox::new(&mut self.stacked, "Stack the incidence curves (each band between curves is one cause)"));
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.mode_fits, "Fit a life distribution to each failure mode:");
+            ui.add(crate::dialog_kit::CheckBox::new(&mut self.mode_fits, "Fit a life distribution to each failure mode:"));
             ui.add_enabled_ui(self.mode_fits, |ui| {
                 egui::ComboBox::from_id_salt("competing_family").selected_text(self.family.label()).show_list(
                     ui,
@@ -172,9 +173,16 @@ impl CompetingRisksDialog {
             });
         });
         let causes: Vec<String> = values.iter().filter(|v| Some(*v) != self.censor.as_ref()).cloned().collect();
+        // A ticked covariate later given a role is hidden from the list, so
+        // it is unticked too.
+        let exclude = [self.time, self.cause, self.frequency];
+        for c in exclude.into_iter().flatten() {
+            if let Some(ticked) = self.covariates.get_mut(c) {
+                *ticked = false;
+            }
+        }
         kit::more_options(ui, |ui| {
             ui.label("Covariates for subdistribution hazards regression (optional):");
-            let exclude = [self.time, self.cause, self.frequency];
             kit::column_list(ui, "competing_covariates", table, &mut self.covariates, |i| !exclude.contains(&Some(i)));
             egui::Grid::new("competing_settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Cause modelled:");
@@ -259,5 +267,37 @@ impl CompetingRisksDialog {
             ));
         }
         kit::ready(SavedReport::CompetingRisks { request }, summary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ticked covariate later chosen as the time column is unticked, so
+    /// the dialog does not complain about a role nobody can see.
+    #[test]
+    fn a_covariate_given_a_role_is_unticked() {
+        let table = DataTable::new(
+            "t",
+            vec![
+                stat_data::Column::numeric("hours", vec![10.0, 20.0, 30.0, 40.0]),
+                stat_data::Column::text("mode", vec!["A".into(), "B".into(), "A".into(), "B".into()]),
+                stat_data::Column::numeric("load", vec![1.0, 2.0, 3.0, 4.0]),
+            ],
+        )
+        .unwrap();
+        let mut dialog = CompetingRisksDialog { time: Some(2), cause: Some(1), ..Default::default() };
+        dialog.covariates = kit::mask(3, &[0]);
+        // Now the ticked column becomes the time.
+        dialog.time = Some(0);
+        let ctx = egui::Context::default();
+        let mut ready = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| ready = Some(dialog.ui(ui, &table)));
+        });
+        let ready = ready.unwrap();
+        assert!(ready.is_ok(), "{:?}", ready.err());
+        assert!(!dialog.covariates[0]);
     }
 }

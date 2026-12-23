@@ -122,4 +122,7 @@ standard build. To build with it:
 cargo run --release -p app-gui --features odbc
 ```
 
-(on macOS, `brew install unixodbc` first).
+(on macOS, `brew install unixodbc` first). Through ODBC, text longer than
+4,096 bytes in one cell is cut to that length, and a statement that returns
+several result sets gives its first (the other databases give the last one
+with columns).

@@ -33,7 +33,7 @@ use stat_data::{DataTable, JsonValue, RowStateManager, parse_json};
 use crate::dashboard::DashboardId;
 use crate::formula;
 use crate::project::{
-    ProjectFile, ProjectLayout, SavedReport, TableId, column_from_json, column_to_json, invalid, load_project_file_noting,
+    FolderItem, ProjectFile, ProjectFolder, ProjectLayout, SavedReport, TableId, column_from_json, column_to_json, invalid, load_project_file_noting,
     save_project_file,
 };
 use crate::report_transfer::{ColumnMapping, ColumnNeed, rename_all, stage};
@@ -158,6 +158,23 @@ pub fn template_text(file: &ProjectFile) -> Result<(String, Vec<String>)> {
     });
     if f.tables.is_empty() {
         return Err(invalid("the project has no table of its own to make a template from"));
+    }
+    // Dashboard tiles on a table left out are left out with it.
+    for d in &f.dashboards {
+        let dropped = d
+            .tiles
+            .iter()
+            .filter(|tile| tile.content.table().is_some_and(|t| !f.tables.iter().any(|kept| kept.id == *t)))
+            .count();
+        if dropped > 0 {
+            notes.push(format!(
+                "{dropped} tile{} of dashboard {} show{} a table the template leaves out, so {} left out too",
+                if dropped == 1 { "" } else { "s" },
+                d.name,
+                if dropped == 1 { "s" } else { "" },
+                if dropped == 1 { "it is" } else { "they are" }
+            ));
+        }
     }
     f.layout = ProjectLayout::default();
     for t in &mut f.tables {
@@ -299,9 +316,12 @@ impl ProjectTemplate {
             set_member(obj, "rows", empty_rows());
             backs.push(staged.back);
         }
-        let (mut file, notes) = load_project_file_noting(&doc.to_pretty())?;
+        let (mut file, mut notes) = load_project_file_noting(&doc.to_pretty())?;
         for (t, back) in backs.iter().enumerate() {
             rename_in_table(&mut file, t, back);
+        }
+        if file.tables.len() > 1 {
+            notes.extend(rename_shared(&mut file, &backs));
         }
         Ok((file, notes))
     }
@@ -334,25 +354,76 @@ fn rename_in_table(file: &mut ProjectFile, t: usize, back: &[(String, String)]) 
         for d in dashboards.iter_mut() {
             d.rename_column(&id, old, new);
             if only {
-                let mut scope = crate::ReportScope { filter: std::mem::take(&mut d.filters), ..Default::default() };
-                scope.rename(old, new);
-                d.filters = scope.filter;
-                for s in &mut d.switchers {
-                    for name in std::iter::once(&mut s.column).chain(&mut s.choices).chain(std::iter::once(&mut s.current)) {
-                        if name == old {
-                            new.clone_into(name);
-                        }
-                    }
-                }
+                rename_shared_names(d, old, new);
             }
         }
     });
 }
 
+/// Rename `old` to `new` in the dashboard's filters and switchers, which
+/// name columns across tables.
+fn rename_shared_names(d: &mut crate::Dashboard, old: &str, new: &str) {
+    let mut scope = crate::ReportScope { filter: std::mem::take(&mut d.filters), ..Default::default() };
+    scope.rename(old, new);
+    d.filters = scope.filter;
+    for s in &mut d.switchers {
+        for name in std::iter::once(&mut s.column).chain(&mut s.choices).chain(std::iter::once(&mut s.current)) {
+            if name == old {
+                new.clone_into(name);
+            }
+        }
+    }
+}
+
+/// With several tables, the dashboard filters and switchers follow a
+/// column renamed to the same new name in every table that maps it; a
+/// column mapped to different names keeps its name, with a note when a
+/// dashboard uses it.
+fn rename_shared(file: &mut ProjectFile, backs: &[Vec<(String, String)>]) -> Vec<String> {
+    let mut olds: Vec<&String> = backs.iter().flatten().map(|(old, _)| old).collect();
+    olds.sort();
+    olds.dedup();
+    let mut agreed = Vec::new();
+    let mut notes = Vec::new();
+    for old in olds {
+        // Each table's name for it: its rename, or the name itself where a
+        // column keeps it (such a table is in no rename list).
+        let mut news: Vec<&String> = backs
+            .iter()
+            .zip(&file.tables)
+            .filter_map(|(b, t)| {
+                b.iter().find(|(o, _)| o == old).map(|(_, n)| n).or_else(|| t.table.find(old).is_some().then_some(old))
+            })
+            .collect();
+        news.sort();
+        news.dedup();
+        if let [new] = news[..] {
+            if new != old {
+                agreed.push((old.clone(), new.clone()));
+            }
+        } else if file.dashboards.iter().any(|d| {
+            d.filters.iter().any(|f| f.column() == old.as_str())
+                || d.switchers.iter().any(|s| s.column == *old || s.choices.contains(old) || s.current == *old)
+        }) {
+            let names: Vec<&str> = news.iter().map(|n| n.as_str()).collect();
+            notes.push(format!(
+                "Dashboard filters and column pickers on “{old}” keep that name: the tables use different columns for it ({})",
+                names.join(", ")
+            ));
+        }
+    }
+    rename_all(&agreed, |old, new| {
+        for d in &mut file.dashboards {
+            rename_shared_names(d, old, new);
+        }
+    });
+    notes
+}
+
 /// One project holding every table of `files` (each usually one table built
 /// from the same template), with table and dashboard identifiers made
-/// unique and each dashboard named after its table when there are several.
-/// Scripts, notes and notebooks come from the first file.
+/// unique and each dashboard and top folder named after its table when there
+/// are several. Scripts, notes and notebooks come from the first file.
 #[must_use]
 pub fn merge_projects(files: Vec<ProjectFile>) -> ProjectFile {
     let several = files.len() > 1;
@@ -380,6 +451,15 @@ pub fn merge_projects(files: Vec<ProjectFile>) -> ProjectFile {
             }
             out.dashboards.push(d);
         }
+        // Folders follow the new identifiers; notebooks come from the first
+        // file only.
+        for mut folder in f.folders {
+            follow(&mut folder, k, &suffix);
+            if several {
+                folder.name = format!("{} — {first_name}", folder.name);
+            }
+            out.folders.push(folder);
+        }
         if k == 0 {
             out.scripts = f.scripts;
             out.notes = f.notes;
@@ -388,6 +468,22 @@ pub fn merge_projects(files: Vec<ProjectFile>) -> ProjectFile {
         }
     }
     out
+}
+
+/// `folder` with its table and dashboard identifiers passed through
+/// `suffix`, and without notebooks unless it comes from the first file.
+fn follow(folder: &mut ProjectFolder, k: usize, suffix: &dyn Fn(&str) -> String) {
+    folder.items.retain(|item| k == 0 || !matches!(item, FolderItem::Notebook(_)));
+    for item in &mut folder.items {
+        match item {
+            FolderItem::Table(t) | FolderItem::Report { table: t, .. } => *t = TableId(suffix(t.as_str())),
+            FolderItem::Dashboard(d) => *d = DashboardId(suffix(&d.0)),
+            FolderItem::Notebook(_) => {}
+        }
+    }
+    for inner in &mut folder.folders {
+        follow(inner, k, suffix);
+    }
 }
 
 #[cfg(test)]
@@ -521,16 +617,102 @@ mod tests {
                 let mut d = tensile(["Load", "Strain", "Spare"], vec![1.0 + f64::from(k), 2.0, 4.0]).tables.remove(0).table;
                 d.set_name(format!("Batch {k}"));
                 let maps = mappings(&template, std::slice::from_ref(&d));
-                template.apply(&[d], &maps).unwrap().0
+                let mut built = template.apply(&[d], &maps).unwrap().0;
+                let mut folder = ProjectFolder::new("Graphs");
+                folder.items.push(FolderItem::Report { table: TableId("table-1".into()), index: 1 });
+                built.folders.push(folder);
+                built
             })
             .collect();
         let merged = merge_projects(files);
         let ids: Vec<&str> = merged.tables.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["table-1", "table-1-2", "table-1-3"]);
         assert!(merged.tables.iter().all(|t| t.reports.len() == 2));
+        // Each file's folders come along, on its own tables.
+        let tables: Vec<&FolderItem> = merged.folders.iter().flat_map(|f| &f.items).collect();
+        assert_eq!(
+            tables,
+            ["table-1", "table-1-2", "table-1-3"].map(|t| FolderItem::Report { table: TableId(t.into()), index: 1 }).iter().collect::<Vec<_>>()
+        );
         // It saves and opens again.
         let again = crate::project::load_project_file(&save_project_file(&merged)).unwrap();
         assert_eq!(again.tables.len(), 3);
+    }
+
+    /// A two-table project whose dashboard filters on Region, a column of
+    /// both tables.
+    fn two_regions() -> ProjectFile {
+        let table = |name: &str, other: &str| {
+            let t = DataTable::new(
+                name,
+                vec![
+                    Column::text("Region", vec!["a".into(), "b".into(), "a".into()]),
+                    Column::numeric(other, vec![1.0, 2.0, 3.0]),
+                ],
+            )
+            .unwrap();
+            let mut spec = stat_viz::GraphSpec::default();
+            spec.encoding.assign(stat_viz::Role::X, "Region");
+            spec.encoding.assign(stat_viz::Role::Y, other);
+            crate::project::ProjectTable {
+                id: TableId(name.into()),
+                rows: RowStateManager::new(t.n_rows()),
+                table: t,
+                reports: vec![SavedReport::Graph { spec: Box::new(spec) }],
+                external: None,
+                lineage: None,
+            }
+        };
+        let mut d = crate::Dashboard::new(crate::DashboardId::from("d"), "D");
+        d.filters.push(stat_viz::FilterCondition::Levels { column: "Region".into(), levels: vec!["a".into()] });
+        ProjectFile {
+            tables: vec![table("one", "y"), table("two", "z")],
+            dashboards: vec![d],
+            ..ProjectFile::default()
+        }
+    }
+
+    /// Dashboard filters of a several-table template follow a column that
+    /// every table maps to the same new name, and say so when they cannot.
+    #[test]
+    fn dashboard_filters_follow_a_column_renamed_in_every_table() {
+        let (text, _) = template_text(&two_regions()).unwrap();
+        let template = ProjectTemplate::parse(&text).unwrap();
+        let build = |areas: [&str; 2]| {
+            let data: Vec<DataTable> = areas
+                .iter()
+                .zip(["y", "z"])
+                .map(|(area, other)| {
+                    DataTable::new(
+                        "new",
+                        vec![
+                            Column::text(*area, vec!["a".into(), "c".into()]),
+                            Column::numeric(other, vec![4.0, 5.0]),
+                        ],
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let mut maps = mappings(&template, &data);
+            for (m, area) in maps.iter_mut().zip(areas) {
+                for (need, chosen) in m.needs.iter().zip(&mut m.chosen) {
+                    if need.name == "Region" {
+                        *chosen = Some(area.to_owned());
+                    }
+                }
+            }
+            template.apply(&data, &maps).unwrap()
+        };
+        let (built, notes) = build(["Area", "Area"]);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(built.dashboards[0].filters[0].column(), "Area");
+        let (built, notes) = build(["Area", "Zone"]);
+        assert_eq!(built.dashboards[0].filters[0].column(), "Region");
+        assert!(notes.iter().any(|n| n.contains("“Region”")), "{notes:?}");
+        // A table that keeps the name disagrees with one that renames it.
+        let (built, notes) = build(["Area", "Region"]);
+        assert_eq!(built.dashboards[0].filters[0].column(), "Region");
+        assert!(notes.iter().any(|n| n.contains("“Region”") && n.contains("Area, Region")), "{notes:?}");
     }
 
     #[test]

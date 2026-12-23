@@ -434,60 +434,93 @@ impl ModelSearch {
         let repeats = request.repeats.clamp(1, MAX_REPEATS);
         let used: Vec<usize> = (0..table.n_rows()).filter(|&r| !states.is_excluded(r) && response.present(r)).collect();
         let jobs: Vec<(ModelKind, usize)> = kinds.iter().flat_map(|&k| (0..repeats).map(move |i| (k, i))).collect();
-        let errors: Vec<Option<f64>> = jobs
-            .par_iter()
-            .map(|&(kind, i)| {
-                let seed = request.seed.wrapping_add(i as u64);
-                let inner =
-                    ModelSearchRequest { validation: ValidationMethod::KFold { folds, seed }, seed, ..request.clone() };
-                let report = inner.model_report(kind);
-                if !request.nested {
-                    return with_model(&report, table, states, &|p, _| {
-                        p.cross_validated().and_then(|cv| repeat_error(response, cv, p.response().classes(), &used))
-                    })
-                    .ok()
-                    .flatten();
+        // Each job runs with the caller's interrupt, as the main search does:
+        // Cancel stops the repeats, and progress counts them.
+        let interrupt = stat_core::interrupt::current();
+        if let Some(i) = &interrupt {
+            i.begin(jobs.len());
+        }
+        let job = |&(kind, i): &(ModelKind, usize)| -> Option<f64> {
+            match &interrupt {
+                None => Self::repeat_one(table, states, request, response, &used, folds, kind, i),
+                Some(int) => {
+                    int.check().ok()?;
+                    let e = stat_core::interrupt::with(std::sync::Arc::clone(int), || {
+                        Self::repeat_one(table, states, request, response, &used, folds, kind, i)
+                    });
+                    int.step();
+                    e
                 }
-                // Nested: hold out each outer fold in turn.
-                let outer = stat_predictive::validation::fold_assignment(used.len(), folds, seed ^ 0x9e37_79b9).ok()?;
-                let mut pooled: Predictions = match response.classes() {
-                    Some(c) => Predictions::Probabilities(vec![vec![f64::NAN; c.len()]; table.n_rows()]),
-                    None => Predictions::Values(vec![f64::NAN; table.n_rows()]),
-                };
-                for f in 0..folds {
-                    let held: Vec<usize> = used.iter().zip(&outer).filter(|(_, k)| **k == f).map(|(r, _)| *r).collect();
-                    let mut inner_states = states.clone();
-                    inner_states.set_excluded(held.iter().copied(), true);
-                    let (pred, own) = with_model(&report, table, &inner_states, &|p, _| {
-                        (p.predictions().clone(), p.response().classes().map(<[String]>::to_vec))
-                    })
-                    .ok()?;
-                    match (&mut pooled, pred) {
-                        (Predictions::Values(all), Predictions::Values(v)) => {
-                            for &r in &held {
-                                all[r] = v[r];
-                            }
-                        }
-                        (Predictions::Probabilities(all), Predictions::Probabilities(v)) => {
-                            let (classes, own) = (response.classes()?, own?);
-                            for &r in &held {
-                                all[r] = classes
-                                    .iter()
-                                    .map(|c| own.iter().position(|o| o == c).map_or(0.0, |k| v[r][k]))
-                                    .collect();
-                            }
-                        }
-                        _ => return None,
-                    }
-                }
-                repeat_error(response, &pooled, None, &used)
-            })
-            .collect();
+            }
+        };
+        let errors: Vec<Option<f64>> = jobs.par_iter().map(job).collect();
+        if interrupt.as_ref().is_some_and(|i| i.is_cancelled()) {
+            return Err("cancelled".to_owned());
+        }
         Ok(kinds
             .iter()
             .enumerate()
             .map(|(j, &k)| (k, errors[j * repeats..(j + 1) * repeats].iter().filter_map(|e| *e).collect()))
             .collect())
+    }
+
+    /// One repeat of one kind's (nested) cross-validation error, or `None`
+    /// when its fit fails.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_one(
+        table: &DataTable,
+        states: &RowStateManager,
+        request: &ModelSearchRequest,
+        response: &Response,
+        used: &[usize],
+        folds: usize,
+        kind: ModelKind,
+        i: usize,
+    ) -> Option<f64> {
+        let seed = request.seed.wrapping_add(i as u64);
+        let inner =
+            ModelSearchRequest { validation: ValidationMethod::KFold { folds, seed }, seed, ..request.clone() };
+        let report = inner.model_report(kind);
+        if !request.nested {
+            return with_model(&report, table, states, &|p, _| {
+                p.cross_validated().and_then(|cv| repeat_error(response, cv, p.response().classes(), used))
+            })
+            .ok()
+            .flatten();
+        }
+        // Nested: hold out each outer fold in turn.
+        let outer = stat_predictive::validation::fold_assignment(used.len(), folds, seed ^ 0x9e37_79b9).ok()?;
+        let mut pooled: Predictions = match response.classes() {
+            Some(c) => Predictions::Probabilities(vec![vec![f64::NAN; c.len()]; table.n_rows()]),
+            None => Predictions::Values(vec![f64::NAN; table.n_rows()]),
+        };
+        for f in 0..folds {
+            let held: Vec<usize> = used.iter().zip(&outer).filter(|(_, k)| **k == f).map(|(r, _)| *r).collect();
+            let mut inner_states = states.clone();
+            inner_states.set_excluded(held.iter().copied(), true);
+            let (pred, own) = with_model(&report, table, &inner_states, &|p, _| {
+                (p.predictions().clone(), p.response().classes().map(<[String]>::to_vec))
+            })
+            .ok()?;
+            match (&mut pooled, pred) {
+                (Predictions::Values(all), Predictions::Values(v)) => {
+                    for &r in &held {
+                        all[r] = v[r];
+                    }
+                }
+                (Predictions::Probabilities(all), Predictions::Probabilities(v)) => {
+                    let (classes, own) = (response.classes()?, own?);
+                    for &r in &held {
+                        all[r] = classes
+                            .iter()
+                            .map(|c| own.iter().position(|o| o == c).map_or(0.0, |k| v[r][k]))
+                            .collect();
+                    }
+                }
+                _ => return None,
+            }
+        }
+        repeat_error(response, &pooled, None, used)
     }
 }
 
@@ -572,6 +605,14 @@ impl ModelSearch {
                     Outcome::Fitted { .. } => String::new(),
                 })
                 .collect();
+            if outcomes.is_empty() {
+                let names: Vec<&str> = skipped.iter().map(ModelKind::label).collect();
+                return Err(invalid(format!(
+                    "none of the chosen models applies to a {} response ({})",
+                    if categorical { "categorical" } else { "continuous" },
+                    names.join(", ")
+                )));
+            }
             return Err(invalid(format!("no model could be fitted ({})", reasons.join("; "))));
         };
         // Rank: smallest held-out RMSE, or log loss with ties by misclassification; then menu order.
@@ -599,6 +640,9 @@ impl ModelSearch {
             let ranked: Vec<ModelKind> = ranking.iter().map(|&i| outcomes[i].0).collect();
             Self::repeated(table, states, request, &response, &ranked)
         });
+        if let Some(i) = stat_core::interrupt::current() {
+            i.check()?;
+        }
         Ok(Self {
             request: request.clone(),
             response_name,
@@ -693,8 +737,8 @@ impl ModelSearch {
                 format!("{main} on the {}", self.held_out_label)
             },
         );
-        if let Some(&i) = self.ranking.first() {
-            if let (kind, Outcome::Fitted { scores, .. }) = &self.outcomes[i] {
+        if let Some(&i) = self.ranking.first()
+            && let (kind, Outcome::Fitted { scores, .. }) = &self.outcomes[i] {
                 let held = scores.held_out.map_or(String::new(), |(_, m)| format_number(m[k], 4));
                 let test = scores
                     .test
@@ -702,7 +746,6 @@ impl ModelSearch {
                 let measure = if self.categorical() { main.to_lowercase() } else { main.to_owned() };
                 row("Best model", format!("{} ({measure} {held}{test})", kind.label()));
             }
-        }
         row("Models fitted", format!("{} of {}", self.fitted().len(), self.outcomes.len()));
         for (kind, o) in &self.outcomes {
             if let Outcome::Failed(e) = o {
@@ -739,6 +782,20 @@ impl ModelSearch {
         }
         let k = self.rank_index();
         head.push(format!("{} (training)", names[k]));
+        // Models that cannot predict rows with a missing predictor are
+        // scored on fewer rows: show the counts when they differ.
+        let scored: Vec<Option<usize>> = self
+            .ranking
+            .iter()
+            .map(|&i| match &self.outcomes[i].1 {
+                Outcome::Fitted { scores, .. } => scores.held_out.map(|(n, _)| n),
+                Outcome::Failed(_) => None,
+            })
+            .collect();
+        let counts_differ = scored.iter().flatten().any(|n| Some(n) != scored.iter().flatten().next());
+        if counts_differ {
+            head.push("Rows scored (held out)".to_owned());
+        }
         head.push(String::new());
         let mut t = TextTable::new(head);
         let f = |v: f64| if v.is_finite() { format_number(v, 4) } else { "—".to_owned() };
@@ -753,12 +810,23 @@ impl ModelSearch {
                 r.extend(cells(scores.test));
             }
             r.push(scores.training.map_or("—".to_owned(), |(_, v)| f(v[k])));
+            if counts_differ {
+                r.push(scores.held_out.map_or("—".to_owned(), |(n, _)| n.to_string()));
+            }
             r.push(if rank == 0 { "◀ best".to_owned() } else { String::new() });
             t.push(r);
         }
         ReportSection {
             kind: SectionKind::ModelSearchRanking,
-            title: format!("Models Ranked by Held-out {} ({})", names[k], self.held_out_label),
+            title: if counts_differ {
+                format!(
+                    "Models Ranked by Held-out {} ({}; models scored on different numbers of rows, since some \
+                     cannot predict rows with a missing predictor)",
+                    names[k], self.held_out_label
+                )
+            } else {
+                format!("Models Ranked by Held-out {} ({})", names[k], self.held_out_label)
+            },
             content: SectionContent::Table(t),
         }
     }
@@ -832,9 +900,11 @@ impl ModelSearch {
         for (kind, errors) in rows {
             let s = repeat_summary(errors);
             let f = |v: f64| if v.is_finite() { format_number(v, 4) } else { "—".to_owned() };
+            let asked = r.repeats.clamp(1, MAX_REPEATS);
             t.push([
                 kind.label().to_owned(),
-                errors.len().to_string(),
+                // Repeats whose fit failed are left out; say so.
+                if errors.len() < asked { format!("{} of {asked}", errors.len()) } else { errors.len().to_string() },
                 f(s.mean),
                 f(s.sd),
                 f(s.interval.0),
@@ -1130,6 +1200,18 @@ mod tests {
         assert_eq!(tab.rows[0][4], format_number(lower, 4));
         assert!(sections.iter().any(|x| x.kind == SectionKind::RepeatedCrossValidationPlot));
 
+        // The repeats run under the caller's interrupt and count as its
+        // progress, so Cancel reaches them (fix-plan D28, 252).
+        let interrupt = stat_core::interrupt::Interrupt::new();
+        let again = stat_core::interrupt::with(std::sync::Arc::clone(&interrupt), || {
+            ModelSearch::run(&t, &states, &request).unwrap()
+        });
+        assert_eq!(again.repeated_errors(), s.repeated_errors());
+        assert_eq!(interrupt.progress(), (8, 8), "2 models × 4 repeats");
+        // Only kinds that do not apply: the error says so (591).
+        let wrong = ModelSearchRequest { models: vec![ModelKind::Discriminant], ..request.clone() };
+        let e = ModelSearch::run(&t, &states, &wrong).unwrap_err().to_string();
+        assert!(e.contains("none of the chosen models applies"), "{e}");
         let nested = ModelSearchRequest { repeats: 2, nested: true, ..request.clone() };
         let a = ModelSearch::run(&t, &states, &nested).unwrap();
         let b = ModelSearch::run(&t, &states, &nested).unwrap();

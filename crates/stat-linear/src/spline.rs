@@ -119,8 +119,9 @@ impl SplineSpec {
     /// # Errors
     /// [`StatError::InvalidArgument`] for fewer than two distinct values, a
     /// degree outside 1 to [`MAX_DEGREE`], more than [`MAX_KNOTS`] knots, or a
-    /// knot outside the open range of the values. Quantile knots that
-    /// coincide (heavily tied values) are merged.
+    /// knot given with [`SplineKnots::At`] outside the open range of the
+    /// values. Quantile knots that coincide (heavily tied values) are merged,
+    /// and those at the smallest or largest value are dropped.
     pub fn basis(&self, values: &[f64]) -> Result<SplineBasis> {
         let mut x: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
         x.sort_by(f64::total_cmp);
@@ -135,7 +136,7 @@ impl SplineSpec {
                 if *m > MAX_KNOTS {
                     return Err(invalid(format!("a spline may have at most {MAX_KNOTS} interior knots")));
                 }
-                (1..=*m).map(|k| type7(&x, k as f64 / (*m + 1) as f64)).collect()
+                (1..=*m).map(|k| type7(&x, k as f64 / (*m + 1) as f64)).filter(|&t| t > a && t < b).collect()
             }
             SplineKnots::At(k) => k.clone(),
         };
@@ -366,6 +367,18 @@ mod tests {
 
     fn close(a: f64, b: f64, tol: f64) {
         assert!((a - b).abs() <= tol * (1.0 + b.abs()), "{a} vs {b}");
+    }
+
+    /// A predictor with 30% zeros has its first quartile at 0: that knot is
+    /// dropped instead of failing the model.
+    #[test]
+    fn quantile_knots_at_the_ends_are_dropped() {
+        let x: Vec<f64> = (0..100).map(|i| if i < 30 { 0.0 } else { f64::from(i) }).collect();
+        let b = SplineSpec::bspline(3, 3).basis(&x).unwrap();
+        assert_eq!(b.interior().len(), 2);
+        assert!(b.interior().iter().all(|&k| k > 0.0 && k < 99.0));
+        let ones = vec![1.0; 10];
+        assert!(SplineSpec::bspline(3, 3).basis(&[ones, vec![2.0]].concat()).unwrap().interior().is_empty());
     }
 
     /// The B-spline functions (with the first) sum to one inside the boundary.

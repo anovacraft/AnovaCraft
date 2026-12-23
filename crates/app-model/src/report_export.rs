@@ -38,7 +38,7 @@ use stat_viz::export::VectorFormat;
 use crate::SavedReport;
 use crate::html_export::{self, HtmlReport, HtmlSource, is_numeric_cell};
 use crate::report::{ReportSection, SectionContent, TextTable};
-use crate::report_figure::section_figure;
+use crate::report_figure::untitled_styled_figure;
 
 /// A document format reports can be exported to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -266,6 +266,10 @@ impl DocTable {
 pub struct DocFigure<'a> {
     kind: FigureKind<'a>,
     source: HtmlSource<'a>,
+    /// The report the figure belongs to (its own row filter applies).
+    saved: &'a SavedReport,
+    /// The plot's saved Plot settings, if any.
+    style: Option<&'a stat_viz::plot_style::PlotStyle>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,7 +287,13 @@ impl DocFigure<'_> {
     pub fn render(&self, format: VectorFormat) -> Result<Vec<u8>, String> {
         match self.kind {
             FigureKind::Section(s) => {
-                section_figure(s, Some(self.source.rows), format).ok_or_else(|| "this section has no plot".to_owned())
+                let rows = match self.source.data {
+                    Some(table) => self.saved.plot_rows(table, self.source.rows),
+                    None => std::borrow::Cow::Borrowed(self.source.rows),
+                };
+                // The document heads the figure with the section's title already.
+                untitled_styled_figure(s, Some(&rows), format, self.style)
+                    .ok_or_else(|| "this section has no plot".to_owned())
             }
             FigureKind::Graph(spec) => {
                 let table = self.source.data.ok_or_else(|| "the graph's data is not available".to_owned())?;
@@ -353,7 +363,7 @@ impl<'a> ReportDocument<'a> {
     fn push_report(&mut self, r: HtmlReport<'a>, source: HtmlSource<'a>, level: u8) {
         let start = self.blocks.len();
         if let SavedReport::Graph { spec } = r.saved {
-            self.blocks.push(Block::Figure(DocFigure { kind: FigureKind::Graph(spec), source }));
+            self.blocks.push(Block::Figure(DocFigure { kind: FigureKind::Graph(spec), source, saved: r.saved, style: None }));
         }
         match r.sections {
             Err(message) => self.blocks.push(Block::Note(message.to_owned())),
@@ -368,7 +378,13 @@ impl<'a> ReportDocument<'a> {
                         SectionContent::Note(n) => self.blocks.push(Block::Note(n.clone())),
                         SectionContent::Formula(f) => self.blocks.push(Block::Formula(f.clone())),
                         other => {
-                            self.blocks.push(Block::Figure(DocFigure { kind: FigureKind::Section(s), source }));
+                            let style = r.saved.saved_plot_style(sections, i);
+                            self.blocks.push(Block::Figure(DocFigure {
+                                kind: FigureKind::Section(s),
+                                source,
+                                saved: r.saved,
+                                style,
+                            }));
                             if let SectionContent::EffectPareto(p) = other {
                                 self.blocks.push(Block::Table(DocTable::new(p.table())));
                             }
@@ -459,7 +475,7 @@ pub fn export(
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
         }
-        std::fs::write(&target, bytes).map_err(|e| format!("could not write {}: {e}", target.display()))?;
+        crate::safe_write::write_file(&target, bytes).map_err(|e| format!("could not write {}: {e}", target.display()))?;
     }
     Ok(path)
 }
@@ -502,6 +518,7 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::report_figure::untitled_section_figure;
     use super::*;
     use crate::report_run::ComputedReport;
     use stat_data::{DataTable, RowStateManager};
@@ -517,6 +534,90 @@ pub(crate) mod tests {
         let rows = RowStateManager::new(sample.table.n_rows());
         let reports = sample.reports.iter().map(|r| crate::run_report(r, &sample.table, &rows).unwrap()).collect();
         (sample.table, rows, reports)
+    }
+
+    /// A plot's saved Plot settings (here a typed vertical range) are kept
+    /// in report exports, as Save plot as keeps them.
+    #[test]
+    fn figures_keep_their_plot_settings() {
+        let table = crate::sample::norris();
+        let rows = RowStateManager::new(table.n_rows());
+        let linear = SavedReport::Linear {
+            spec: crate::LinearModelSpec { response: 0, predictors: vec![1], effects: Vec::new(), splines: Vec::new() },
+            options: crate::ReportOptions { show_fit_plot: true, ..crate::ReportOptions::default() },
+        };
+        let plain = crate::run_report(&linear, &table, &rows).unwrap();
+        let k = plain.sections.iter().position(|s| matches!(s.content, SectionContent::Plot(_))).expect("a plot");
+        let mut style = crate::plot_style::PlotStyle::default();
+        style.axes.y.range = Some([-100.0, 2000.0]);
+        let mut scope = crate::ReportScope::default();
+        scope.set_plot_style(&crate::plot_style_key(plain.sections[k].kind, 0), Some(style.clone()));
+        let styled = linear.with_scope(scope);
+        let computed = crate::run_report(&styled, &table, &rows).unwrap();
+        let doc = ReportDocument::new(ExportScope::One(HtmlReport::of(&computed)), source(&table, &rows));
+        let (figure, section) = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Figure(f @ DocFigure { kind: FigureKind::Section(s), .. })
+                    if matches!(s.content, SectionContent::Plot(_)) =>
+                {
+                    Some((*f, *s))
+                }
+                _ => None,
+            })
+            .expect("a plot");
+        let exported = figure.render(VectorFormat::Svg).unwrap();
+        assert_eq!(exported, untitled_styled_figure(section, Some(&rows), VectorFormat::Svg, Some(&style)).unwrap());
+        assert_ne!(exported, untitled_section_figure(section, Some(&rows), VectorFormat::Svg).unwrap());
+        // The HTML page too.
+        let page = html_export::report_html(HtmlReport::of(&computed), source(&table, &rows));
+        let unstyled = html_export::report_html(HtmlReport::of(&plain), source(&table, &rows));
+        assert_ne!(page, unstyled);
+    }
+
+    /// A report with its own row filter exports its plots as on screen: the
+    /// rows outside the filter are left out, not drawn as data.
+    #[test]
+    fn figures_of_a_filtered_report_leave_out_the_filtered_rows() {
+        use crate::report_scope::ReportScope;
+        use stat_viz::FilterCondition;
+        let table = crate::sample::norris();
+        let rows = RowStateManager::new(table.n_rows());
+        let scope = ReportScope {
+            filter: vec![FilterCondition::Range { column: table.column(1).unwrap().name.clone(), min: 0.0, max: 500.0 }],
+            ..ReportScope::default()
+        };
+        let linear = SavedReport::Linear {
+            spec: crate::LinearModelSpec { response: 0, predictors: vec![1], effects: Vec::new(), splines: Vec::new() },
+            options: crate::ReportOptions { show_fit_plot: true, ..crate::ReportOptions::default() },
+        };
+        let scoped = linear.clone().with_scope(scope.clone());
+        let computed = crate::run_report(&scoped, &table, &rows).unwrap();
+        let doc = ReportDocument::new(ExportScope::One(HtmlReport::of(&computed)), source(&table, &rows));
+        let figure = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Figure(f @ DocFigure { kind: FigureKind::Section(s), .. })
+                    if matches!(s.content, SectionContent::Plot(_)) =>
+                {
+                    Some((*f, *s))
+                }
+                _ => None,
+            })
+            .expect("a plot");
+        let (figure, section) = figure;
+        let local = scope.apply(&table, &rows).unwrap();
+        assert!(local.counts().hidden > 0, "the filter leaves rows out");
+        let exported = figure.render(VectorFormat::Svg).unwrap();
+        assert_eq!(exported, untitled_section_figure(section, Some(&local), VectorFormat::Svg).unwrap());
+        assert_ne!(exported, untitled_section_figure(section, Some(&rows), VectorFormat::Svg).unwrap());
+        // The HTML page applies the filter too: the same sections under the
+        // unfiltered request draw differently.
+        let page = html_export::report_html(HtmlReport::of(&computed), source(&table, &rows));
+        let unfiltered = html_export::report_html(HtmlReport { saved: &linear, ..HtmlReport::of(&computed) }, source(&table, &rows));
+        assert_ne!(page, unfiltered);
     }
 
     #[test]

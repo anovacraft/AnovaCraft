@@ -256,6 +256,11 @@ fn checked_shape(rows: &[Vec<f64>]) -> Result<usize> {
 /// The SPE limit of `method` from the residual eigenvalues `λ_{A+1}, …`;
 /// `None` when the residual variance is zero, and for Jackson–Mudholkar
 /// when its bracket is not positive.
+///
+/// Jackson–Mudholkar's normal approximation to `(Q/θ₁)^h₀` needs `h₀ > 0`:
+/// for `h₀ ≤ 0` (one large residual eigenvalue beside many small ones,
+/// `2θ₁θ₃ ≥ 3θ₂²`) the power is decreasing in `Q`, the formula's limit lies
+/// in the lower tail, and the scaled χ² limit (Box 1954) is used instead.
 #[must_use]
 pub fn spe_limit(residual_eigenvalues: &[f64], alpha: f64, method: SpeLimitMethod) -> Option<f64> {
     let theta = |k: i32| residual_eigenvalues.iter().map(|l| l.max(0.0).powi(k)).sum::<f64>();
@@ -263,7 +268,11 @@ pub fn spe_limit(residual_eigenvalues: &[f64], alpha: f64, method: SpeLimitMetho
     if !(t1 > 0.0 && t2 > 0.0) {
         return None;
     }
+    let jackson_mudholkar_applies = 1.0 - 2.0 * t1 * t3 / (3.0 * t2 * t2) > 0.0;
     match method {
+        SpeLimitMethod::JacksonMudholkar if !jackson_mudholkar_applies => {
+            spe_limit(residual_eigenvalues, alpha, SpeLimitMethod::ScaledChiSquare)
+        }
         SpeLimitMethod::JacksonMudholkar => {
             let h0 = 1.0 - 2.0 * t1 * t3 / (3.0 * t2 * t2);
             let z = Normal::standard().quantile(1.0 - alpha).ok()?;
@@ -298,53 +307,34 @@ fn to_matrix(rows: &[&Vec<f64>]) -> Result<Matrix> {
     Matrix::from_rows(rows)
 }
 
-/// `(P₋ⱼᵀP₋ⱼ)⁻¹P₋ⱼᵀz₋ⱼ` predictions `pⱼᵀt̂` for every variable `j` of the
-/// standardized row `z`, with the first `a` loadings of `pca`.
-fn ekf_errors(pca: &Pca, a: usize, z: &[f64]) -> f64 {
+/// The element-wise left-out errors of the standardized row `z` for the
+/// models with `1, 2, …, components` loadings of `pca`: entry `a − 1` is
+/// `Σⱼ (zⱼ − pⱼᵀt̂₋ⱼ)²` with `t̂₋ⱼ = (P₋ⱼᵀP₋ⱼ)⁻¹P₋ⱼᵀz₋ⱼ`.
+///
+/// The loadings are orthonormal, so `P₋ⱼᵀP₋ⱼ = I − pⱼpⱼᵀ` and the left-out
+/// error is the ordinary residual inflated by its leverage,
+/// `eⱼ / (1 − hⱼ)` with `eⱼ = zⱼ − pⱼᵀPᵀz` and `hⱼ = ‖pⱼ‖²` (Sherman–
+/// Morrison); both grow by one term per component, so every model costs
+/// `O(p)` per row instead of a factorization per variable. Where `1 − hⱼ`
+/// vanishes (`P₋ⱼ` loses rank) the prediction is zero, as before.
+fn ekf_press(pca: &Pca, components: usize, z: &[f64]) -> Vec<f64> {
     let p = z.len();
     let load = |j: usize, k: usize| pca.loadings[(j, k)];
-    // PᵀP and Pᵀz over all variables; leaving out j subtracts its terms.
-    let mut ptp = vec![vec![0.0; a]; a];
-    let mut ptz = vec![0.0; a];
-    for j in 0..p {
-        for k in 0..a {
-            ptz[k] += load(j, k) * z[j];
-            for l in 0..a {
-                ptp[k][l] += load(j, k) * load(j, l);
-            }
+    let scores: Vec<f64> = (0..components).map(|k| (0..p).map(|j| load(j, k) * z[j]).sum()).collect();
+    let mut fitted = vec![0.0; p];
+    let mut leverage = vec![0.0; p];
+    let mut out = Vec::with_capacity(components);
+    for (k, t) in scores.iter().enumerate() {
+        let mut press = 0.0;
+        for j in 0..p {
+            fitted[j] += load(j, k) * t;
+            leverage[j] += load(j, k) * load(j, k);
+            let room = 1.0 - leverage[j];
+            press += if room > 1e-12 { ((z[j] - fitted[j]) / room).powi(2) } else { z[j] * z[j] };
         }
+        out.push(press);
     }
-    let mut press = 0.0;
-    for j in 0..p {
-        let mut m = ptp.clone();
-        let mut rhs = ptz.clone();
-        for k in 0..a {
-            rhs[k] -= load(j, k) * z[j];
-            for l in 0..a {
-                m[k][l] -= load(j, k) * load(j, l);
-            }
-        }
-        let t = match cholesky(&m) {
-            Some(lower) => solve_cholesky(&lower, &rhs),
-            None => vec![0.0; a],
-        };
-        let pred: f64 = (0..a).map(|k| load(j, k) * t[k]).sum();
-        press += (z[j] - pred).powi(2);
-    }
-    press
-}
-
-fn solve_cholesky(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
-    let n = b.len();
-    let mut y = vec![0.0; n];
-    for i in 0..n {
-        y[i] = (b[i] - (0..i).map(|k| l[i][k] * y[k]).sum::<f64>()) / l[i][i];
-    }
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        x[i] = (y[i] - (i + 1..n).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
-    }
-    x
+    out
 }
 
 /// Cross-validated PRESS of principal-components models with
@@ -377,11 +367,11 @@ pub fn pca_cross_validation(
         let pca = principal_components(&to_matrix(&train)?, standardize)?;
         for (_, row) in rows.iter().enumerate().filter(|(i, _)| i % folds == f) {
             let z: Vec<f64> = (0..p).map(|j| (row[j] - pca.means[j]) / pca.scales[j]).collect();
+            let errors = ekf_press(&pca, max_a.min(pca.n_components()), &z);
             for (a, total) in press.iter_mut().enumerate() {
-                if a < pca.n_components() {
-                    *total += ekf_errors(&pca, a + 1, &z);
-                } else {
-                    *total = f64::NAN;
+                match errors.get(a) {
+                    Some(e) => *total += e,
+                    None => *total = f64::NAN,
                 }
             }
         }

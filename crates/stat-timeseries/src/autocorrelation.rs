@@ -168,10 +168,19 @@ pub fn acf(y: &[f64], max_lag: Option<usize>) -> Result<Autocorrelation> {
     check_series(y, "series", 2)?;
     let k = resolve_lag(y.len(), max_lag, 1)?;
     let c = autocovariance_unchecked(y, k);
-    if c[0] <= 0.0 {
+    if no_spread(c[0], y) {
         return Err(invalid("the autocorrelation of a constant series is undefined"));
     }
     Ok(Autocorrelation { n: y.len(), values: c.iter().map(|v| v / c[0]).collect() })
+}
+
+/// `true` when a variance `c0` (mean squared deviation) of `y` is no more
+/// than rounding of its mean leaves: ten values of 0.1 have a mean of
+/// 0.09999999999999999 and `c₀ ≈ 2·10⁻³⁴`, not 0. Deviations below 16 ulps
+/// of the largest value are rounding (the rule of the t tests).
+fn no_spread(c0: f64, y: &[f64]) -> bool {
+    let scale = y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    c0 <= (16.0 * f64::EPSILON * scale).powi(2)
 }
 
 /// Durbin–Levinson recursion on autocorrelations `r₀ = 1, r₁, …, r_K`.
@@ -341,7 +350,7 @@ pub fn yule_walker(y: &[f64], order: Option<usize>, max_order: Option<usize>) ->
         return Err(invalid(format!("the autoregressive order must be below n − 1 = {} (got {kmax})", n - 1)));
     }
     let c = autocovariance_unchecked(y, kmax.max(1));
-    if c[0] <= 0.0 {
+    if no_spread(c[0], y) {
         return Err(invalid("cannot fit an autoregression to a constant series"));
     }
     let r: Vec<f64> = c[..=kmax].iter().map(|v| v / c[0]).collect();
@@ -402,7 +411,7 @@ pub fn cross_correlation(x: &[f64], y: &[f64], max_lag: Option<usize>) -> Result
     let dy: Vec<f64> = y.iter().map(|v| v - my).collect();
     let sx = dx.iter().map(|v| v * v).sum::<f64>();
     let sy = dy.iter().map(|v| v * v).sum::<f64>();
-    if sx <= 0.0 || sy <= 0.0 {
+    if no_spread(sx / n as f64, x) || no_spread(sy / n as f64, y) {
         return Err(invalid("the cross-correlation of a constant series is undefined"));
     }
     let scale = (sx * sy).sqrt();
@@ -462,6 +471,18 @@ pub fn prewhitened_cross_correlation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ten values of 0.1 and thirty of 4.7 are constant series, whatever
+    /// their rounded means.
+    #[test]
+    fn rounded_constants_are_constant() {
+        for y in [vec![0.1; 10], vec![4.7; 30]] {
+            assert!(acf(&y, Some(2)).is_err());
+            assert!(yule_walker(&y, Some(1), None).is_err());
+            let x: Vec<f64> = (0..y.len()).map(|i| i as f64).collect();
+            assert!(cross_correlation(&x, &y, Some(2)).is_err());
+        }
+    }
     use stat_core::rng::Rng;
 
     /// Short series (n = 3 to 11) have a usable default order (capped at

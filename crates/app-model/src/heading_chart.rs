@@ -101,6 +101,7 @@ pub fn summarize(col: &Column, rows: &RowStateManager) -> HeadingSummary {
         }
         _ => {
             let mut levels: Vec<(String, usize)> = Vec::new();
+            let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             let mut missing = 0;
             for &r in &used {
                 let t = col.level_text(r);
@@ -108,9 +109,12 @@ pub fn summarize(col: &Column, rows: &RowStateManager) -> HeadingSummary {
                     missing += 1;
                     continue;
                 }
-                match levels.iter_mut().find(|(l, _)| *l == t) {
-                    Some((_, c)) => *c += 1,
-                    None => levels.push((t, 1)),
+                match index.get(&t) {
+                    Some(&k) => levels[k].1 += 1,
+                    None => {
+                        index.insert(t.clone(), levels.len());
+                        levels.push((t, 1));
+                    }
                 }
             }
             if levels.is_empty() {

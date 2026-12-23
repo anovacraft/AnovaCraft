@@ -208,23 +208,9 @@ fn heights_by_fertilizer(change: impl FnOnce(&mut stat_viz::GraphSpec)) -> Gui {
     gui
 }
 
-/// The settings menu ("…") right of the layer toggle `toggle`.
+/// The settings menu of the layer `toggle` (the ⚙ on its chip).
 fn open_layer_settings(gui: &mut Gui, toggle: &str) {
-    // The layer bar is wider than the default window with these layers on.
-    gui.harness.set_size(egui::vec2(1700.0, 1000.0));
-    gui.run();
-    let b = gui.widget(toggle).raw_bounds().expect("the layer toggle");
-    let dots = |n: &Node<'_>| n.role() == Role::Button && n.label().as_deref() == Some("…");
-    let menu = gui
-        .harness
-        .get_all_by(dots)
-        .filter_map(|n| n.raw_bounds().map(|r| (r, n)))
-        .filter(|(r, _)| r.x0 > b.x0 && (r.y0 - b.y0).abs() < 4.0)
-        .min_by(|a, c| a.0.x0.total_cmp(&c.0.x0))
-        .expect("the layer's settings")
-        .1;
-    menu.click();
-    gui.run();
+    gui.layer_settings(toggle);
 }
 
 /// Bracket pairs are picked by ticking them; only those are drawn, and the

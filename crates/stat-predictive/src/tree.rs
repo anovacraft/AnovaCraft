@@ -232,6 +232,9 @@ pub struct Node {
     pub depth: usize,
     /// Training rows in the node.
     pub rows: Vec<usize>,
+    /// Number of training rows in the node (kept when a forest empties
+    /// `rows` to save memory; the cover of path-dependent Shapley values).
+    pub cover: usize,
     /// Mean response (regression; NaN for classification).
     pub mean: f64,
     /// Rows of each class (classification; empty for regression).
@@ -299,6 +302,9 @@ struct Grower<'a> {
     options: TreeOptions,
     /// Centre for regression sums (the root mean), for accuracy.
     center: f64,
+    /// The root's impurity: tolerances are relative to it, so a response in
+    /// small units (10⁻⁷ A) splits as the same values in larger ones.
+    scale: f64,
     nodes: Vec<Node>,
     /// Draws the candidate predictors of each node.
     rng: stat_core::rng::Rng,
@@ -319,11 +325,18 @@ impl Stats {
     }
 
     fn minus(&self, other: &Self) -> Self {
-        Self {
-            n: self.n - other.n,
-            s: self.s - other.s,
-            ss: self.ss - other.ss,
-            counts: self.counts.iter().zip(&other.counts).map(|(a, b)| a - b).collect(),
+        let mut out = Self::empty(self.counts.len());
+        self.minus_into(other, &mut out);
+        out
+    }
+
+    /// `self − other` written into `out`, reusing its class counts.
+    fn minus_into(&self, other: &Self, out: &mut Self) {
+        out.n = self.n - other.n;
+        out.s = self.s - other.s;
+        out.ss = self.ss - other.ss;
+        for ((o, a), b) in out.counts.iter_mut().zip(&self.counts).zip(&other.counts) {
+            *o = a - b;
         }
     }
 }
@@ -392,6 +405,7 @@ impl Grower<'_> {
         self.nodes.push(Node {
             depth,
             rows: Vec::new(),
+            cover: rows.len(),
             mean,
             class_counts,
             risk: self.risk(&stats),
@@ -402,7 +416,8 @@ impl Grower<'_> {
         let impurity = self.impurity(&stats);
         let splittable = rows.len() >= self.options.min_split.max(2)
             && depth < self.options.max_depth
-            && impurity > 1e-12 * (1.0 + impurity.abs());
+            && impurity > 1e-12 * self.scale
+            && !crate::cancelled();
         if splittable {
             let candidates = self.candidates();
             // When no drawn predictor can split the node, try the others.
@@ -480,7 +495,7 @@ impl Grower<'_> {
             };
             if let Some((rule, improvement)) = candidate {
                 let better = best.as_ref().is_none_or(|b| improvement > b.improvement + 1e-12 * b.improvement.abs());
-                if improvement > 1e-12 * (1.0 + parent) && better {
+                if improvement > 1e-12 * self.scale && better {
                     best = Some(Split { feature: j, rule, improvement, surrogates: Vec::new(), majority_left: true });
                 }
             }
@@ -499,6 +514,7 @@ impl Grower<'_> {
         let mut order = present.to_vec();
         order.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
         let mut left = Stats::empty(self.k());
+        let mut right = Stats::empty(self.k());
         let mut best: Option<(f64, f64)> = None;
         for k in 0..order.len() - 1 {
             self.push(&mut left, order[k]);
@@ -506,7 +522,7 @@ impl Grower<'_> {
             if a == b || left.n < min_leaf || total.n - left.n < min_leaf {
                 continue;
             }
-            let right = total.minus(&left);
+            total.minus_into(&left, &mut right);
             let gain = parent - self.impurity(&left) - self.impurity(&right);
             if best.is_none_or(|(g, _)| gain > g) {
                 let mid = a + (b - a) / 2.0;
@@ -566,7 +582,23 @@ impl Grower<'_> {
             let focus = if k >= 3 { crate::measures::most_probable(&total.counts) } else { 1.min(k.saturating_sub(1)) };
             let mut ordered = seen.clone();
             ordered.sort_by(|&a, &b| self.order_key(&per[a], focus).total_cmp(&self.order_key(&per[b], focus)));
+            // Running left-hand totals over the ordered levels (the same
+            // sums, in the same order, as adding each prefix afresh).
+            let mut left = Stats::empty(k);
+            let mut right = Stats::empty(k);
+            let mut best_cut: Option<(f64, usize)> = None;
             for cut in 1..ordered.len() {
+                left.add(&per[ordered[cut - 1]]);
+                if left.n < min_leaf || total.n - left.n < min_leaf {
+                    continue;
+                }
+                total.minus_into(&left, &mut right);
+                let g = parent - self.impurity(&left) - self.impurity(&right);
+                if best_cut.is_none_or(|(b, _)| g > b) {
+                    best_cut = Some((g, cut));
+                }
+            }
+            if let Some((_, cut)) = best_cut {
                 consider(ordered[..cut].to_vec());
             }
         }
@@ -670,7 +702,7 @@ impl Grower<'_> {
 }
 
 /// Whether a row with predictor values `value(j)` goes left at `split`.
-fn route(split: &Split, value: &dyn Fn(usize) -> Value) -> bool {
+pub(crate) fn route(split: &Split, value: &dyn Fn(usize) -> Value) -> bool {
     if let Some(l) = split.rule.goes_left(value(split.feature)) {
         return l;
     }
@@ -693,6 +725,19 @@ fn invalid(message: impl Into<String>) -> StatError {
 /// [`StatError::InvalidArgument`] when there are no rows or predictors, the
 /// lengths disagree, a class is out of range, or a response is not finite.
 pub fn fit_tree(features: &[Feature], target: &Target, rows: &[usize], options: &TreeOptions) -> Result<Tree> {
+    let mut tree = grow_tree(features, target, rows, options)?;
+    tree.prune_sequence();
+    Ok(tree)
+}
+
+/// [`fit_tree`] without the pruning sequence, for the trees of a forest,
+/// which always predict with the whole tree: the sequence's search grows
+/// with the square of the number of nodes. Every internal node keeps an
+/// infinite `collapse_alpha` and `steps` stays empty.
+///
+/// # Errors
+/// As [`fit_tree`].
+pub(crate) fn grow_tree(features: &[Feature], target: &Target, rows: &[usize], options: &TreeOptions) -> Result<Tree> {
     if features.is_empty() {
         return Err(invalid("a tree needs at least one predictor"));
     }
@@ -722,13 +767,15 @@ pub fn fit_tree(features: &[Feature], target: &Target, rows: &[usize], options: 
         target,
         options: *options,
         center,
+        scale: 0.0,
         nodes: Vec::new(),
         rng: stat_core::rng::Rng::new(options.seed),
     };
+    grower.scale = grower.impurity(&grower.stats(rows));
     grower.grow(rows.to_vec(), 0);
-    let mut tree = Tree { nodes: grower.nodes, n_classes: target.n_classes(), steps: Vec::new() };
-    tree.prune_sequence();
-    Ok(tree)
+    // A cancelled run stopped splitting: it is no tree to report.
+    stat_core::interrupt::check()?;
+    Ok(Tree { nodes: grower.nodes, n_classes: target.n_classes(), steps: Vec::new() })
 }
 
 impl Tree {
@@ -736,6 +783,9 @@ impl Tree {
     fn prune_sequence(&mut self) {
         let n = self.nodes.len();
         let mut alphas = Vec::new();
+        // Complexity values are in the response's units: compare them on the
+        // scale of the root's risk, not with an absolute floor of 1.
+        let unit = self.nodes.first().map_or(0.0, |r| r.risk);
         loop {
             // Leaves and risk of each node's current subtree (post-order:
             // children have larger indices than their parent).
@@ -765,7 +815,7 @@ impl Tree {
                 .map(|&t| (t, ((self.nodes[t].risk - risk[t]) / (leaves[t] - 1) as f64).max(0.0)))
                 .collect();
             let weakest = g.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
-            let tolerance = 1e-10 * (1.0 + weakest.abs());
+            let tolerance = 1e-10 * (unit + weakest.abs());
             for &(t, gt) in &g {
                 if gt <= weakest + tolerance {
                     self.nodes[t].collapse_alpha = weakest;
@@ -784,7 +834,7 @@ impl Tree {
                 }
             }
         }
-        alphas.dedup_by(|a, b| (*a - *b).abs() <= 1e-10 * (1.0 + b.abs()));
+        alphas.dedup_by(|a, b| (*a - *b).abs() <= 1e-10 * (unit + b.abs()));
         if alphas.first().is_none_or(|&a| a > 0.0) {
             alphas.insert(0, 0.0);
         }
@@ -927,30 +977,35 @@ fn cross_validate_pruning_with_folds(
 ) -> Result<CrossValidation> {
     let steps = tree.steps.len();
     let full_root = tree.nodes[0].risk;
-    let mut per_row = vec![vec![0.0; rows.len()]; steps];
+    // Running mean and sum of squared deviations per step (Welford), so the
+    // memory does not grow with steps × rows.
+    let mut moments = vec![(0.0_f64, 0.0_f64, 0.0_f64); steps];
     let mut trees = Vec::with_capacity(folds);
     for f in 0..folds {
         let train: Vec<usize> = rows.iter().zip(&fold_of).filter(|(_, k)| **k != f).map(|(&i, _)| i).collect();
         let fold_tree = fit_tree(features, target, &train, options)?;
         let scale = if full_root > 0.0 { fold_tree.nodes[0].risk / full_root } else { 1.0 };
-        for (k, errors) in per_row.iter_mut().enumerate() {
+        for (k, (count, mean, m2)) in moments.iter_mut().enumerate() {
             let beta = tree.representative_alpha(k) * scale;
-            for (pos, (&i, _)) in rows.iter().zip(&fold_of).enumerate().filter(|(_, (_, g))| **g == f) {
+            for (&i, _) in rows.iter().zip(&fold_of).filter(|(_, g)| **g == f) {
                 let leaf = &fold_tree.nodes[fold_tree.leaf_for(&|j| features[j].value(i), beta)];
-                errors[pos] = match target {
+                let error = match target {
                     Target::Regression(y) => (y[i] - leaf.mean).powi(2),
                     Target::Classification { classes, .. } => f64::from(u8::from(leaf.majority_class() != classes[i])),
                 };
+                *count += 1.0;
+                let delta = error - *mean;
+                *mean += delta / *count;
+                *m2 += delta * (error - *mean);
             }
         }
         trees.push(fold_tree);
     }
     let n = rows.len() as f64;
-    let errors = per_row
+    let errors = moments
         .iter()
-        .map(|e| {
-            let mean = e.iter().sum::<f64>() / n;
-            let var = if n > 1.0 { e.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0) } else { 0.0 };
+        .map(|&(_, mean, m2)| {
+            let var = if n > 1.0 { m2 / (n - 1.0) } else { 0.0 };
             (mean, (var / n).sqrt())
         })
         .collect();
@@ -958,12 +1013,15 @@ fn cross_validate_pruning_with_folds(
 }
 
 /// The step to keep given each step's held-out `(error, standard error)`:
-/// the lowest error, or with `one_se`, the smallest tree (latest step)
+/// the lowest error (the smallest such tree on ties), or with `one_se`, the
+/// smallest tree (latest step)
 /// whose error is within one standard error of the lowest (Breiman et al.
 /// 1984, §3.4.3).
 #[must_use]
 pub fn choose_step(errors: &[(f64, f64)], one_se: bool) -> usize {
-    let best = (0..errors.len()).min_by(|&a, &b| errors[a].0.total_cmp(&errors[b].0)).unwrap_or(0);
+    // Steps run from the largest tree to the smallest: on ties keep the
+    // smallest tree (the last of the lowest).
+    let best = (0..errors.len()).rev().min_by(|&a, &b| errors[a].0.total_cmp(&errors[b].0)).unwrap_or(0);
     if !one_se {
         return best;
     }
@@ -977,6 +1035,49 @@ mod tests {
 
     fn options() -> TreeOptions {
         TreeOptions { min_split: 2, min_leaf: 1, max_depth: 10, ..TreeOptions::default() }
+    }
+
+    /// The same response in units 10⁷ times smaller grows the same tree with
+    /// the same pruning steps (absolute tolerances gave a root-only tree).
+    /// A tree grown without its pruning sequence (as a forest's trees are)
+    /// routes every row to the same leaf of the whole tree.
+    #[test]
+    fn unpruned_growth_keeps_the_whole_tree() {
+        let n = 300;
+        let x0: Vec<f64> = (0..n).map(|i| ((i * 37) % 101) as f64).collect();
+        let x1: Vec<f64> = (0..n).map(|i| ((i * 11) % 7) as f64).collect();
+        let features = vec![Feature::Numeric(x0.clone()), Feature::Numeric(x1.clone())];
+        let classes: Vec<usize> = (0..n).map(|i| usize::from(x0[i] + 7.0 * x1[i] + ((i * 13) % 17) as f64 > 70.0)).collect();
+        let rows: Vec<usize> = (0..n).collect();
+        let opts = TreeOptions { min_leaf: 2, ..options() };
+        for target in [Target::Classification { classes, n_classes: 2 }, Target::Regression(x0.iter().zip(&x1).map(|(a, b)| a * b).collect())] {
+            let pruned = fit_tree(&features, &target, &rows, &opts).unwrap();
+            let grown = grow_tree(&features, &target, &rows, &opts).unwrap();
+            assert!(grown.steps.is_empty() && !pruned.steps.is_empty());
+            assert_eq!(grown.leaves(-1.0), pruned.leaves(-1.0));
+            for r in 0..n {
+                let value = |j: usize| features[j].value(r);
+                assert_eq!(grown.leaf_for(&value, -1.0), pruned.leaf_for(&value, -1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn trees_do_not_depend_on_the_response_unit() {
+        let x: Vec<f64> = (0..40).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|v| (v / 6.0).sin() + 0.01 * ((v * 7.3) % 1.0)).collect();
+        let grow = |scale: f64| {
+            let target = Target::Regression(y.iter().map(|v| v * scale).collect());
+            fit_tree(&[Feature::Numeric(x.clone())], &target, &(0..40).collect::<Vec<_>>(), &options()).unwrap()
+        };
+        let (plain, small) = (grow(1.0), grow(1e-7));
+        assert_eq!(plain.nodes.len(), small.nodes.len());
+        assert_eq!(plain.steps.len(), small.steps.len());
+        for (a, b) in plain.steps.iter().zip(&small.steps) {
+            assert_eq!(a.leaves, b.leaves);
+        }
+        // Tied cross-validated errors keep the smallest tree (the last step).
+        assert_eq!(choose_step(&[(0.3, 0.1), (0.2, 0.1), (0.2, 0.1), (0.4, 0.1)], false), 2);
     }
 
     #[test]

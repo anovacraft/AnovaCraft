@@ -23,8 +23,8 @@ pub mod table_ops;
 pub mod temporal;
 
 pub use delimited::{
-    detect_delimiter, parse_records, read_csv, read_delimited, read_delimited_with_notes, renamed_note,
-    table_from_records, table_from_records_with_notes, unique_names, write_delimited,
+    detect_delimiter, parse_records, parse_records_marking_quotes, read_csv, read_delimited, read_delimited_with_notes,
+    renamed_note, table_from_records, table_from_records_with_notes, unique_names, write_delimited,
 };
 pub use json::{JsonValue, flatten_object, parse_json, read_json_table, table_from_json_rows, write_json_table};
 pub use row_state::{MAX_SUBSETS, RowColor, RowCounts, RowMarker, RowState, RowStateManager, SelectionMode};

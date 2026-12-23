@@ -1,4 +1,4 @@
-//! Model ▸ Treatment effects (observational data)…: the dialog's roles,
+//! Model ▸ Generalized, nonlinear and mixed ▸ Treatment effects (observational data)…: the dialog's roles,
 //! its method settings, and the report's sections and in-place options.
 
 use super::*;

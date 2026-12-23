@@ -169,14 +169,26 @@ impl TopicModelAnalysis {
         &self.corpus.rows
     }
 
-    /// Most likely topic of each document (from 0).
+    /// Most likely topic of each document (from 0); `None` for a document
+    /// with no kept term, whose proportions are only the prior (1/K each).
     #[must_use]
-    pub fn main_topics(&self) -> Vec<usize> {
+    pub fn main_topics(&self) -> Vec<Option<usize>> {
         self.model
             .document_topic
             .iter()
-            .map(|t| t.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |e| e.0))
+            .zip(&self.matrix.sequences)
+            .map(|(t, seq)| {
+                if seq.is_empty() {
+                    return None;
+                }
+                t.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map(|e| e.0)
+            })
             .collect()
+    }
+
+    /// Whether document `d` has a kept term.
+    fn modelled(&self, d: usize) -> bool {
+        !self.matrix.sequences[d].is_empty()
     }
 
     /// Report title, e.g. `"Topic Model (5 topics): Review"`.
@@ -199,7 +211,7 @@ impl TopicModelAnalysis {
             "topic",
             "Save most likely topic",
             "Topic".to_owned(),
-            self.corpus.per_row(self.main_topics().into_iter().map(|k| (k + 1) as f64)),
+            self.corpus.per_row(self.main_topics().into_iter().map(|k| k.map_or(f64::NAN, |k| (k + 1) as f64))),
         );
         main.level = MeasurementLevel::Nominal;
         let mut out = vec![main];
@@ -208,7 +220,9 @@ impl TopicModelAnalysis {
                 &format!("topic_{}", k + 1),
                 &format!("Save proportion of topic {}", k + 1),
                 format!("Topic {} proportion", k + 1),
-                self.corpus.per_row(self.model.document_topic.iter().map(|t| t[k])),
+                self.corpus.per_row(
+                    self.model.document_topic.iter().enumerate().map(|(d, t)| if self.modelled(d) { t[k] } else { f64::NAN }),
+                ),
             )
         }));
         out
@@ -229,6 +243,10 @@ impl TopicModelAnalysis {
         }
         let tokens: usize = self.matrix.sequences.iter().map(Vec::len).sum();
         t.push(["Term occurrences modelled".to_owned(), tokens.to_string()]);
+        let empty = self.matrix.sequences.iter().filter(|s| s.is_empty()).count();
+        if empty > 0 {
+            t.push(["Documents with no kept term (no topic)".to_owned(), empty.to_string()]);
+        }
         t.push(["Vocabulary".to_owned(), self.matrix.n_terms().to_string()]);
         t.push(["Terms".to_owned(), self.request.text.describe()]);
         t.push(["Topics".to_owned(), self.request.topics.to_string()]);
@@ -275,7 +293,7 @@ impl TopicModelAnalysis {
             .map(|k| BarItem {
                 center: (k + 1) as f64,
                 width: 0.8,
-                rows: main.iter().zip(&self.corpus.rows).filter(|(t, _)| **t == k).map(|(_, &r)| r).collect(),
+                rows: main.iter().zip(&self.corpus.rows).filter(|(t, _)| **t == Some(k)).map(|(_, &r)| r).collect(),
                 unlinked: 0,
             })
             .collect();
@@ -310,7 +328,7 @@ impl TopicModelAnalysis {
     fn documents(&self) -> ReportSection {
         let mut t = TextTable::new(["Topic", "Row", "Proportion", "Text"]);
         for k in 0..self.request.topics {
-            let mut order: Vec<usize> = (0..self.corpus.rows.len()).collect();
+            let mut order: Vec<usize> = (0..self.corpus.rows.len()).filter(|&d| self.modelled(d)).collect();
             order.sort_by(|&a, &b| self.model.document_topic[b][k].total_cmp(&self.model.document_topic[a][k]));
             for &d in order.iter().take(3) {
                 t.push([

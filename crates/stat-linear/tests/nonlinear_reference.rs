@@ -9,7 +9,7 @@
 
 use stat_core::distributions::{ContinuousDistribution, StudentsT};
 use stat_core::optimize::BoundState;
-use stat_core::{Matrix, StatError};
+use stat_core::StatError;
 use stat_data::{JsonValue, parse_json};
 use stat_linear::nonlinear::forms::{CurveForm, FormModel};
 use stat_linear::nonlinear::{ModelFunction, NonlinearFit, NonlinearOptions, fit_nonlinear};
@@ -24,6 +24,7 @@ fn nums(v: &JsonValue) -> Vec<f64> {
 }
 
 fn close(a: f64, b: f64, rel: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, a, b, rel * b.abs().max(1e-300));
     assert!((a - b).abs() <= rel * b.abs().max(1e-300), "{what}: {a} vs {b} (rel {:e})", ((a - b) / b).abs());
 }
 
@@ -278,5 +279,4 @@ fn starting_values_and_formulas() {
     }
     assert!(CurveForm::Power.starting_values(&[-1.0, 1.0, 2.0], &[1.0, 2.0, 3.0]).is_err());
     assert!(CurveForm::Logistic4.starting_values(&[1.0, 1.0, 2.0, 2.0], &[1.0, 2.0, 3.0, 4.0]).is_err());
-    let _ = Matrix::zeros(1, 1);
 }

@@ -1,5 +1,7 @@
 # Describe
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Getting to know your data before testing anything: what is typical, how
 spread out it is, what shape it has.
 
@@ -27,7 +29,7 @@ sample *Seal strength*.
 [More detail](../../../manual/src/analyses/describe.md#identify-distribution)
 
 **Bivariate…** looks at two columns together: a scatter plot and the
-correlation for two measurements (for a fitted line, use **Model ▸ Linear
+correlation for two measurements (for a fitted line, use **Model ▸ Linear models ▸ Linear
 model…**), a
 side-by-side comparison for a measurement and a category, or a table of
 counts for two categories. *Try it:* sample *Norris calibration*.

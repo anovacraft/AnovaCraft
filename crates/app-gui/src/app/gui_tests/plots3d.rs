@@ -136,3 +136,51 @@ fn hillside_sample_opens_its_plots_and_edits_them() {
     assert_eq!(request.method, app_model::SurfaceFit::SmoothingSpline);
     let _ = dialog;
 }
+
+/// Turning a 3-D plot must not move anything on the page. The angle
+/// readout beside the view buttons used to be part of one wrapping label,
+/// so a readout that gained a digit or a minus sign pushed the last word
+/// onto a new line and the plot (and every section below it) down by a
+/// line, then back up again as the plot kept turning.
+#[test]
+fn turning_a_surface_keeps_the_page_still() {
+    let mut gui = Gui::with_sample("Catalyst factorial");
+    // Tall enough that the surface, below the model report, is on screen.
+    gui.harness.set_size(egui::vec2(1400.0, 4000.0));
+    gui.results();
+    let readout = |gui: &Gui| {
+        let b = gui
+            .harness
+            .query_all_by(|n| n.value().is_some_and(|l| l.starts_with("Turned ")))
+            .next()
+            .expect("an angle readout")
+            .raw_bounds()
+            .expect("the readout has a position");
+        egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))
+    };
+    let plot = |gui: &Gui| {
+        let b = gui.widget("Surface (drag to turn)").raw_bounds().expect("the surface has a position");
+        egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))
+    };
+    let (first_readout, first_plot) = (readout(&gui), plot(&gui));
+    let mut labels = std::collections::BTreeSet::new();
+    // Turn far enough each way that the angles change their number of
+    // digits and sign several times.
+    for step in [egui::vec2(170.0, 60.0), egui::vec2(-90.0, -150.0), egui::vec2(260.0, 40.0), egui::vec2(-20.0, 230.0)] {
+        // A corner of the plot, clear of the surface and its marked point
+        // (dragging that point moves the factor settings instead).
+        let at = plot(&gui).min + egui::vec2(20.0, 20.0);
+        gui.drag(at, at + step);
+        labels.insert(
+            gui.harness
+                .query_all_by(|n| n.value().is_some_and(|l| l.starts_with("Turned ")))
+                .next()
+                .and_then(|n| n.value())
+                .unwrap_or_default()
+                .to_string(),
+        );
+        assert_eq!(readout(&gui), first_readout, "the readout keeps its size: {labels:?}");
+        assert_eq!(plot(&gui), first_plot, "the plot stays put: {labels:?}");
+    }
+    assert!(labels.len() >= 3, "the plot turned: {labels:?}");
+}

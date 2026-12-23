@@ -6,7 +6,7 @@
 //! opened image's `intensity`, or one of `red`, `green`, `blue`,
 //! `luminance`). The distinct x values must be evenly spaced, and so must
 //! the distinct y values; their spacings are the pixel sizes, so
-//! frequencies are in cycles per unit of x and y. Rows that are excluded or
+//! frequencies are in cycles per unit of x and y (written "cycles/µm"). Rows that are excluded or
 //! missing leave a hole, which is filled with the image's mean (the summary
 //! counts them); a cell with more than one row is an error. With a group
 //! column, each level is a separate image analysed the same way (the first
@@ -186,13 +186,14 @@ pub struct Images {
 }
 
 /// The distinct values of `v` (sorted) as an even lattice: its start, step
-/// and length, and each value's index. Values within 10⁻⁶ of a step of
-/// each other are one position.
+/// and length, and each value's index. Values within 10⁻⁹ of the span of
+/// each other (or a few units of round-off) are one position.
 fn lattice(v: &[f64], what: &str) -> Result<(f64, f64, usize, Vec<usize>)> {
     let mut sorted: Vec<f64> = v.to_vec();
     sorted.sort_by(f64::total_cmp);
     let span = sorted[sorted.len() - 1] - sorted[0];
-    let tol = 1e-9 * span.abs().max(1.0);
+    let magnitude = sorted[0].abs().max(sorted[sorted.len() - 1].abs());
+    let tol = (1e-9 * span.abs()).max(4.0 * f64::EPSILON * magnitude);
     sorted.dedup_by(|a, b| (*a - *b).abs() <= tol);
     if sorted.len() == 1 {
         return Ok((sorted[0], 1.0, 1, vec![0; v.len()]));
@@ -274,6 +275,12 @@ impl Images {
         let mut left_out = 0;
         let mut images = Vec::with_capacity(members.len());
         for (label, rows) in order.into_iter().zip(members) {
+            // An image whose every pixel is excluded is left out as a whole,
+            // so one bad image does not stop the others.
+            if input.group.is_some() && rows.iter().all(|&r| states.is_excluded(r)) {
+                left_out += rows.len();
+                continue;
+            }
             let which = if label.is_empty() { String::new() } else { format!(" (group {label})") };
             let px: Vec<f64> = rows.iter().map(|&r| xs[r]).collect();
             let py: Vec<f64> = rows.iter().map(|&r| ys[r]).collect();
@@ -317,6 +324,9 @@ impl Images {
             let grid = Grid::new(n_rows, cols, data)?.with_spacing(dx, dy)?;
             images.push(Image { label, grid, source_row, x0, y0, holes });
         }
+        if images.is_empty() {
+            return Err(invalid("every image is excluded"));
+        }
         Ok(Self { name, x_name, y_name, group_name, images, left_out, n_rows: table.n_rows() })
     }
 
@@ -335,10 +345,18 @@ impl Images {
         self.images.len().min(MAX_IMAGES)
     }
 
-    /// Unit of spatial frequency for labels.
+    /// Unit of spatial frequency for labels: cycles per unit of x, written
+    /// short (`"cycles/µm"` for an x column named `"x (µm)"`).
     #[must_use]
     pub fn frequency_unit(&self) -> String {
-        format!("cycles per unit of {}", self.x_name)
+        format!("cycles/{}", short_unit(&self.x_name))
+    }
+
+    /// Units of the horizontal and vertical frequencies (per unit of x and
+    /// per unit of y), as [`Self::frequency_unit`] writes them.
+    #[must_use]
+    pub fn frequency_units(&self) -> [String; 2] {
+        [self.frequency_unit(), format!("cycles/{}", short_unit(&self.y_name))]
     }
 
     /// Summary lines common to every image report.
@@ -421,6 +439,19 @@ impl Images {
     }
 }
 
+/// The unit in a column name's trailing parenthesis (`"µm"` for
+/// `"x (µm)"`), else the whole name.
+fn short_unit(name: &str) -> &str {
+    let name = name.trim();
+    if let (Some(open), true) = (name.rfind('('), name.ends_with(')')) {
+        let inner = name[open + 1..name.len() - 1].trim();
+        if !inner.is_empty() {
+            return inner;
+        }
+    }
+    name
+}
+
 /// A centred frequency-domain map (spectrum or mask) as a raster: `grid`'s
 /// rows run over `fy` and columns over `fx` (both ascending), so with y
 /// pointing down the top row is the most negative vertical frequency.
@@ -429,7 +460,7 @@ pub(crate) fn frequency_section(
     kind: SectionKind,
     title: &str,
     grid: &Grid,
-    unit: &str,
+    units: &[String; 2],
     value_label: &str,
     marks: Vec<RasterMark>,
 ) -> ReportSection {
@@ -443,8 +474,8 @@ pub(crate) fn frequency_section(
         values: grid.data.clone(),
         x_range: (x0, x0 + grid.cols as f64 * sx),
         y_range: (y0, y0 + grid.rows as f64 * sy),
-        x_title: format!("Horizontal frequency ({unit})"),
-        y_title: format!("Vertical frequency ({unit})"),
+        x_title: format!("Horizontal frequency ({})", units[0]),
+        y_title: format!("Vertical frequency ({})", units[1]),
         value_title: value_label.to_owned(),
         y_down: true,
         marks,

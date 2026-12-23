@@ -20,6 +20,7 @@ fn one_t(x: &[f64]) -> (f64, f64) {
 }
 
 fn close(label: &str, got: f64, want: f64, tol: f64) {
+    stat_core::accuracy::record_value(file!(), label, got, want, tol);
     assert!((got - want).abs() < tol, "{label}: {got} vs BayesFactor {want}");
 }
 
@@ -128,4 +129,27 @@ fn contingency_tables() {
     close("3×3 joint", bf3(Sampling::JointMultinomial), 1.215_451_286_507_37, 1e-9);
     close("3×3 cols", bf3(Sampling::FixedColumns), 0.125_807_653_291_27, 1e-9);
     close("3×3 poisson", bf3(Sampling::Poisson), 2.437_910_501_565_37, 1e-9);
+}
+
+/// Posterior of ρ when |r| is close to 1 (uniform prior), against a
+/// 2,000,001-point SciPy tabulation in atanh ρ with `scipy.special.hyp2f1`
+/// (the computation is below). The old grid of equal steps of
+/// 0.0005 in ρ gave 0.99902–0.99997 for the first case.
+///
+/// ```text
+/// z = linspace(atanh r − 20/√(n−3), atanh r + 20/√(n−3), 2_000_001); ρ = tanh z
+/// ln p = ½(n−1)ln(1−ρ²) + (3/2−n)ln(1−ρr) + ln ₂F₁(½,½;n−½;(1+ρr)/2) + ln(1−ρ²)
+/// ```
+#[test]
+fn correlation_posterior_near_one() {
+    for (r, n, lo, med, hi) in [
+        (0.9999, 100.0, 0.9998433031039108, 0.9998947561958981, 0.9999292201178362),
+        (0.999, 1000.0, 0.9988622344120521, 0.9989949841485324, 0.9991122407023612),
+    ] {
+        let t = correlation(r, n, 1.0, Direction::TwoSided, 0.95).unwrap();
+        let s = &t.summary;
+        assert!((s.equal_tailed.0 - lo).abs() < 2e-7, "{r}: {:?}", s.equal_tailed);
+        assert!((s.median - med).abs() < 2e-7, "{r}: {}", s.median);
+        assert!((s.equal_tailed.1 - hi).abs() < 2e-7, "{r}: {:?}", s.equal_tailed);
+    }
 }

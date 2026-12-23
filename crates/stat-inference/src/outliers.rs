@@ -440,7 +440,8 @@ pub struct DixonTest {
 /// # Errors
 /// [`StatError::InsufficientData`] below the ratio's minimum size;
 /// [`StatError::NonFiniteInput`] for NaN/±∞; [`StatError::InvalidArgument`]
-/// when the ratio's denominator is zero or `alpha ∉ (0, 1)`.
+/// when the denominator of every ratio the alternative needs is zero, or
+/// `alpha ∉ (0, 1)`.
 pub fn dixon_test(x: &[f64], ratio: Option<DixonRatio>, alternative: Alternative, alpha: f64) -> Result<DixonTest> {
     check_finite(x, "sample values")?;
     check_alpha(alpha)?;
@@ -453,21 +454,20 @@ pub fn dixon_test(x: &[f64], ratio: Option<DixonRatio>, alternative: Alternative
     let sorted = |k: usize| x[order[k]];
     let high_den = sorted(n - 1) - sorted(j);
     let low_den = sorted(n - 1 - j) - sorted(0);
-    if high_den <= 0.0 || low_den <= 0.0 {
-        return Err(invalid("the ratio's denominator is zero (too many tied values)"));
-    }
-    let high = (sorted(n - 1) - sorted(n - 1 - i)) / high_den;
-    let low = (sorted(i) - sorted(0)) / low_den;
+    // Only the ends the alternative tests need a non-zero denominator: the
+    // largest value can be tested when the smallest ones are tied.
+    let high = (high_den > 0.0).then(|| (sorted(n - 1) - sorted(n - 1 - i)) / high_den);
+    let low = (low_den > 0.0).then(|| (sorted(i) - sorted(0)) / low_den);
+    let tied = || invalid("the ratio's denominator is zero (too many tied values)");
     let (statistic, index) = match alternative {
-        Alternative::Greater => (high, order[n - 1]),
-        Alternative::Less => (low, order[0]),
-        Alternative::TwoSided => {
-            if high >= low {
-                (high, order[n - 1])
-            } else {
-                (low, order[0])
-            }
-        }
+        Alternative::Greater => (high.ok_or_else(tied)?, order[n - 1]),
+        Alternative::Less => (low.ok_or_else(tied)?, order[0]),
+        Alternative::TwoSided => match (high, low) {
+            (Some(h), Some(l)) if l > h => (l, order[0]),
+            (Some(h), _) => (h, order[n - 1]),
+            (None, Some(l)) => (l, order[0]),
+            (None, None) => return Err(tied()),
+        },
     };
     let one = dist.sf(statistic);
     let (p_value, crit_alpha) = match alternative {
@@ -609,6 +609,13 @@ mod tests {
         assert!((t.p_value - 2.0 * d.sf(t.statistic)).abs() < 1e-12);
         assert!((d.sf(t.critical_value) - 0.025).abs() < 1e-9);
         assert!(dixon_test(&[1.0, 2.0], None, Alternative::TwoSided, 0.05).is_err());
-        assert!(dixon_test(&[1.0, 1.0, 1.0, 2.0], Some(DixonRatio::R11), Alternative::Greater, 0.05).is_err());
+        assert!(dixon_test(&[1.0, 1.0, 1.0, 2.0], Some(DixonRatio::R11), Alternative::Less, 0.05).is_err());
+        // The largest value can be tested when the smallest ones are tied:
+        // only the upper ratio's denominator is needed.
+        let tied = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 9.0];
+        let t = dixon_test(&tied, Some(DixonRatio::R11), Alternative::Greater, 0.05).unwrap();
+        assert_eq!((t.value, t.statistic), (9.0, 1.0));
+        assert_eq!(dixon_test(&tied, Some(DixonRatio::R11), Alternative::TwoSided, 0.05).unwrap().value, 9.0);
+        assert!(dixon_test(&tied, Some(DixonRatio::R11), Alternative::Less, 0.05).is_err());
     }
 }

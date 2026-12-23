@@ -85,7 +85,8 @@ impl Default for NetworkSettings {
     }
 }
 
-/// Most nodes a network lays out.
+/// Most nodes a network lays out, and most categories a chord diagram or a
+/// Sankey stage draws.
 pub const MAX_NODES: usize = 500;
 
 /// A node of a flow chart.
@@ -184,7 +185,7 @@ fn flow_rows(
         .copied()
         .filter(|&r| !rs.filtered[r] && (r >= state.len() || !state.is_excluded(r)) && weight[r] > 0.0)
         .collect();
-    notes.extend(filter_note(state, options, &rs.passes));
+    notes.extend(filter_note(table, state, options, &rs.passes));
     (used, weight, notes, rs)
 }
 
@@ -232,6 +233,7 @@ fn flow_frame(extra: PanelExtra, legend: Legend, notes: Vec<String>, rs: crate::
         notes,
         pages: rs.pages,
         page: rs.page,
+        shares: None,
     }
 }
 
@@ -248,14 +250,41 @@ const NODE_GRAY: Rgba = Rgba::rgb(120, 128, 144);
 /// orders, adding the product of their weights.
 #[must_use]
 pub fn weighted_crossings(links: &[Vec<(usize, usize, f64)>]) -> f64 {
+    // Links in source order; for each, the weight of the links with an
+    // earlier source and a later target, read from a Fenwick tree over the
+    // targets (E log E rather than every pair of links).
     let mut total = 0.0;
     for stage in links {
-        for (i, a) in stage.iter().enumerate() {
-            for b in &stage[i + 1..] {
-                if (a.0 < b.0 && a.1 > b.1) || (a.0 > b.0 && a.1 < b.1) {
-                    total += a.2 * b.2;
-                }
+        let mut sorted: Vec<(usize, usize, f64)> = stage.clone();
+        sorted.sort_by_key(|a| (a.0, a.1));
+        let size = sorted.iter().map(|a| a.1 + 1).max().unwrap_or(0);
+        let mut tree = vec![0.0; size + 1];
+        let mut inserted = 0.0;
+        // Weight of inserted links whose target is at most `t`.
+        let prefix = |tree: &[f64], t: usize| {
+            let (mut i, mut sum) = (t + 1, 0.0);
+            while i > 0 {
+                sum += tree[i];
+                i &= i - 1;
             }
+            sum
+        };
+        let mut start = 0;
+        while start < sorted.len() {
+            let source = sorted[start].0;
+            let end = start + sorted[start..].iter().take_while(|a| a.0 == source).count();
+            for b in &sorted[start..end] {
+                total += b.2 * (inserted - prefix(&tree, b.1));
+            }
+            for b in &sorted[start..end] {
+                let mut i = b.1 + 1;
+                while i <= size {
+                    tree[i] += b.2;
+                    i += i & i.wrapping_neg();
+                }
+                inserted += b.2;
+            }
+            start = end;
         }
     }
     total
@@ -352,6 +381,13 @@ pub fn build_sankey_frame(
     let label = |s: usize, r: usize| stage_labels[s][r].as_ref().expect("complete row");
     let levels: Vec<Vec<String>> =
         (0..plan.x.len()).map(|s| sorted_levels(complete.iter().map(|&r| label(s, r)))).collect();
+    if let Some((s, l)) = levels.iter().enumerate().find(|(_, l)| l.len() > MAX_NODES) {
+        return Err(invalid(format!(
+            "a Sankey diagram draws at most {MAX_NODES} categories per stage ({:?} has {})",
+            plan.x[s],
+            l.len()
+        )));
+    }
     let code = |s: usize, r: usize| levels[s].binary_search_by(|l| natural_order(l, label(s, r))).expect("a level");
     let stages = levels.len();
     // Flows between consecutive stages, split by the first stage's level.
@@ -565,6 +601,12 @@ pub fn build_chord_frame(
             .map(|&r| from[r].as_ref().expect("complete"))
             .chain(complete.iter().map(|&r| to[r].as_ref().expect("complete"))),
     );
+    if levels.len() > MAX_NODES {
+        return Err(invalid(format!(
+            "a chord diagram draws at most {MAX_NODES} categories (these columns have {})",
+            levels.len()
+        )));
+    }
     let idx = |l: &str| levels.binary_search_by(|x| natural_order(x, l)).expect("a level");
     let n = levels.len();
     let mut flow: BTreeMap<(usize, usize), (f64, Vec<usize>)> = BTreeMap::new();
@@ -978,6 +1020,40 @@ mod tests {
         assert_eq!(rank(&order[0], 0), rank(&order[1], 1));
         assert_eq!(rank(&order[0], 1), rank(&order[1], 0));
         assert_eq!(weighted_crossings(&[vec![(0, 1, 2.0), (1, 0, 3.0)]]), 6.0);
+        // The tree count agrees with comparing every pair of links.
+        let links: Vec<(usize, usize, f64)> =
+            (0..300).map(|i| ((i * 37) % 23, (i * 53) % 29, 1.0 + (i % 7) as f64)).collect();
+        let mut pairs = 0.0;
+        for (i, a) in links.iter().enumerate() {
+            for b in &links[i + 1..] {
+                if (a.0 < b.0 && a.1 > b.1) || (a.0 > b.0 && a.1 < b.1) {
+                    pairs += a.2 * b.2;
+                }
+            }
+        }
+        assert_eq!(weighted_crossings(&[links]), pairs);
+    }
+
+    /// An ID-like column is refused with a message instead of freezing the
+    /// layout.
+    #[test]
+    fn too_many_categories_are_refused() {
+        let n = MAX_NODES + 1;
+        let t = DataTable::new(
+            "ids",
+            vec![
+                stat_data::Column::text("id", (0..n).map(|i| format!("id{i}")).collect()),
+                stat_data::Column::text("to", (0..n).map(|i| ["a", "b"][i % 2].to_owned()).collect()),
+            ],
+        )
+        .unwrap();
+        let state = RowStateManager::new(n);
+        let plan = EncodingPlan { x: vec!["id".into(), "to".into()], ..Default::default() };
+        let options = FrameOptions::default();
+        let sankey = build_sankey_frame(&t, &state, &plan, &options, FlowSettings::default()).unwrap_err();
+        assert!(sankey.to_string().contains("at most"), "{sankey}");
+        let chord = build_chord_frame(&t, &state, &plan, &options, FlowSettings::default()).unwrap_err();
+        assert!(chord.to_string().contains("at most"), "{chord}");
     }
 
     #[test]

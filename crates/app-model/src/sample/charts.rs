@@ -2,6 +2,7 @@
 //! graph canvas: an invented fortnight of harbour weather, an invented
 //! household budget and invented soil textures.
 
+use stat_core::portable::PortableMath;
 use super::{Sample, table, text};
 use crate::project::SavedReport;
 use stat_core::rng::Rng;
@@ -49,10 +50,10 @@ pub fn harbour_weather() -> DataTable {
     let mut cols: [Vec<f64>; 9] = Default::default();
     let (mut part, mut sky) = (Vec::new(), Vec::new());
     for day in 1..=14 {
-        let front = (f64::from(day) / 14.0 * std::f64::consts::TAU).sin();
+        let front = (f64::from(day) / 14.0 * std::f64::consts::TAU).p_sin();
         for k in 0..8 {
             let hour = 3 * k;
-            let diurnal = ((f64::from(hour) - 9.0) / 24.0 * std::f64::consts::TAU).sin();
+            let diurnal = ((f64::from(hour) - 9.0) / 24.0 * std::f64::consts::TAU).p_sin();
             let direction = (225.0 + 30.0 * diurnal + 25.0 * front + 3.0 * noise(10)).rem_euclid(360.0).round();
             let speed = round((4.5 + 2.5 * diurnal + 2.0 * front + 0.2 * noise(8)).max(0.3), 1);
             let towards = (direction + 180.0).to_radians();
@@ -63,8 +64,8 @@ pub fn harbour_weather() -> DataTable {
             cols[1].push(f64::from(hour));
             cols[2].push(direction);
             cols[3].push(speed);
-            cols[4].push(round(speed * towards.sin(), 2));
-            cols[5].push(round(speed * towards.cos(), 2));
+            cols[4].push(round(speed * towards.p_sin(), 2));
+            cols[5].push(round(speed * towards.p_cos(), 2));
             cols[6].push(temperature);
             cols[7].push(humidity);
             cols[8].push(pressure);
@@ -254,9 +255,9 @@ mod tests {
         let num = |c: &str| t.column(t.find(c).unwrap()).unwrap().as_numeric().unwrap().to_vec();
         let (d, s, e, n) = (num("Wind direction (°)"), num("Wind speed (m/s)"), num("East (m/s)"), num("North (m/s)"));
         for r in 0..t.n_rows() {
-            assert!((e[r].hypot(n[r]) - s[r]).abs() < 0.02, "row {r}");
+            assert!((e[r].p_hypot(n[r]) - s[r]).abs() < 0.02, "row {r}");
             // A wind from direction d blows towards d + 180°.
-            let towards = e[r].atan2(n[r]).to_degrees().rem_euclid(360.0);
+            let towards = e[r].p_atan2(n[r]).to_degrees().rem_euclid(360.0);
             let diff = (towards - (d[r] + 180.0).rem_euclid(360.0)).abs();
             assert!(diff.min(360.0 - diff) < 1.0, "row {r}");
         }

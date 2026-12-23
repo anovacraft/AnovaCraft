@@ -227,6 +227,18 @@ pub(super) fn prune(folders: &mut [Folder], keep: &dyn Fn(&TreeItem) -> bool) {
     }
 }
 
+/// Rename notebook `old` to `new` wherever `folders` hold it.
+pub(super) fn rename_notebook(folders: &mut [Folder], old: &str, new: &str) {
+    for f in folders {
+        for item in &mut f.items {
+            if matches!(item, TreeItem::Notebook(n) if n == old) {
+                *item = TreeItem::Notebook(new.to_owned());
+            }
+        }
+        rename_notebook(&mut f.folders, old, new);
+    }
+}
+
 /// `name`, or `name 2`, `name 3`, … so it differs from every name in `taken`.
 fn unused_name(name: &str, taken: &[String]) -> String {
     if !taken.iter().any(|t| t == name) {
@@ -295,7 +307,7 @@ fn move_menu(ui: &mut egui::Ui, project: u64, folders: &[Folder], what: &Dragged
         Dragged::Item(_) => current.is_none(),
         Dragged::Folder(id) => folders.iter().any(|f| f.id == *id),
     };
-    ui.menu_button("Move to folder", |ui| {
+    crate::menus::submenu(ui, "Move to folder", |ui| {
         if ui.button("New folder").on_hover_text("Make a folder in this project and move this into it").clicked() {
             actions.push(Action::Folder(project, FolderOp::New { parent: None, with: Some(what.clone()) }));
             ui.close_menu();
@@ -612,13 +624,10 @@ impl StatsApp {
         actions: &mut Vec<Action>,
     ) {
         let folders = self.folders(project);
-        ui.horizontal(|ui| {
+        crate::dialog_kit::sidebar_row(ui, |ui| {
             ui.add_space(12.0 * depth as f32);
-            let (arrow, fold) =
-                if f.collapsed { ("▸", "Show what this folder holds") } else { ("▾", "Fold this folder away") };
-            let button = ui.add(egui::Button::new(arrow).frame(false)).on_hover_text(fold);
-            button
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Fold {}", f.name)));
+            let fold = if f.collapsed { "Show what this folder holds" } else { "Fold this folder away" };
+            let button = crate::dialog_kit::fold_toggle(ui, !f.collapsed, &format!("Fold {}", f.name)).on_hover_text(fold);
             if button.clicked() {
                 actions.push(Action::Folder(project, FolderOp::Fold(f.id)));
             }
@@ -645,7 +654,7 @@ impl StatsApp {
             }
             drag_source(ui, &response, TreeDrag { project, what: Dragged::Folder(f.id), label: f.name.clone() });
             drop_target(ui, &response, project, Some(f.id), actions);
-            response.context_menu(|ui| {
+            response.styled_context_menu(|ui| {
                 renaming::menu_item(ui, target, Place::Sidebar, &f.name, "this folder");
                 if ui.button("New folder inside").clicked() {
                     actions.push(Action::Folder(project, FolderOp::New { parent: Some(f.id), with: None }));
@@ -770,12 +779,9 @@ impl StatsApp {
             return;
         }
         let folded = self.reports_folded(ui.ctx(), doc.id);
-        let (arrow, tip) =
-            if folded { ("▸", "Show this table's reports") } else { ("▾", "Fold this table's reports away") };
-        let response = ui.add_sized([width, 0.0], egui::Button::new(arrow).frame(false)).on_hover_text(tip);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Reports of {}", doc.name()))
-        });
+        let tip = if folded { "Show this table's reports" } else { "Fold this table's reports away" };
+        let response =
+            crate::dialog_kit::fold_toggle(ui, !folded, &format!("Reports of {}", doc.name())).on_hover_text(tip);
         if response.clicked() {
             let id = doc.id;
             ui.ctx().data_mut(|d| {
@@ -793,20 +799,38 @@ impl StatsApp {
         let doc = &self.documents[i];
         let item = TreeItem::Report { doc: doc.id, report: r.id() };
         let title = r.title();
-        ui.horizontal(|ui| {
-            ui.add_space(12.0 * depth as f32);
+        // The other reports' titles, so that cut titles stay told apart.
+        let siblings: Vec<String> = doc.reports.iter().filter(|o| o.id() != r.id()).map(Report::title).collect();
+        crate::dialog_kit::sidebar_row(ui, |ui| {
+            ui.add_space(12.0 * depth as f32 + 8.0);
             let size = 13.0 * theme::text_scale(ui);
             let (icon, kind) =
                 if r.is_graph() { (Icon::ChartScatter, "Graph canvas") } else { (Icon::FileText, "Report") };
-            icons::show(ui, icon, size, ui.visuals().weak_text_color());
-            // Cut to the sidebar's width rather than widening it.
-            let response = ui
-                .add(egui::Label::new(title.as_str()).truncate().sense(egui::Sense::click_and_drag()))
-                .on_hover_text(format!(
-                    "{kind} of {}{}: {title}\nClick to show it; drag it onto a folder; right-click for more",
-                    doc.name(),
-                    if away { " (filed here apart from its table)" } else { "" }
-                ));
+            icons::show(ui, icon, size, theme::Chrome::of(ui).tertiary);
+            // The window mark goes at the right end first, and the title is
+            // cut to the room left beside it: a title cut to the whole width
+            // with the mark after it would widen the sidebar every frame.
+            let in_window = self.in_window(doc.id, View::Report(r.id()));
+            let label = |ui: &mut egui::Ui| {
+                crate::dialog_kit::distinct_label(ui, title.as_str(), siblings.iter().map(String::as_str)).on_hover_text(
+                    format!(
+                        "{kind} of {}{}: {title}\nClick to show it; drag it onto a folder; right-click for more",
+                        doc.name(),
+                        if away { " (filed here apart from its table)" } else { "" }
+                    ),
+                )
+            };
+            let response = if in_window {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::window_glyph(ui, ui.visuals().text_color())
+                        .on_hover_text("In a window of its own. Click the report to bring the window to the front.")
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "In its own window"));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), label).inner
+                })
+                .inner
+            } else {
+                label(ui)
+            };
             if response.clicked() {
                 actions.push(Action::ShowReport { doc: doc.id, report: r.id() });
             }
@@ -815,7 +839,7 @@ impl StatsApp {
                 &response,
                 TreeDrag { project: doc.project, what: Dragged::Item(item.clone()), label: title.clone() },
             );
-            response.context_menu(|ui| {
+            response.styled_context_menu(|ui| {
                 if ui.button("Show").clicked() {
                     actions.push(Action::ShowReport { doc: doc.id, report: r.id() });
                     ui.close_menu();
@@ -827,7 +851,7 @@ impl StatsApp {
                         ui.close_menu();
                     }
                 } else if ui
-                    .button("Open in new window")
+                    .button("Open in window")
                     .on_hover_text("Show this report in a window of its own")
                     .clicked()
                 {
@@ -837,20 +861,15 @@ impl StatsApp {
                 ui.separator();
                 move_menu(ui, doc.project, self.folders(doc.project), &Dragged::Item(item.clone()), actions);
             });
-            if self.in_window(doc.id, View::Report(r.id())) {
-                theme::window_glyph(ui, ui.visuals().text_color())
-                    .on_hover_text("In a window of its own. Click the report to bring the window to the front.")
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "In its own window"));
-            }
         });
     }
 
     /// Notebook `name` of project `project` in the tree, `depth` levels in.
     fn notebook_row(&self, ui: &mut egui::Ui, project: u64, name: &str, depth: usize, actions: &mut Vec<Action>) {
-        ui.horizontal(|ui| {
-            ui.add_space(12.0 * depth as f32);
+        crate::dialog_kit::sidebar_row(ui, |ui| {
+            ui.add_space(12.0 * depth as f32 + 8.0);
             let size = 13.0 * theme::text_scale(ui);
-            icons::show(ui, Icon::BookOpen, size, ui.visuals().weak_text_color());
+            icons::show(ui, Icon::BookOpen, size, theme::Chrome::of(ui).tertiary);
             let response = ui
                 .add(egui::Label::new(name).truncate().sense(egui::Sense::click_and_drag()))
                 .on_hover_text("Script notebook\nClick to open it; drag it onto a folder; right-click for more");
@@ -859,7 +878,7 @@ impl StatsApp {
             }
             let item = TreeItem::Notebook(name.to_owned());
             drag_source(ui, &response, TreeDrag { project, what: Dragged::Item(item.clone()), label: name.to_owned() });
-            response.context_menu(|ui| {
+            response.styled_context_menu(|ui| {
                 if ui.button("Open").clicked() {
                     actions.push(Action::OpenNotebook(project, name.to_owned()));
                     ui.close_menu();
@@ -966,5 +985,25 @@ mod tests {
         all_names(&folders, &mut names);
         assert_eq!(unused_name("A", &names), "A 2");
         assert_eq!(unused_name("New folder", &names), "New folder");
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    /// A renamed notebook keeps its place in its (nested) folder.
+    #[test]
+    fn a_renamed_notebook_stays_in_its_folder() {
+        let inner = Folder {
+            id: 2,
+            name: "Inner".into(),
+            folders: Vec::new(),
+            items: vec![TreeItem::Notebook("Draft".into()), TreeItem::Table(7)],
+            collapsed: false,
+        };
+        let mut folders = vec![Folder { id: 1, name: "Outer".into(), folders: vec![inner], items: Vec::new(), collapsed: false }];
+        rename_notebook(&mut folders, "Draft", "Final");
+        assert_eq!(folders[0].folders[0].items, vec![TreeItem::Notebook("Final".into()), TreeItem::Table(7)]);
     }
 }

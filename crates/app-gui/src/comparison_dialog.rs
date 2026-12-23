@@ -56,7 +56,7 @@ impl ComparisonDialog {
             let Some(c) = table.column(i) else { continue };
             *chosen = i != response
                 && c.as_numeric().is_some()
-                && (c.name.starts_with(&format!("Predicted {name}")) || c.name.starts_with(&format!("Prob {name} =")));
+                && (predicts(table, &c.name, &name) || c.name.starts_with(&format!("Prob {name} =")));
         }
     }
 
@@ -153,5 +153,38 @@ impl Remember for ComparisonDialog {
     fn prefill(&mut self, columns: &[usize], table: &DataTable) {
         let numeric: Vec<usize> = columns.iter().copied().filter(|&c| kit::is_numeric(table, c)).collect();
         self.chosen = kit::mask(table.n_cols(), &numeric);
+    }
+}
+
+/// Whether `column` holds predictions of `response`: "Predicted y", or a
+/// renumbered copy "Predicted y 2" (unless the table has a column "y 2",
+/// whose predictions that would be). "Predicted yield" is not one.
+fn predicts(table: &DataTable, column: &str, response: &str) -> bool {
+    let Some(rest) = column.strip_prefix("Predicted ") else { return false };
+    if rest == response {
+        return true;
+    }
+    let numbered = rest
+        .strip_prefix(response)
+        .and_then(|t| t.strip_prefix(' '))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    numbered && table.find(rest).is_none()
+}
+
+#[cfg(test)]
+mod predicts_tests {
+    use super::*;
+
+    /// Response "Time" ticks its own predictions, not those of "Timeout"
+    /// or of another column "Time 2".
+    #[test]
+    fn only_the_responses_own_predictions_are_ticked() {
+        let col = |n: &str| stat_data::Column::numeric(n, vec![1.0]);
+        let table = DataTable::new("t", vec![col("Time"), col("Time 2"), col("Timeout")]).unwrap();
+        assert!(predicts(&table, "Predicted Time", "Time"));
+        assert!(!predicts(&table, "Predicted Timeout", "Time"));
+        assert!(!predicts(&table, "Predicted Time 2", "Time"), "Time 2 is a column of its own");
+        let table = DataTable::new("t", vec![col("Time")]).unwrap();
+        assert!(predicts(&table, "Predicted Time 2", "Time"), "a second model's predictions");
     }
 }

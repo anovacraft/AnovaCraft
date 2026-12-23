@@ -175,17 +175,22 @@ impl Fonts {
     fn wrap(&self, text: &str, mono: bool, size: f32, max: f32) -> Vec<Line> {
         let mut out = Vec::new();
         for paragraph in text.split('\n') {
-            let mut current = String::new();
-            for word in paragraph.split(' ') {
-                let candidate = if current.is_empty() { word.to_owned() } else { format!("{current} {word}") };
-                if self.line(&candidate, mono).width * size <= max || current.is_empty() && word.is_empty() {
+            // A line's indent (nested parts of a prediction formula) is kept,
+            // and lines wrapped from it start at the same indent.
+            let body = paragraph.trim_start_matches(' ');
+            let pad = &paragraph[..paragraph.len() - body.len()];
+            let mut current = pad.to_owned();
+            for word in body.split(' ') {
+                let fresh = current.len() == pad.len();
+                let candidate = if fresh { format!("{current}{word}") } else { format!("{current} {word}") };
+                if self.line(&candidate, mono).width * size <= max || fresh && word.is_empty() {
                     current = candidate;
                     continue;
                 }
-                if !current.is_empty() {
+                if !fresh {
                     out.push(self.line(&current, mono));
                 }
-                current = word.to_owned();
+                current = format!("{pad}{word}");
                 // A word wider than the line breaks between characters.
                 while self.line(&current, mono).width * size > max && current.chars().count() > 1 {
                     let mut head = String::new();
@@ -456,19 +461,44 @@ impl Layout<'_> {
             l.push(Op::Rule { x0, x1: x0 + table_w, y: l.y, width: 0.4, color: RULE });
         };
         start_fragment(self);
+        // The most a row can take on a page of its own, below the header.
+        let page_room = self.bottom() - MARGIN - header_h;
         for r in 1..cells.len() {
-            let lines = self.row_lines(t, cells, plan, r);
-            let h = row_height(&lines);
-            if self.y + h > self.bottom() {
+            let mut lines = self.row_lines(t, cells, plan, r);
+            // Nothing drawn yet below this page's header: the row is placed
+            // here whatever its height, so a header that fills the page
+            // cannot turn pages forever.
+            let mut fresh = false;
+            loop {
+                let h = row_height(&lines);
+                let fit = ((self.bottom() - self.y - 2.0 * vpad) / lh).floor().max(0.0) as usize;
+                if self.y + h <= self.bottom() || (fresh && (h <= page_room + 1e-3 || fit == 0)) {
+                    if r % 2 == 0 {
+                        self.push(Op::Fill { x: x0, y: self.y, w: table_w, h, color: ZEBRA });
+                    }
+                    self.cells(t, plan, &lines, false);
+                    self.y += h;
+                    break;
+                }
+                // A row taller than a page is split between pages, its
+                // cells' lines continuing on the next; a shorter one moves
+                // whole to the next page.
+                if h > page_room && fit >= 1 {
+                    let rest: Vec<Vec<Line>> =
+                        lines.iter_mut().map(|cell| cell.split_off(fit.min(cell.len()))).collect();
+                    let part = row_height(&lines);
+                    if r % 2 == 0 {
+                        self.push(Op::Fill { x: x0, y: self.y, w: table_w, h: part, color: ZEBRA });
+                    }
+                    self.cells(t, plan, &lines, false);
+                    self.y += part;
+                    lines = rest;
+                }
                 self.push(Op::Rule { x0, x1: x0 + table_w, y: self.y, width: 0.4, color: HAIRLINE });
                 self.new_page();
                 start_fragment(self);
+                fresh = true;
             }
-            if r % 2 == 0 {
-                self.push(Op::Fill { x: x0, y: self.y, w: table_w, h, color: ZEBRA });
-            }
-            self.cells(t, plan, &lines, false);
-            self.y += h;
         }
         self.push(Op::Rule { x0, x1: x0 + table_w, y: self.y, width: 0.8, color: RULE });
     }
@@ -809,6 +839,11 @@ mod tests {
         assert!(wrapped.iter().all(|l| l.width * 10.0 <= 60.0 + 1e-3));
         let long = fonts.wrap(&"x".repeat(200), true, 10.0, 100.0);
         assert!(long.len() > 3 && long.iter().all(|l| l.width * 10.0 <= 100.0 + 1e-3));
+        // Indented lines (nested parts of a prediction formula) keep their
+        // indent: four spaces of a monospace font are four characters wide.
+        let indented = fonts.wrap("if x\n    then y", true, 10.0, 500.0);
+        let (plain, deep) = (fonts.line("then y", true).width, indented[1].width);
+        assert!((deep - plain - fonts.line("    ", true).width).abs() < 1e-4, "{deep} {plain}");
     }
 
     #[test]
@@ -873,6 +908,53 @@ mod tests {
         }
     }
 
+    /// A row taller than a page is split across pages; nothing is drawn
+    /// past a page's foot.
+    #[test]
+    fn rows_taller_than_a_page_continue_on_the_next() {
+        let fonts = Fonts::load().unwrap();
+        let mut t = TextTable::new(["Term", "Note"]);
+        t.push(["a".to_owned(), (0..400).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")]);
+        t.push(["b".to_owned(), "short".to_owned()]);
+        let doc = ReportDocument {
+            title: "T".into(),
+            meta: String::new(),
+            blocks: vec![Block::Table(DocTable::new(t))],
+            reports: vec![],
+        };
+        let l = layout_of(&fonts, &doc);
+        assert!(l.pages.len() >= 3, "{}", l.pages.len());
+        let mut texts = 0;
+        for page in &l.pages {
+            for op in page {
+                if let Op::Text { y, .. } = op {
+                    assert!(*y <= l.bottom() + 1e-3, "{y} past {}", l.bottom());
+                    texts += 1;
+                }
+            }
+        }
+        // Every line of the long cell, both header cells on each page, and
+        // the other three cells.
+        assert!(texts >= 400 + 3, "{texts}");
+    }
+
+    #[test]
+    fn a_header_that_fills_the_page_still_ends() {
+        let fonts = Fonts::load().unwrap();
+        let long = (0..200).map(|i| format!("title {i}")).collect::<Vec<_>>().join("\n");
+        let mut t = TextTable::new([long.as_str(), "Note"]);
+        t.push(["a".to_owned(), "one".to_owned()]);
+        t.push(["b".to_owned(), "two".to_owned()]);
+        let doc = ReportDocument {
+            title: "T".into(),
+            meta: String::new(),
+            blocks: vec![Block::Table(DocTable::new(t))],
+            reports: vec![],
+        };
+        let l = layout_of(&fonts, &doc);
+        assert!(l.pages.len() <= 4, "{}", l.pages.len());
+    }
+
     /// A whole export: valid PDF with one page per page laid out, the
     /// section titles in the text and bookmarks, checked with pdftotext
     /// when Poppler is installed.
@@ -891,15 +973,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("r.pdf");
         std::fs::write(&path, &pdf).unwrap();
-        if let Ok(out) = std::process::Command::new("pdftotext").arg("-layout").arg(&path).arg("-").output() {
-            if out.status.success() {
+        if let Ok(out) = std::process::Command::new("pdftotext").arg("-layout").arg(&path).arg("-").output()
+            && out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 for r in &computed {
                     assert!(text.contains(&r.title), "{}", r.title);
                 }
                 assert!(text.contains("Page 1 of"));
             }
-        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

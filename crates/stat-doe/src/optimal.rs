@@ -72,7 +72,7 @@ impl Term {
         self.powers.iter().zip(x).filter(|(p, _)| **p > 0).map(|(&p, &v)| v.powi(i32::from(p))).product()
     }
 
-    /// Label such as `"A*B"`, `"A^2"` or `"Intercept"`.
+    /// Label such as `"A × B"`, `"A²"` or `"Intercept"`.
     #[must_use]
     pub fn label(&self, names: &[String]) -> String {
         let parts: Vec<String> = self
@@ -100,10 +100,10 @@ pub struct ModelFormula {
 impl ModelFormula {
     fn from_terms(k: usize, extra: impl IntoIterator<Item = Vec<u8>>) -> Self {
         let mut terms = vec![Term { powers: vec![0; k] }];
+        let mut seen: std::collections::HashSet<Vec<u8>> = std::iter::once(vec![0; k]).collect();
         for powers in extra {
-            let t = Term { powers };
-            if !terms.contains(&t) {
-                terms.push(t);
+            if seen.insert(powers.clone()) {
+                terms.push(Term { powers });
             }
         }
         // Intercept, then by degree, keeping first-mention order within a degree.
@@ -258,7 +258,7 @@ impl ModelFormula {
         self.terms.iter().map(|t| t.eval(x)).collect()
     }
 
-    /// Readable formula, e.g. `"A + B + A*B"`.
+    /// Readable formula, e.g. `"A + B + A × B"`.
     #[must_use]
     pub fn describe(&self, names: &[String]) -> String {
         let parts: Vec<String> = self.terms[1..].iter().map(|t| t.label(names)).collect();

@@ -157,6 +157,14 @@ fn logistic_trend_recovers_the_adoption_curve() {
     assert_eq!(fc.cell(0, "Time"), Some("2025-01-01"));
     let acc = table_of(&s, SectionKind::TrendModelAccuracy);
     assert!(cell(acc, 0, "Value") < 5.0, "MAPE");
+    // A horizon beyond 10 000 (from a project file or script) is refused
+    // before anything is allocated (fix-plan D31, 348).
+    let huge = SeriesExploreRequest {
+        method: ExploreMethod::Trend(TrendSettings { horizon: 1 << 40, ..TrendSettings::default() }),
+        ..r.clone()
+    };
+    let err = SeriesExploreAnalysis::run(&t, &RowStateManager::new(t.n_rows()), &huge).unwrap_err();
+    assert!(err.to_string().contains("10 000"), "{err}");
     // Linear, quadratic and exponential trends give prediction limits.
     for model in [TrendChoice::Linear, TrendChoice::Quadratic, TrendChoice::Exponential] {
         let r = SeriesExploreRequest {
@@ -311,4 +319,12 @@ fn requests_round_trip_and_reload_identically() {
             assert_eq!(format!("{:?}", one.sections), format!("{:?}", two.sections));
         }
     }
+}
+
+/// Lag plots tick their lag axis at whole numbers only.
+#[test]
+fn needle_plots_tick_whole_lags() {
+    let p = needle_plot(&[-2.0, -1.0, 0.0, 1.0, 2.0], &[0.1, 0.2, 1.0, 0.2, 0.1], &[0.3; 5], ("Lag", "r"), ("r", "limits"));
+    assert!(p.x_whole_numbers);
+    assert!(!PlotSpec::default().x_whole_numbers);
 }

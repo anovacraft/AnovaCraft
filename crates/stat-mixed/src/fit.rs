@@ -393,6 +393,9 @@ pub(crate) struct Mode {
     pub logdet_u: f64,
     /// Working weights at the mode.
     pub weights: Vec<f64>,
+    /// Whether the penalized IRLS iterations settled (rather than stopping
+    /// at their limit).
+    pub converged: bool,
 }
 
 impl Problem<'_> {
@@ -532,7 +535,6 @@ impl Problem<'_> {
                 break;
             }
         }
-        let _ = converged;
         let mu: Vec<f64> = eta.iter().map(|&e| fam.inverse_link(e)).collect();
         let weights: Vec<f64> = (0..n).map(|i| fam.working_weight(mu[i], self.w[i], scale)).collect();
         // The determinant at the mode's own weights.
@@ -543,7 +545,7 @@ impl Problem<'_> {
             Some(bv) => bv.to_vec(),
             None => b,
         };
-        Some(Mode { u, beta: beta_out, eta, mu, log_f, logdet_u: sol.logdet_u, weights })
+        Some(Mode { u, beta: beta_out, eta, mu, log_f, logdet_u: sol.logdet_u, weights, converged })
     }
 
     /// Laplace approximation to −2 log likelihood at a mode.
@@ -707,6 +709,22 @@ pub fn fit_mixed(model: &MixedModel, options: &MixedOptions) -> Result<MixedFit>
         }
         if !t.z.is_finite() {
             return Err(StatError::NonFiniteInput { context: "random-effects design" });
+        }
+        if model.family == MixedFamily::Normal {
+            // With as many random effects as rows, a normal model's group and
+            // residual variances enter the likelihood only through their sum
+            // (Bates et al. 2015, lme4's nobs vs. nRE check).
+            let mut seen = vec![false; t.levels.len()];
+            for &c in &t.codes {
+                seen[c] = true;
+            }
+            let used = seen.iter().filter(|&&s| s).count();
+            if used * q >= n {
+                return Err(invalid(format!(
+                    "{} has {used} levels for {n} rows, too many to tell its variance from the residual variance",
+                    t.group
+                )));
+            }
         }
         let term = Term {
             q,
@@ -1478,9 +1496,11 @@ fn cr2_vectors(parts: &RobustParts, c: &[f64]) -> Vec<(Vec<f64>, Vec<f64>)> {
         .collect()
 }
 
-/// `P_ij` of the CR2 tests for contrasts `s` and `t`:
+/// `P_ij` of the CR2 tests for contrasts `s` and `t` (the oracle for the
+/// trace forms of [`bell_mccaffrey_df`] and [`htz_eta`]):
 /// `δᵢⱼ uₛⱼᵀV̂ⱼuₜⱼ − aₛᵢᵀMaₜⱼ` (the working-model covariances of the
 /// clusters' contributions).
+#[cfg(test)]
 fn cr2_p(parts: &RobustParts, s: &[(Vec<f64>, Vec<f64>)], t: &[(Vec<f64>, Vec<f64>)]) -> Vec<Vec<f64>> {
     let j_n = s.len();
     let p = parts.m.n;
@@ -1505,13 +1525,50 @@ fn cr2_p(parts: &RobustParts, s: &[(Vec<f64>, Vec<f64>)], t: &[(Vec<f64>, Vec<f6
         .collect()
 }
 
+/// `uₛⱼᵀV̂ⱼuₜⱼ` for each cluster `j`: the diagonal blocks of `P`.
+fn cr2_diagonal(parts: &RobustParts, s: &[(Vec<f64>, Vec<f64>)], t: &[(Vec<f64>, Vec<f64>)]) -> Vec<f64> {
+    parts
+        .clusters
+        .iter()
+        .zip(s.iter().zip(t))
+        .map(|(cl, ((us, _), (ut, _)))| {
+            let v = &cl.v;
+            (0..v.n).map(|r| us[r] * (0..v.n).map(|c| v.get(r, c) * ut[c]).sum::<f64>()).sum()
+        })
+        .collect()
+}
+
+/// `tr(M A M B)` for `p × p` matrices.
+fn trace_m_a_m_b(m: &Square, a: &Square, b: &Square) -> f64 {
+    let p = m.n;
+    let ma = matmul(&m.a, &a.a, p, p, p);
+    let mb = matmul(&m.a, &b.a, p, p, p);
+    (0..p).map(|r| (0..p).map(|c| ma[r * p + c] * mb[c * p + r]).sum::<f64>()).sum()
+}
+
 /// Bell–McCaffrey (Satterthwaite) degrees of freedom of `cᵀβ̂` with the CR2
-/// covariance: `(Σⱼ Pⱼⱼ)² / Σᵢⱼ Pᵢⱼ²` (Pustejovsky & Tipton 2018, §3.1).
+/// covariance: `(Σⱼ Pⱼⱼ)² / Σᵢⱼ Pᵢⱼ²` (Pustejovsky & Tipton 2018, §3.1),
+/// where `Pᵢⱼ = δᵢⱼ Dⱼ − aᵢᵀMaⱼ`. The sum of squares over all pairs is
+/// `Σⱼ (Dⱼ² − 2Dⱼ aⱼᵀMaⱼ) + tr(MSMS)` with `S = Σⱼ aⱼaⱼᵀ`, so the cost and
+/// memory grow with the number of clusters, not its square.
 fn bell_mccaffrey_df(parts: &RobustParts, c: &[f64]) -> Option<f64> {
     let v = cr2_vectors(parts, c);
-    let pm = cr2_p(parts, &v, &v);
-    let trace: f64 = (0..pm.len()).map(|j| pm[j][j]).sum();
-    let ss: f64 = pm.iter().flatten().map(|x| x * x).sum();
+    let p = parts.m.n;
+    let d = cr2_diagonal(parts, &v, &v);
+    let mut s = Square::zeros(p);
+    let mut trace = 0.0;
+    let mut ss = 0.0;
+    for ((_, a), &dj) in v.iter().zip(&d) {
+        let ama: f64 = (0..p).map(|r| a[r] * (0..p).map(|k| parts.m.get(r, k) * a[k]).sum::<f64>()).sum();
+        trace += dj - ama;
+        ss += dj * dj - 2.0 * dj * ama;
+        for r in 0..p {
+            for k in 0..p {
+                *s.at(r, k) += a[r] * a[k];
+            }
+        }
+    }
+    ss += trace_m_a_m_b(&parts.m, &s, &s);
     let df = trace * trace / ss;
     (df.is_finite() && df > 0.0).then_some(df)
 }
@@ -1519,41 +1576,70 @@ fn bell_mccaffrey_df(parts: &RobustParts, c: &[f64]) -> Option<f64> {
 /// The HTZ test's degrees of freedom `η` for the contrast rows `l`
 /// (Pustejovsky & Tipton 2018, §3.2): with `Ω = Σⱼ Pⱼⱼ` (`q × q`) and
 /// `Bᵢⱼ = Ω^{−½} Pᵢⱼ Ω^{−½}`, `η = q(q+1) / Σₛₜ Σᵢⱼ (Bᵢⱼ[s,t] Bᵢⱼ[t,s] + Bᵢⱼ[s,s] Bᵢⱼ[t,t])`.
+///
+/// With `W = Ω^{−½}`, `Bᵢⱼ = δᵢⱼ D̃ⱼ − Cᵢⱼ` where `D̃ⱼ = W Dⱼ W` and
+/// `Cᵢⱼ[s,t] = ãₛᵢᵀ M ãₜⱼ` for the mixed vectors `ãₛⱼ = Σₐ W[s,a] aₐⱼ`. The
+/// sums over all cluster pairs of products of `C` are traces,
+/// `Σᵢⱼ Cᵢⱼ[s,t]Cᵢⱼ[t,s] = tr(M Tₜₛ M Tₜₛ)` and
+/// `Σᵢⱼ Cᵢⱼ[s,s]Cᵢⱼ[t,t] = tr(M Tₛₜ M Tₜₛ)` with `Tᵤᵥ = Σⱼ ãᵤⱼãᵥⱼᵀ`, so
+/// no `J × J` array is formed.
 fn htz_eta(parts: &RobustParts, l: &[Vec<f64>]) -> Option<f64> {
     let q = l.len();
-    let vecs: Vec<Vec<(Vec<f64>, Vec<f64>)>> = l.iter().map(|c| cr2_vectors(parts, c)).collect();
-    let mut pa: Vec<Vec<Vec<Vec<f64>>>> = Vec::with_capacity(q);
-    for s in 0..q {
-        pa.push((0..q).map(|t| cr2_p(parts, &vecs[s], &vecs[t])).collect());
-    }
+    let p = parts.m.n;
     let j_n = parts.clusters.len();
-    let mut omega = Square::zeros(q);
+    let vecs: Vec<Vec<(Vec<f64>, Vec<f64>)>> = l.iter().map(|c| cr2_vectors(parts, c)).collect();
+    // dj[j][(s, t)] = Dⱼ[s,t] = uₛⱼᵀV̂ⱼuₜⱼ.
+    let mut dj = vec![Square::zeros(q); j_n];
     for s in 0..q {
-        for t in 0..q {
-            *omega.at(s, t) = (0..j_n).map(|j| pa[s][t][j][j]).sum();
+        for t in s..q {
+            for (j, value) in cr2_diagonal(parts, &vecs[s], &vecs[t]).into_iter().enumerate() {
+                *dj[j].at(s, t) = value;
+                *dj[j].at(t, s) = value;
+            }
         }
     }
-    let on = inverse_sqrt(&omega);
+    let ma = |a: &[f64]| -> Vec<f64> { (0..p).map(|r| (0..p).map(|k| parts.m.get(r, k) * a[k]).sum()).collect() };
+    // Ω = Σⱼ Pⱼⱼ = Σⱼ (Dⱼ − Cⱼⱼ) with the unmixed vectors.
+    let mut omega = Square::zeros(q);
+    for j in 0..j_n {
+        for s in 0..q {
+            let msj = ma(&vecs[s][j].1);
+            for t in 0..q {
+                let c: f64 = vecs[t][j].1.iter().zip(&msj).map(|(x, y)| x * y).sum();
+                *omega.at(s, t) += dj[j].get(s, t) - c;
+            }
+        }
+    }
+    let w = inverse_sqrt(&omega);
+    // Mixed vectors ãₛⱼ and blocks D̃ⱼ.
+    let mixed: Vec<Vec<Vec<f64>>> = (0..j_n)
+        .map(|j| (0..q).map(|s| (0..p).map(|r| (0..q).map(|a| w.get(s, a) * vecs[a][j].1[r]).sum()).collect()).collect())
+        .collect();
     let mut total = 0.0;
-    let mut b = Square::zeros(q);
-    for i in 0..j_n {
-        for j in 0..j_n {
-            for s in 0..q {
-                for t in 0..q {
-                    let mut acc = 0.0;
-                    for a in 0..q {
-                        for c in 0..q {
-                            acc += on.get(s, a) * pa[a][c][i][j] * on.get(c, t);
-                        }
+    let mut t_mats = vec![Square::zeros(p); q * q];
+    for j in 0..j_n {
+        let dt = matmul(&matmul(&w.a, &dj[j].a, q, q, q), &w.a, q, q, q);
+        let at = |s: usize, t: usize| dt[s * q + t];
+        let m_mixed: Vec<Vec<f64>> = (0..q).map(|s| ma(&mixed[j][s])).collect();
+        let c = |s: usize, t: usize| -> f64 { mixed[j][s].iter().zip(&m_mixed[t]).map(|(x, y)| x * y).sum() };
+        for s in 0..q {
+            for t in 0..q {
+                // Terms of Σⱼ with i = j only (the D̃ parts and their cross terms with C).
+                total += at(s, t) * at(t, s) - at(s, t) * c(t, s) - c(s, t) * at(t, s);
+                total += at(s, s) * at(t, t) - at(s, s) * c(t, t) - c(s, s) * at(t, t);
+                let tm = &mut t_mats[s * q + t];
+                for r in 0..p {
+                    for k in 0..p {
+                        *tm.at(r, k) += mixed[j][s][r] * mixed[j][t][k];
                     }
-                    *b.at(s, t) = acc;
                 }
             }
-            for s in 0..q {
-                for t in 0..q {
-                    total += b.get(s, t) * b.get(t, s) + b.get(s, s) * b.get(t, t);
-                }
-            }
+        }
+    }
+    for s in 0..q {
+        for t in 0..q {
+            let (tst, tts) = (&t_mats[s * q + t], &t_mats[t * q + s]);
+            total += trace_m_a_m_b(&parts.m, tts, tts) + trace_m_a_m_b(&parts.m, tst, tts);
         }
     }
     let eta = (q * (q + 1)) as f64 / total;
@@ -1786,6 +1872,12 @@ fn fit_glmm(problem: &Problem<'_>, options: &MixedOptions) -> Result<MixedFit> {
     if !converged {
         warnings.push("The optimizer reached its evaluation limit before converging.".to_owned());
     }
+    if !mode.converged {
+        warnings.push(
+            "The conditional modes of the random effects did not settle within 100 iterations; estimates may be inaccurate."
+                .to_owned(),
+        );
+    }
     if options.robust {
         warnings.push("Robust standard errors are available for normal responses only.".to_owned());
     }
@@ -2005,7 +2097,107 @@ impl MixedFit {
 
 #[cfg(test)]
 mod tests {
-    use super::combined_ddf;
+    use super::*;
+
+    // The pairwise forms as first written, kept as the oracle.
+    /// Bell–McCaffrey (Satterthwaite) degrees of freedom of `cᵀβ̂` with the CR2
+    /// covariance: `(Σⱼ Pⱼⱼ)² / Σᵢⱼ Pᵢⱼ²` (Pustejovsky & Tipton 2018, §3.1).
+    fn bell_mccaffrey_df_by_pairs(parts: &RobustParts, c: &[f64]) -> Option<f64> {
+        let v = cr2_vectors(parts, c);
+        let pm = cr2_p(parts, &v, &v);
+        let trace: f64 = (0..pm.len()).map(|j| pm[j][j]).sum();
+        let ss: f64 = pm.iter().flatten().map(|x| x * x).sum();
+        let df = trace * trace / ss;
+        (df.is_finite() && df > 0.0).then_some(df)
+    }
+
+    /// The HTZ test's degrees of freedom `η` for the contrast rows `l`
+    /// (Pustejovsky & Tipton 2018, §3.2): with `Ω = Σⱼ Pⱼⱼ` (`q × q`) and
+    /// `Bᵢⱼ = Ω^{−½} Pᵢⱼ Ω^{−½}`, `η = q(q+1) / Σₛₜ Σᵢⱼ (Bᵢⱼ[s,t] Bᵢⱼ[t,s] + Bᵢⱼ[s,s] Bᵢⱼ[t,t])`.
+    fn htz_eta_by_pairs(parts: &RobustParts, l: &[Vec<f64>]) -> Option<f64> {
+        let q = l.len();
+        let vecs: Vec<Vec<(Vec<f64>, Vec<f64>)>> = l.iter().map(|c| cr2_vectors(parts, c)).collect();
+        let mut pa: Vec<Vec<Vec<Vec<f64>>>> = Vec::with_capacity(q);
+        for s in 0..q {
+            pa.push((0..q).map(|t| cr2_p(parts, &vecs[s], &vecs[t])).collect());
+        }
+        let j_n = parts.clusters.len();
+        let mut omega = Square::zeros(q);
+        for s in 0..q {
+            for t in 0..q {
+                *omega.at(s, t) = (0..j_n).map(|j| pa[s][t][j][j]).sum();
+            }
+        }
+        let on = inverse_sqrt(&omega);
+        let mut total = 0.0;
+        let mut b = Square::zeros(q);
+        for i in 0..j_n {
+            for j in 0..j_n {
+                for s in 0..q {
+                    for t in 0..q {
+                        let mut acc = 0.0;
+                        for a in 0..q {
+                            for c in 0..q {
+                                acc += on.get(s, a) * pa[a][c][i][j] * on.get(c, t);
+                            }
+                        }
+                        *b.at(s, t) = acc;
+                    }
+                }
+                for s in 0..q {
+                    for t in 0..q {
+                        total += b.get(s, t) * b.get(t, s) + b.get(s, s) * b.get(t, t);
+                    }
+                }
+            }
+        }
+        let eta = (q * (q + 1)) as f64 / total;
+        (eta.is_finite() && eta > 0.0).then_some(eta)
+    }
+
+
+    /// The trace forms of the CR2 degrees of freedom equal the sums over
+    /// every pair of clusters, for one contrast and for 2 and 3 rows.
+    #[test]
+    fn cr2_trace_forms_equal_the_pairwise_sums() {
+        let mut rng = stat_core::rng::Rng::new(21);
+        let p = 3;
+        let spd = |n: usize, rng: &mut stat_core::rng::Rng| {
+            let b: Vec<f64> = (0..n * n).map(|_| rng.normal()).collect();
+            let mut s = Square::zeros(n);
+            for r in 0..n {
+                for c in 0..n {
+                    *s.at(r, c) = (0..n).map(|k| b[r * n + k] * b[c * n + k]).sum::<f64>() + if r == c { 0.5 } else { 0.0 };
+                }
+            }
+            s
+        };
+        let clusters: Vec<RobustCluster> = (0..9)
+            .map(|j| {
+                let nj = 2 + j % 4;
+                RobustCluster {
+                    g: (0..nj * p).map(|_| rng.normal()).collect(),
+                    v: spd(nj, &mut rng),
+                    x: (0..nj * p).map(|_| rng.normal()).collect(),
+                }
+            })
+            .collect();
+        let parts = RobustParts { m: spd(p, &mut rng), clusters };
+        for c in [vec![1.0, 0.0, 0.0], vec![0.3, -1.2, 0.7]] {
+            let (a, b) = (bell_mccaffrey_df(&parts, &c), bell_mccaffrey_df_by_pairs(&parts, &c));
+            match (a, b) {
+                (Some(a), Some(b)) => assert!((a - b).abs() <= 1e-10 * b, "{a} vs {b}"),
+                _ => assert_eq!(a, b),
+            }
+        }
+        for rows in [vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]], vec![vec![1.0, 0.2, 0.0], vec![0.0, 1.0, -0.5], vec![0.3, 0.0, 1.0]]] {
+            let (a, b) = (htz_eta(&parts, &rows), htz_eta_by_pairs(&parts, &rows));
+            match (a, b) {
+                (Some(a), Some(b)) => assert!((a - b).abs() <= 1e-10 * b, "{a} vs {b}"),
+                _ => assert_eq!(a, b),
+            }
+        }
+    }
 
     /// Fai & Cornelius's mean-matching rule, by hand: for ν = (10, 30),
     /// E = 10/8 + 30/28 = 2.32143, so ν = 2E/(E − 2) = 14.4444; one or equal

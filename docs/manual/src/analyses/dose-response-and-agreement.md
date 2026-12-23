@@ -6,7 +6,7 @@ from stability studies.
 
 ## Dose–response (probit) analysis
 
-Model ▸ Dose–response (probit)… fits the proportion of subjects responding
+Model ▸ Generalized, nonlinear and mixed ▸ Dose–response (probit)… fits the proportion of subjects responding
 (killed, cured, failed) against a dose, and estimates the dose that gives a
 chosen response — the median effective dose ED50, or ED10, ED90 and so on.
 
@@ -47,7 +47,7 @@ With only two doses the curve passes through both observed proportions
 subjects responding: a dose at 0% or 100% gives an infinitely steep curve,
 and the analysis says so. Add a dose between them.
 
-The same links are available for any binomial model in Model ▸ Generalized
+The same links are available for any binomial model in Model ▸ Generalized, nonlinear and mixed ▸ Generalized
 linear model….
 
 ![Rotenone probit analysis: curve with the ED50 drop line and fiducial interval, effective-dose table](../images/dose-response.png)
@@ -56,7 +56,7 @@ linear model….
 
 ## Method comparison
 
-Model ▸ Method comparison… regresses a test method (Y) on a comparison
+Model ▸ Method comparison and stability ▸ Method comparison… regresses a test method (Y) on a comparison
 method (X) when both are measured with error, so ordinary least squares
 would underestimate the slope.
 
@@ -74,7 +74,8 @@ squared repeatability standard deviations when known); the confidence level.
   intervals: an intercept interval excluding 0 shows a constant difference
   between the methods, a slope interval excluding 1 a proportional one.
 - *Passing–Bablok Regression:* the median-based slope and intercept with
-  their confidence limits, robust to outliers. The method assumes the two
+  their confidence limits, robust to outliers (up to 5,000 pairs, since it
+  forms every pairwise slope). The method assumes the two
   methods are positively related. When they are not (most pairwise slopes
   below −1, as when one method falls while the other rises) the upper slope
   limit is undefined: it shows as ∞ and a *Passing–Bablok Note* explains
@@ -99,7 +100,7 @@ error that pulls the Deming line but not Passing–Bablok's.
 
 ## Shelf life
 
-Model ▸ Shelf life… estimates how long a product stays within its
+Model ▸ Method comparison and stability ▸ Shelf life… estimates how long a product stays within its
 acceptance limits from stability data of several batches, following ICH
 Q1E.
 

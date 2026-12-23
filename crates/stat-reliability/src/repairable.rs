@@ -186,9 +186,10 @@ impl MeanCumulativeFunction {
     /// `(M̂(t), SE)` at age `t` (0 before the first repair).
     #[must_use]
     pub fn at(&self, t: f64) -> (f64, f64) {
-        match self.steps.iter().rposition(|s| s.time <= t) {
-            Some(i) => (self.steps[i].mcf, self.steps[i].std_error),
-            None => (0.0, 0.0),
+        // Steps are in increasing time: the last one at or before `t`.
+        match self.steps.partition_point(|s| s.time <= t) {
+            0 => (0.0, 0.0),
+            i => (self.steps[i - 1].mcf, self.steps[i - 1].std_error),
         }
     }
 
@@ -245,37 +246,51 @@ pub fn mean_cumulative_function(
 ) -> Result<MeanCumulativeFunction> {
     check_systems(systems)?;
     check_confidence(confidence)?;
-    let mut times: Vec<f64> = systems.iter().flat_map(|s| s.repairs.iter().copied()).collect();
-    if times.is_empty() {
+    // Every repair as (age, system), sorted once and walked age by age.
+    let mut repairs: Vec<(f64, usize)> =
+        systems.iter().enumerate().flat_map(|(i, s)| s.repairs.iter().map(move |&t| (t, i))).collect();
+    if repairs.is_empty() {
         return Err(invalid("there are no repairs"));
     }
-    times.sort_by(f64::total_cmp);
-    times.dedup();
+    repairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut ends: Vec<f64> = systems.iter().map(|s| s.end).collect();
+    ends.sort_by(f64::total_cmp);
     let z = z_value(confidence);
     // Running per-system sums for the robust variance.
     let mut running = vec![0.0; systems.len()];
+    let mut counts = vec![0usize; systems.len()];
     let (mut mcf, mut poisson_var) = (0.0, 0.0);
-    let mut steps = Vec::with_capacity(times.len());
-    for &u in &times {
-        let counts: Vec<usize> = systems.iter().map(|s| s.repairs.iter().filter(|&&t| t == u).count()).collect();
-        let at_risk: Vec<bool> = systems.iter().map(|s| s.end >= u).collect();
-        let r = at_risk.iter().filter(|&&a| a).count();
-        let d: usize = counts.iter().sum();
+    let mut steps = Vec::new();
+    let mut start = 0;
+    while start < repairs.len() {
+        let u = repairs[start].0;
+        let stop = start + repairs[start..].partition_point(|r| r.0 == u);
+        for &(_, i) in &repairs[start..stop] {
+            counts[i] += 1;
+        }
+        let r = ends.len() - ends.partition_point(|&e| e < u);
+        let d = stop - start;
         let (rf, df) = (r as f64, d as f64);
         mcf += df / rf;
         poisson_var += df / (rf * rf);
-        for (i, sum) in running.iter_mut().enumerate() {
-            if at_risk[i] {
-                *sum += (counts[i] as f64 - df / rf) / rf;
-            }
-        }
         let var = match variance {
-            McfVariance::Robust => running.iter().map(|s| s * s).sum(),
+            McfVariance::Robust => {
+                for ((sum, sys), c) in running.iter_mut().zip(systems).zip(&counts) {
+                    if sys.end >= u {
+                        *sum += (*c as f64 - df / rf) / rf;
+                    }
+                }
+                running.iter().map(|s| s * s).sum()
+            }
             McfVariance::Poisson => poisson_var,
         };
+        for &(_, i) in &repairs[start..stop] {
+            counts[i] = 0;
+        }
         let se = f64::sqrt(var);
         let (lower, upper) = limits(mcf, se, z, limit_kind);
         steps.push(McfStep { time: u, repairs: d, at_risk: r, mcf, std_error: se, lower, upper });
+        start = stop;
     }
     let end = systems.iter().map(|s| s.end).fold(0.0, f64::max);
     Ok(MeanCumulativeFunction { steps, end, systems: systems.len(), confidence })
@@ -538,6 +553,62 @@ mod tests {
     /// M̂: 1/3, 2/3, 4/3, 5/3 (r = 3 throughout to 8), then at 9 r = 2 → 13/6.
     fn three() -> Vec<SystemHistory> {
         vec![sys(&[2.0, 5.0], 8.0), sys(&[3.0, 7.0], 10.0), sys(&[5.0, 9.0], 12.0)]
+    }
+
+    /// The estimate as first written: every age rescans every repair.
+    fn mcf_by_rescans(systems: &[SystemHistory], variance: McfVariance) -> Vec<(f64, usize, usize, f64, f64)> {
+        let mut times: Vec<f64> = systems.iter().flat_map(|s| s.repairs.iter().copied()).collect();
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        let mut running = vec![0.0; systems.len()];
+        let (mut mcf, mut poisson_var) = (0.0, 0.0);
+        let mut out = Vec::new();
+        for &u in &times {
+            let counts: Vec<usize> = systems.iter().map(|s| s.repairs.iter().filter(|&&t| t == u).count()).collect();
+            let at_risk: Vec<bool> = systems.iter().map(|s| s.end >= u).collect();
+            let r = at_risk.iter().filter(|&&a| a).count();
+            let d: usize = counts.iter().sum();
+            let (rf, df) = (r as f64, d as f64);
+            mcf += df / rf;
+            poisson_var += df / (rf * rf);
+            for (i, sum) in running.iter_mut().enumerate() {
+                if at_risk[i] {
+                    *sum += (counts[i] as f64 - df / rf) / rf;
+                }
+            }
+            let var = match variance {
+                McfVariance::Robust => running.iter().map(|s| s * s).sum(),
+                McfVariance::Poisson => poisson_var,
+            };
+            out.push((u, d, r, mcf, f64::sqrt(var)));
+        }
+        out
+    }
+
+    /// One sorted walk gives exactly the rescanning estimate, ties and
+    /// early ends included, and scales to many repairs.
+    #[test]
+    fn sorted_walk_equals_the_rescans() {
+        let mut rng = stat_core::rng::Rng::new(41);
+        let systems: Vec<SystemHistory> = (0..25)
+            .map(|_| {
+                let end = 20.0 + (rng.next_f64() * 80.0).round();
+                let k = rng.below(12);
+                let repairs = (0..k).map(|_| (rng.next_f64() * end).round().max(1.0)).collect::<Vec<_>>();
+                sys(&repairs, end)
+            })
+            .collect();
+        for variance in [McfVariance::Robust, McfVariance::Poisson] {
+            let m = mean_cumulative_function(&systems, variance, McfLimits::Normal, 0.95).unwrap();
+            let got: Vec<_> = m.steps.iter().map(|s| (s.time, s.repairs, s.at_risk, s.mcf, s.std_error)).collect();
+            assert_eq!(got, mcf_by_rescans(&systems, variance));
+        }
+        let many: Vec<SystemHistory> =
+            (0..20).map(|i| sys(&(0..5_000).map(|k| f64::from(k * 20 + i + 1)).collect::<Vec<_>>(), 200_000.0)).collect();
+        let start = std::time::Instant::now();
+        let m = mean_cumulative_function(&many, McfVariance::Robust, McfLimits::Log, 0.95).unwrap();
+        assert_eq!(m.steps.len(), 100_000);
+        assert!(start.elapsed().as_secs_f64() < 2.0, "{:?}", start.elapsed());
     }
 
     #[test]

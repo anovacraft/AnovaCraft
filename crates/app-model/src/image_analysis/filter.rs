@@ -301,7 +301,6 @@ pub(super) fn run(
         return Err(invalid("choose a band filter or at least one notch"));
     }
     let images = Images::extract(table, states, input, 4)?;
-    let unit = images.frequency_unit();
     let fmt = |v: f64| format_number(v, 5);
     let first = &images.images[0].grid;
     let nyquist = (0.5 / first.dx).min(0.5 / first.dy);
@@ -389,7 +388,7 @@ pub(super) fn run(
                 SectionKind::ImageSpectrumMagnitude,
                 &format!("Spectrum with Notches{suffix}"),
                 &db,
-                &unit,
+                &images.frequency_units(),
                 "Power (dB)",
                 marks,
             ));
@@ -397,7 +396,7 @@ pub(super) fn run(
                 SectionKind::ImageFilterMask,
                 &format!("Filter Mask{suffix}"),
                 &out.mask,
-                &unit,
+                &images.frequency_units(),
                 "Gain",
                 Vec::new(),
             ));

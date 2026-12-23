@@ -371,20 +371,7 @@ impl CategoricalLogisticAnalysis {
     }
 
     fn reference_levels(&self) -> String {
-        let refs: Vec<String> = self
-            .design
-            .terms()
-            .iter()
-            .filter_map(|term| match &term.kind {
-                TermKind::Categorical { levels } => Some(format!("{} = {}", term.name, levels[0])),
-                TermKind::Continuous => None,
-            })
-            .collect();
-        if refs.is_empty() || self.design.coding() == stat_linear::CategoricalCoding::SumToZero {
-            String::new()
-        } else {
-            format!("; reference levels: {}", refs.join(", "))
-        }
+        crate::linear_analysis::coding_note(&self.design)
     }
 
     fn coefficient_cells(c: &GlmCoefficient) -> [String; 6] {
@@ -418,7 +405,7 @@ impl CategoricalLogisticAnalysis {
                     t.push([format!("Threshold {}", c.name)].into_iter().chain(Self::coefficient_cells(c)));
                 }
                 for c in &f.slopes {
-                    t.push([c.name.clone()].into_iter().chain(Self::coefficient_cells(c)));
+                    t.push([self.design.column_label(&c.name).to_owned()].into_iter().chain(Self::coefficient_cells(c)));
                 }
                 t
             }
@@ -428,7 +415,7 @@ impl CategoricalLogisticAnalysis {
                 for e in &f.equations {
                     for (k, c) in e.coefficients.iter().enumerate() {
                         let label = if k == 0 { f.levels[e.level].clone() } else { String::new() };
-                        t.push([label, c.name.clone()].into_iter().chain(Self::coefficient_cells(c)));
+                        t.push([label, self.design.column_label(&c.name).to_owned()].into_iter().chain(Self::coefficient_cells(c)));
                     }
                 }
                 t
@@ -455,16 +442,21 @@ impl CategoricalLogisticAnalysis {
             Fit::Ordinal(f) => {
                 let mut t = TextTable::new(["Term".to_owned()].into_iter().chain(heads));
                 for c in &f.slopes {
-                    t.push([c.name.clone()].into_iter().chain(cells(c)));
+                    t.push([self.design.column_label(&c.name).to_owned()].into_iter().chain(cells(c)));
                 }
-                (t, "Odds Ratios (odds of a higher category, per unit or against the reference level)".to_owned())
+                let against = if self.design.coding() == stat_linear::CategoricalCoding::SumToZero {
+                    "against the average of the levels"
+                } else {
+                    "against the reference level"
+                };
+                (t, format!("Odds Ratios (odds of a higher category, per unit or {against})"))
             }
             Fit::Nominal(f) => {
                 let mut t = TextTable::new(["Category".to_owned(), "Term".to_owned()].into_iter().chain(heads));
                 for e in &f.equations {
                     for (k, c) in e.coefficients.iter().enumerate().skip(1) {
                         let label = if k == 1 { f.levels[e.level].clone() } else { String::new() };
-                        t.push([label, c.name.clone()].into_iter().chain(cells(c)));
+                        t.push([label, self.design.column_label(&c.name).to_owned()].into_iter().chain(cells(c)));
                     }
                 }
                 (t, format!("Odds Ratios (odds of each category against {})", f.levels[f.reference]))

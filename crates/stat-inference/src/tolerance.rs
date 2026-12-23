@@ -265,10 +265,17 @@ pub fn nonparametric_tolerance_interval(
     }
     let conf = |m: usize| binomial_cdf((n - m) as u64, n as u64, proportion);
     // Largest m ∈ [min_m, n] with confidence ≥ γ (confidence falls as m grows).
-    let mut m = min_m;
-    while m < n && conf(m + 1)? >= confidence {
-        m += 1;
+    // Bisect for the first m' > min_m whose confidence falls short.
+    let (mut short, mut past) = (min_m + 1, n + 1);
+    while short < past {
+        let mid = short + (past - short) / 2;
+        if conf(mid)? >= confidence {
+            short = mid + 1;
+        } else {
+            past = mid;
+        }
     }
+    let m = short - 1;
     let achieved = conf(m)?;
     let mut sorted = x.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -298,6 +305,29 @@ pub fn nonparametric_tolerance_interval(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bisected order statistics equal the one-step scan they replaced.
+    #[test]
+    fn distribution_free_bisection_matches_the_scan() {
+        for n in 1..=400usize {
+            let x: Vec<f64> = (1..=n).map(|i| i as f64).collect();
+            for (proportion, confidence) in [(0.9, 0.95), (0.5, 0.9), (0.99, 0.99), (0.75, 0.5)] {
+                for sides in [ToleranceSides::TwoSided, ToleranceSides::Lower] {
+                    let min_m = if sides == ToleranceSides::TwoSided { 2 } else { 1 };
+                    if n < min_m {
+                        continue;
+                    }
+                    let conf = |m: usize| binomial_cdf((n - m) as u64, n as u64, proportion).unwrap();
+                    let mut m = min_m;
+                    while m < n && conf(m + 1) >= confidence {
+                        m += 1;
+                    }
+                    let t = nonparametric_tolerance_interval(&x, proportion, confidence, sides).unwrap();
+                    assert_eq!(t.achieved_confidence, conf(m), "n {n}");
+                }
+            }
+        }
+    }
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol * b.abs().max(1.0)

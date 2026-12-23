@@ -4,11 +4,11 @@
 
 # Getting started
 
-- [Installing and running](getting-started/installing.md)
 - [A tour of the window](getting-started/tour.md)
 - [Your first analysis](getting-started/first-analysis.md)
 - [Using analysis dialogs](getting-started/dialogs.md)
 - [Sample data](getting-started/sample-data.md)
+- [Ask the manual](getting-started/ask-the-manual.md)
 - [Crash reports and recovery](getting-started/recovery.md)
 
 # Working with data
@@ -32,6 +32,7 @@
 - [Working with plots](reports/plots.md)
 - [Saving plots and results](reports/exporting.md)
 - [Response Explorer and 3-D profiler](reports/response-explorer.md)
+- [Explaining predictive models](reports/model-explanations.md)
 - [Graph canvas](reports/graph-canvas.md)
 - [Figure page](reports/figure-page.md)
 - [3-D scatter, contour and surface plots](reports/plots-3d.md)
@@ -45,6 +46,7 @@
 - [Resampling: bootstrap and permutation tests](analyses/resampling.md)
 - [Model: linear and response-surface models](analyses/linear-models.md)
 - [Model: generalized, mixed and penalized models](analyses/other-models.md)
+- [Model: count, proportion, cost, rare-event, quantile and robust regression](analyses/regression-models.md)
 - [Bayesian analysis](analyses/bayesian.md)
 - [Model: decision trees and validation](analyses/decision-trees.md)
 - [Model: random forests and boosted trees](analyses/forests-and-boosting.md)
@@ -74,11 +76,11 @@
 # Automation
 
 - [Scripting and recording](reference/scripting.md)
+- [AI agents and Shortcuts](reference/ai-agents.md)
 
 # Appendix
 
 - [Settings](getting-started/settings.md)
-- [Keeping the manuals current](maintaining/maintaining.md)
-- [Screenshots](maintaining/screenshots.md)
-- [Automated GUI tests](maintaining/gui-tests.md)
-- [Web build](maintaining/web-build.md)
+- [Validation study](reference/validation-study.md)
+- [The iPad app](getting-started/ipad.md)
+- [The iPhone app](getting-started/iphone.md)

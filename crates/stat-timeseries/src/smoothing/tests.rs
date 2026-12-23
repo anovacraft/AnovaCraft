@@ -227,3 +227,12 @@ fn partially_fixed_parameters_stay_fixed_and_are_not_counted() {
     let free = fit_ets(&y, EtsSpec::damped_trend(), &EtsOptions::new(1)).unwrap();
     assert!(free.log_likelihood >= fit.log_likelihood - 1e-9);
 }
+
+/// A constant series has no one-step error: an error instead of a fit with
+/// infinite likelihood and an AIC of −∞.
+#[test]
+fn exact_fits_are_refused() {
+    let y = vec![5.0; 20];
+    let e = fit_ets(&y, EtsSpec::simple(), &EtsOptions::new(1)).unwrap_err();
+    assert!(e.to_string().contains("fits the series exactly"), "{e}");
+}

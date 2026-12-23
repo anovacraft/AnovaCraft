@@ -176,6 +176,14 @@ fn interactions_exclusions_and_errors() {
     assert_eq!(a.title(), "Ordinal Logistic Regression: Rating ~ Wait (min) + Channel + Wait (min) × Channel");
     assert_eq!(a.term_tests()[2].1, 2);
     check_formulas(&t, &a);
+    // Interactions make the design use sum-to-zero coding: exp(β) compares
+    // a level with the average of the levels, so no title names a
+    // reference level (fix-plan D26, 230).
+    let s = a.sections();
+    let odds = &find(&s, SectionKind::OddsRatios).title;
+    assert!(odds.contains("average of the levels") && !odds.contains("reference"), "{odds}");
+    let est = &find(&s, SectionKind::GlmEstimates).title;
+    assert!(est.contains("sum-to-zero") && !est.contains("reference levels"), "{est}");
     // An interaction without its main effects is noted.
     let req = CategoricalLogisticRequest { effects: vec![vec![(0, 1)], vec![(0, 1), (1, 1)]], ..ordinal_request(&t) };
     let a = CategoricalLogisticAnalysis::run(&t, &rows, &req).unwrap();

@@ -1,0 +1,32 @@
+{
+ "about": "Corrections to the hand-written oracles found by the second references (validation/second-reference). audit_all.py scores against the corrected value; the oracle files keep their original values so the record of what was wrong stays visible. Each entry names the reference that settled it.",
+ "corrections": {
+  "reference_oracle/phase2_ordinal_nominal.ord_se_beta": {
+   "value": 0.6211798723785261,
+   "was": 0.6203183410447005,
+   "reason": "The oracle took the standard error from a finite-difference Hessian with step 1e-6, which loses about half the digits (re-running it under another Python gives 0.62196). Settled by a 40-digit mpmath Hessian (mp.diff) and statsmodels OrderedModel, which agree to 8 digits.",
+   "confirmed_by": ["python:mpmath", "python"]
+  },
+  "reference_oracle_p3/pk.lambda_z": {
+   "value": 0.1361539104671321,
+   "was": 0.17328679513998632,
+   "reason": "The oracle assumed C(24 h) = 0.2 (an exact 4 h half-life) but the data have 0.4, so the terminal log-linear fit over 4, 8, 12 and 24 h gives ln 2 / 5.0909. build_oracle_p3.py now computes the fitted slope, so a rebuilt oracle file holds the corrected value. Settled by NumPy polyfit and exact rational least squares.",
+   "confirmed_by": ["python"]
+  },
+  "reference_oracle_p3/pk.t_half": {"value": 5.090909090909091, "was": 4.0, "reason": "As pk.lambda_z.", "confirmed_by": ["python"]},
+  "reference_oracle_p3/pk.auc_inf_lin": {"value": 76.63785171962844, "was": 76.00831206542234, "reason": "As pk.lambda_z.", "confirmed_by": ["python"]},
+  "reference_oracle_p3/pk.cl_lin": {"value": 1.3048382458036472, "was": 1.3156455824716562, "reason": "As pk.lambda_z.", "confirmed_by": ["python"]},
+  "reference_oracle_p3/direct_p3.noise_level_mad3": {
+   "value": 3.1450742475225915,
+   "was": 3.1450695413615257,
+   "reason": "The oracle used the rounded constant 1.4826 for 1/Phi^-1(0.75) = 1.482602218505602; the black-box script already used the exact constant, and build_oracle_p3.py now does too. Settled by SciPy median_abs_deviation(scale='normal').",
+   "confirmed_by": ["python"]
+  },
+  "direct/grubbs_p": {
+   "value": 7.204948544541446e-09,
+   "was": 7.204947749528401e-09,
+   "reason": "The expected value typed into the black-box script was off in the 7th digit (the check's 1e-5 tolerance hid it); the engine's value equals 2n P(T > t) to 15 digits. Settled by SciPy t.sf and a 50-digit mpmath evaluation. The script now carries the corrected value.",
+   "confirmed_by": ["python", "python:mpmath"]
+  }
+ }
+}

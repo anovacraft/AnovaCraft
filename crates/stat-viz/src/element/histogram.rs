@@ -66,7 +66,7 @@ fn rect(x0: f64, x1: f64, y0: f64, y1: f64) -> Vec<[f64; 2]> {
 
 /// `true` when the panel suits a one-variable layer: numbers across and no
 /// vertical column.
-fn one_variable(panel: &Panel) -> Result<(), String> {
+pub(super) fn one_variable(panel: &Panel) -> Result<(), String> {
     if panel.x.is_categorical() || panel.x.name.is_empty() {
         Err("needs a continuous column across".to_owned())
     } else if !panel.y.name.is_empty() {
@@ -77,7 +77,7 @@ fn one_variable(panel: &Panel) -> Result<(), String> {
 }
 
 fn selected_count(pts: &[&PanelPoint], state: &RowStateManager) -> f64 {
-    pts.iter().filter(|p| state.is_selected(p.row)).map(|p| p.freq).sum()
+    pts.iter().filter(|p| p.row < state.len() && state.is_selected(p.row)).map(|p| p.freq).sum()
 }
 
 impl Element for HistogramElement {
@@ -270,7 +270,7 @@ impl Element for DotPlotElement {
                         let y = *level + 0.5;
                         *level += 1.0;
                         dots.push([x, y]);
-                        if state.is_selected(p.row) {
+                        if p.row < state.len() && state.is_selected(p.row) {
                             selected.push([x, y]);
                         }
                         let (hw, hh) = (0.5 * width, 0.5);

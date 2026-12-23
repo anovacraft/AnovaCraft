@@ -25,6 +25,12 @@ use stat_discrete::{ContingencyTable, test_independence};
 /// Significant digits in report tables.
 const DIGITS: usize = 5;
 
+/// Most levels the row or the column variable may have.
+pub const MAX_LEVELS: usize = 500;
+
+/// Most cells (strata × rows × columns) the tables may hold together.
+const MAX_CELLS: usize = 20_000_000;
+
 /// Settings of a stratified contingency analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StratifiedRequest {
@@ -181,6 +187,48 @@ fn scores(levels: &[String]) -> Vec<f64> {
     parsed.unwrap_or_else(|| (1..=levels.len()).map(|i| i as f64).collect())
 }
 
+/// The stored numeric codes behind level labels `levels` of `column`, when
+/// the column has value labels and every level has a numeric code (the
+/// smallest code with that label, or the level itself when it is a
+/// number): ordered tests then order and score the levels by their codes
+/// (codes 1, 2, 3 labelled Low, Medium, High score 1, 2, 3, not
+/// alphabetically). `None` otherwise.
+pub(crate) fn label_codes(column: &stat_data::Column, levels: &[String]) -> Option<Vec<f64>> {
+    if column.value_labels.is_empty() {
+        return None;
+    }
+    levels
+        .iter()
+        .map(|level| {
+            column
+                .value_labels
+                .iter()
+                .filter(|(_, l)| *l == level)
+                .filter_map(|(code, _)| code.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .reduce(f64::min)
+                .or_else(|| level.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+        })
+        .collect()
+}
+
+/// Levels in code order with their codes as scores (see [`label_codes`]),
+/// or as given with [`scores`].
+fn ordered_with_scores(column: &stat_data::Column, mut levels: Vec<String>) -> (Vec<String>, Vec<f64>) {
+    match label_codes(column, &levels) {
+        Some(codes) => {
+            let mut pairs: Vec<(String, f64)> = levels.into_iter().zip(codes).collect();
+            pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+            levels = pairs.iter().map(|p| p.0.clone()).collect();
+            (levels, pairs.into_iter().map(|p| p.1).collect())
+        }
+        None => {
+            let s = scores(&levels);
+            (levels, s)
+        }
+    }
+}
+
 fn tests_of(label: String, counts: Vec<Vec<u64>>, exact: Option<&ExactOptions>) -> Stratum {
     let t = ContingencyTable {
         row_labels: (0..counts.len()).map(|i| i.to_string()).collect(),
@@ -263,18 +311,16 @@ impl StratifiedAnalysis {
             }
         }
         let levels_of = |c: &stat_data::Column| {
-            let mut levels: Vec<String> = Vec::new();
+            let mut seen = crate::level_index::LevelIndex::new();
             for &(k, _) in &counted {
-                let t = c.level_text(k);
-                if !levels.contains(&t) {
-                    levels.push(t);
-                }
+                seen.number(&c.level_text(k));
             }
+            let mut levels = seen.into_names();
             levels.sort_by(|a, b| stat_linear::natural_order(a, b));
             levels
         };
-        let row_levels = levels_of(row_col);
-        let column_levels_ = levels_of(column_col);
+        let (row_levels, row_scores) = ordered_with_scores(row_col, levels_of(row_col));
+        let (column_levels_, column_scores) = ordered_with_scores(column_col, levels_of(column_col));
         let stratum_levels: Vec<Vec<String>> = stratum_cols.iter().map(|c| levels_of(c)).collect();
         let (r, c) = (row_levels.len(), column_levels_.len());
         if counted.is_empty() {
@@ -283,13 +329,31 @@ impl StratifiedAnalysis {
         if r < 2 || c < 2 {
             return Err(invalid("the row and column variables each need at least two levels among the rows used"));
         }
+        for (column, n) in [(row_col, r), (column_col, c)] {
+            if n > MAX_LEVELS {
+                return Err(invalid(format!(
+                    "{} has {n} different values; a table allows at most {MAX_LEVELS}",
+                    column.name
+                )));
+            }
+        }
         let mut by_stratum: BTreeMap<Vec<usize>, Vec<Vec<u64>>> = BTreeMap::new();
-        let pos = |levels: &[String], text: String| levels.iter().position(|l| *l == text).expect("level listed");
-        for &(k, w) in &counted {
-            let i = pos(&row_levels, row_col.level_text(k));
-            let j = pos(&column_levels_, column_col.level_text(k));
-            let key: Vec<usize> =
-                stratum_cols.iter().zip(&stratum_levels).map(|(sc, l)| pos(l, sc.level_text(k))).collect();
+        let (row_index, column_index) =
+            (crate::level_index::positions(&row_levels), crate::level_index::positions(&column_levels_));
+        let stratum_index: Vec<_> = stratum_levels.iter().map(|l| crate::level_index::positions(l)).collect();
+        let keys: Vec<Vec<usize>> = counted
+            .iter()
+            .map(|&(k, _)| stratum_cols.iter().zip(&stratum_index).map(|(sc, ix)| ix[sc.level_text(k).as_str()]).collect())
+            .collect();
+        let strata = keys.iter().collect::<std::collections::BTreeSet<_>>().len();
+        if strata.saturating_mul(r * c) > MAX_CELLS {
+            return Err(invalid(format!(
+                "{strata} strata of {r} × {c} tables are too many cells; use fewer strata or levels"
+            )));
+        }
+        for (&(k, w), key) in counted.iter().zip(keys) {
+            let i = row_index[row_col.level_text(k).as_str()];
+            let j = column_index[column_col.level_text(k).as_str()];
             by_stratum.entry(key).or_insert_with(|| vec![vec![0; c]; r])[i][j] += w;
         }
         let options = ExactOptions {
@@ -314,8 +378,6 @@ impl StratifiedAnalysis {
         }
         let pooled_label = if request.strata.is_empty() { "All rows".to_owned() } else { "Strata pooled".to_owned() };
         let pooled = tests_of(pooled_label, pooled_counts, exact);
-        let row_scores = scores(&row_levels);
-        let column_scores = scores(&column_levels_);
         let (cmh, mh) = if request.strata.is_empty() {
             (None, None)
         } else {
@@ -854,6 +916,49 @@ mod tests {
         let a = StratifiedAnalysis::run(&job, &RowStateManager::new(5), &req).unwrap();
         assert_eq!(a.row_levels, ["a", "b"]);
         assert!(a.pooled.pearson.is_some());
+    }
+
+    /// Codes 1, 2, 3 labelled Low, Medium, High are ordered and scored by
+    /// code, not alphabetically by label (fix-plan D32, 274).
+    #[test]
+    fn labelled_codes_order_and_score_levels() {
+        let dose: Vec<f64> = (0..30).map(|i| f64::from(i % 3) + 1.0).collect();
+        let outcome: Vec<String> = (0..30).map(|i| if (i % 3) * 3 + i % 7 > 5 { "yes" } else { "no" }.to_owned()).collect();
+        let mut t =
+            DataTable::new("d", vec![Column::numeric("Dose", dose), Column::text("Outcome", outcome)]).unwrap();
+        let labels = [("1", "Low"), ("2", "Medium"), ("3", "High")].map(|(c, l)| (c.to_owned(), l.to_owned()));
+        t.set_value_labels(0, labels.into_iter().collect()).unwrap();
+        let a = StratifiedAnalysis::run(&t, &RowStateManager::new(30), &StratifiedRequest::new(0, 1, vec![])).unwrap();
+        assert_eq!(a.row_levels, ["Low", "Medium", "High"]);
+        assert_eq!(a.row_scores, [1.0, 2.0, 3.0]);
+    }
+
+    /// An ID column as the row or column variable is refused before a dense
+    /// table is allocated, and so are too many strata (fix plan E13, 637).
+    #[test]
+    fn too_many_levels_or_cells_are_refused() {
+        let n = 2000;
+        let id: Vec<String> = (0..n).map(|i| format!("id {i}")).collect();
+        let half: Vec<String> = (0..n).map(|i| format!("h {}", i % 400)).collect();
+        let two: Vec<String> = (0..n).map(|i| if i % 2 == 0 { "a" } else { "b" }.to_owned()).collect();
+        let t = DataTable::new(
+            "d",
+            vec![
+                Column::text("ID", id),
+                Column::text("Two", two),
+                Column::text("Many", half),
+                Column::text("Other", (0..n).map(|i| format!("o {}", i % 300)).collect()),
+            ],
+        )
+        .unwrap();
+        let rows = RowStateManager::new(n);
+        let err = StratifiedAnalysis::run(&t, &rows, &StratifiedRequest::new(0, 1, vec![])).unwrap_err().to_string();
+        assert!(err.contains("ID has 2000 different values; a table allows at most 500"), "{err}");
+        // 400 × 2 cells in each of 2000 strata (1.6 million) are allowed;
+        // 400 × 300 in 2000 strata are not.
+        assert!(StratifiedAnalysis::run(&t, &rows, &StratifiedRequest::new(2, 1, vec![0])).is_ok());
+        let err = StratifiedAnalysis::run(&t, &rows, &StratifiedRequest::new(2, 3, vec![0])).unwrap_err().to_string();
+        assert!(err.contains("2000 strata of 400 × 300 tables are too many cells"), "{err}");
     }
 
     #[test]

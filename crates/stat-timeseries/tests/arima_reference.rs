@@ -30,6 +30,7 @@ fn nums(v: &JsonValue) -> Vec<f64> {
 }
 
 fn close(got: f64, want: f64, rel: f64, abs: f64, what: &str) {
+    stat_core::accuracy::record_value(file!(), what, got, want, abs.max(rel * want.abs()));
     let tol = abs.max(rel * want.abs());
     assert!((got - want).abs() <= tol, "{what}: got {got}, reference {want} (difference {:e})", (got - want).abs());
 }

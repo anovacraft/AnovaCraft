@@ -58,7 +58,7 @@ fn name_of(table: &DataTable, i: usize) -> String {
 }
 
 fn pct(v: f64) -> String {
-    if v.is_finite() { format!("{v:.1}") } else { "—".to_owned() }
+    if v.is_finite() { crate::format::format_fixed(v, 1) } else { "—".to_owned() }
 }
 
 fn num(v: f64) -> String {
@@ -172,16 +172,17 @@ impl AgreementRequest {
 /// # Errors
 /// A missing column.
 pub fn agreement_categories(table: &DataTable, request: &AgreementRequest) -> Result<Vec<String>> {
-    let mut labels: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for c in std::iter::once(request.rating).chain(request.standard) {
         let col = table.column(c).ok_or_else(|| invalid(format!("no column {c}")))?;
         for r in 0..table.n_rows() {
             let t = col.level_text(r);
-            if !t.is_empty() && !labels.contains(&t) {
-                labels.push(t);
+            if !t.is_empty() {
+                seen.insert(t);
             }
         }
     }
+    let mut labels: Vec<String> = seen.into_iter().collect();
     labels.sort_by(|a, b| natural_order(a, b));
     let mut ordered: Vec<String> = request.order.iter().filter(|l| labels.contains(l)).cloned().collect();
     ordered.extend(labels.into_iter().filter(|l| !request.order.contains(l)));
@@ -558,11 +559,10 @@ impl AgreementAnalysis {
                     t.push(r);
                 }
             }
-            if let Some(v) = &st.all_versus_standard {
-                if let Some(r) = Self::ordinal_row("All appraisers", v) {
+            if let Some(v) = &st.all_versus_standard
+                && let Some(r) = Self::ordinal_row("All appraisers", v) {
                     t.push(r);
                 }
-            }
             out.push(section(
                 SectionKind::AgreementOrdinal,
                 "Ordered Categories Against the Standard",

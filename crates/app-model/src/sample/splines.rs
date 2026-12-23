@@ -108,11 +108,10 @@ pub(super) fn fuel_consumption_sample() -> Sample {
     let mut models = Vec::new();
     for (name, values) in saved {
         let at = t.n_cols();
-        if let Some(v) = values {
-            if t.insert_column(at, Column::numeric(name, v)).is_ok() {
+        if let Some(v) = values
+            && t.insert_column(at, Column::numeric(name, v)).is_ok() {
                 models.push(at);
             }
-        }
     }
     if !models.is_empty() {
         reports.push(SavedReport::ModelComparison {

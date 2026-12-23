@@ -1,9 +1,15 @@
 # Multivariate
 
+*In the window's menu bar, find this menu under **Analyze**.*
+
 Looking at many columns at once: how they move together, how to sum them
 up in a few numbers, and how rows fall into groups.
 
 ![The Multivariate menu](../images/guide-menu-multivariate.png)
+
+Each heading below except *Curves* is a submenu of the Multivariate menu:
+rest the pointer on its name to see its items. **Functional data…**, the
+only item under *Curves*, sits in the menu itself.
 
 ## Relationships
 
