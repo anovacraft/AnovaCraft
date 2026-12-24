@@ -54,6 +54,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
+      - name: LLVM (Apple's clang can't build WebAssembly)
+        run: |
+          brew install llvm
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          "$LLVM_BIN/clang" --print-targets | grep wasm32
+          echo "CC_wasm32_unknown_unknown=$LLVM_BIN/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
       - run: ./scripts/build-macos-app.sh universal
       - uses: actions/upload-artifact@v4
         with:
